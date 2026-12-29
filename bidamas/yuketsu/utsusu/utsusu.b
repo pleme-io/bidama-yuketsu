@@ -11,8 +11,20 @@ use("yuketsu/kumu", [:items])
 
 use(
   "yuketsu/miyaku",
-  %i[INTS code_of_bytes knows? limits narrowed number_bits seat wrap_neg]
+  %i[
+    INTS
+    code_of_bytes
+    knows?
+    limits
+    missing
+    narrowed
+    number_bits
+    seat
+    wrap_neg
+  ]
 )
+
+use("yuketsu/sunpou", [:room])
 
 PRELUDE = unlines(
   [
@@ -241,6 +253,8 @@ def settle_name(c, ns, t, vars)
     first(a)
   elsif built == "Bytes"
     BYTES
+  elsif built == "Vec" and t[:size] != nil
+    assoc(ty(built, a), :size, {k: :num, s: to_s(number_of(c, ns, t.size))})
   elsif built != nil
     ty(built, a)
   elsif get(INTS, t.n) != nil or member?(t.n, FLOATS)
@@ -451,6 +465,8 @@ def type_text(t)
     else
       t.n
     end
+  elsif t[:size] != nil
+    "#{t.n}#{t.size.s}<#{join(map(type_text, t.a), ",")}>"
   else
     "#{t.n}<#{join(map(type_text, t.a), ",")}>"
   end
@@ -970,6 +986,49 @@ def static(c, env, e, p, _want)
   else
     refuse("the name `#{p}`")
   end
+end
+
+@doc """
+number_of: the number an array length says: written, or a constant's.
+"""
+def number_of(c, ns, e)
+  full = if e.k == :num
+    nil
+  elsif e[:n] != nil
+    resolve(c, :consts, ns, e.n)
+  end
+  d = if full != nil
+    get(tables(c, :consts), full)
+  end
+  if e.k == :num
+    to_int(replace(e.s, "_", ""))
+  elsif d != nil and d[:value] != nil
+    number_of(c, d.ns, d.value)
+  else
+    0
+  end
+end
+
+def measured(c, env, t)
+  room(
+    fn(ns, name)
+      full = resolve(c, :types, ns, name)
+      if full != nil
+        [full, get(tables(c, :types), full)]
+      end
+    end,
+    fn(ns, e)
+      n = number_of(c, ns, e)
+      if n == 0
+        missing("the size of an array whose length is worked out")
+      end
+      n
+    end,
+    ns_of(env),
+    t,
+    env["#vars"],
+    []
+  )
 end
 
 def given_types(c, env, e)
@@ -1784,6 +1843,17 @@ def call(c, env, e, want)
         end,
         want
       )
+    elsif member?(f, %w[std.mem.size_of std.mem.align_of]) and
+        targs_of(e) != nil
+      r = measured(c, env, first(targs_of(e)))
+      [
+        if f == "std.mem.size_of"
+          r.size
+        else
+          r.align
+        end,
+        ty("u64", [])
+      ]
     else
       user_call(c, env, f, e.args, given_types(c, env, e), hoped)
     end

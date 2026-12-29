@@ -656,7 +656,7 @@ def type_atom(p)
     end
     want(p, "]")
     cell_put(p.head, held)
-    {n: "Vec", a: [t], size:}
+    {n: "Vec", a: [t], size:, slice: size.nil?}
   elsif eat(p, "(")
     {n: "()", a: until_close(p, ")", read_type)}
   elsif sees?(p, "|") or sees?(p, "||")
