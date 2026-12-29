@@ -8,6 +8,7 @@ use("junjo", [:sort_with])
 use("kazu", %i[abs max min])
 use("moji", %i[after_first before_first lines trim])
 use("retsu", %i[first last rest])
+use("seikika", %i[bits_float float_bits])
 use("yuketsu/yomu", [:code_text])
 
 MASK = 4_294_967_295
@@ -30,7 +31,7 @@ def missing(what)
 end
 
 def fail_with(v)
-  raise(:blood_fail, tag_of(v), {data: v})
+  raise(:blood_fail, "a failure nothing caught", {data: v})
 end
 
 def leave(v)
@@ -766,16 +767,22 @@ converted: a number of type `from` as one of type `to`.
 """
 def converted(from, to, x)
   if member?(to, %w[f16 f32 f64])
-    if from == "u64" and x < 0
-      to_float(shift_right_logical(x, 1)) * 2.0
+    wide = if from == "u64" and x < 0
+      to_float(bit_or(shift_right_logical(x, 1), bit_and(x, 1))) * 2.0
     else
       to_float(x)
     end
+    narrowed(to, wide)
   else
     n = if x == true
       1
     elsif x == false
       0
+    elsif float?(x) and x != x
+      0
+    elsif float?(x) and
+        (x >= 9200000000000000000.0 or x <= -9200000000000000000.0)
+      clamped(to, x)
     elsif float?(x)
       to_int(
         if x < 0
@@ -1476,6 +1483,7 @@ KNOWN = {
     min
     max
     cmp
+    to_owned
     eq
     clone
     count_ones
@@ -1491,6 +1499,7 @@ KNOWN = {
     max
     clone
     cmp
+    to_owned
     to_u8
     to_u16
     to_u32
@@ -1514,6 +1523,7 @@ KNOWN = {
     ends_with
     eq
     cmp
+    to_owned
     chars
     bytes
     as_bytes
@@ -1561,6 +1571,7 @@ KNOWN = {
     for_each
     fold
     cmp
+    to_owned
     eq
     to_str
     push
@@ -1658,7 +1669,15 @@ def intrinsic(name, ts, xs)
   b = if length(xs) > 1
     xs[1]
   end
-  if name == "cast" or name == "bitcast"
+  if name == "bitcast" and ts[0] == "u64" and ts[1] == "f64"
+    bits_of(a)
+  elsif name == "bitcast" and ts[0] == "f64" and ts[1] == "u64"
+    of_bits(a)
+  elsif name == "bitcast" and get(SMALL, ts[1]) != nil
+    small_bits(ts[1], a)
+  elsif name == "bitcast" and get(SMALL, ts[0]) != nil
+    of_small_bits(ts[0], a)
+  elsif name == "cast" or name == "bitcast"
     converted(t, ts[0], a)
   elsif name == "str_byte"
     item_at(text_bytes(a), b)
@@ -1677,10 +1696,10 @@ def intrinsic(name, ts, xs)
   elsif starts_with?(name, "wrapping_")
     number_word(t, name, a, [b])
   elsif name == "rotate_left"
-    rotated(size_bits(t), a, bit_and(b, size_bits(t) - 1))
+    rotated(t, a, bit_and(b, size_bits(t) - 1))
   elsif name == "rotate_right"
     n = size_bits(t)
-    rotated(n, a, bit_and(n - bit_and(b, n - 1), n - 1))
+    rotated(t, a, bit_and(n - bit_and(b, n - 1), n - 1))
   elsif name == "swap_bytes"
     n = size_bits(t)
     reduce(
@@ -1859,11 +1878,225 @@ rescue :blood_fail as e
   made("std.Result", "Err", 1, ["error"], [e.data])
 end
 
-def rotated(n, a, k)
+def both(op, a, b)
+  if op == "&"
+    a and b
+  elsif op == "|"
+    a or b
+  else
+    a != b
+  end
+end
+
+@doc """
+float_div: a quotient as IEEE 754 has it: a division by zero is an infinity, or not a number.
+
+    float_div(1.0, 2.0) #=> 0.5
+"""
+def float_div(a, b)
+  if b != 0.0
+    a / b
+  elsif a == 0.0 or a != a
+    INFINITE - INFINITE
+  elsif below_zero?(a) != below_zero?(b)
+    -INFINITE
+  else
+    INFINITE
+  end
+end
+
+INFINITE = 1.0e308 * 10.0
+
+def below_zero?(x)
+  x < 0.0 or x == 0.0 and atan2(x, -1.0) < 0.0
+end
+
+@doc """
+bits_of: the 64 bits of a double, infinities and not-a-number included.
+
+    bits_of(1.0) #=> 4607182418800017408
+"""
+def bits_of(x)
+  if x != x
+    9_221_120_237_041_090_560
+  elsif x == INFINITE
+    9_218_868_437_227_405_312
+  elsif x == -INFINITE
+    -4_503_599_627_370_496
+  else
+    float_bits(x)
+  end
+end
+
+@doc """
+of_bits: the double 64 bits spell.
+
+    of_bits(4607182418800017408) #=> 1.0
+"""
+def of_bits(n)
+  if bit_and(n, 9_218_868_437_227_405_312) != 9_218_868_437_227_405_312
+    bits_float(n)
+  elsif bit_and(n, 4_503_599_627_370_495) != 0
+    INFINITE - INFINITE
+  elsif n < 0
+    -INFINITE
+  else
+    INFINITE
+  end
+end
+
+SMALL = {"f32" => [23, 8, 127], "f16" => [10, 5, 15]}
+
+@doc """
+narrowed: a double rounded to the nearest `f32` or `f16`, ties to even, as storing it there does.
+
+    narrowed("f32", 0.1) == 0.1 #=> false
+"""
+def narrowed(t, x)
+  spec = get(SMALL, t)
+  if spec.nil? or x != x or x == 0.0 or x == INFINITE or x == -INFINITE
+    x
+  elsif abs(x) < two_to(1 - spec[2])
+    unit = two_to(spec[2] - 1 + spec[0])
+    even_floor(abs(x) * unit) /
+      unit *
+      if x < 0.0
+        -1.0
+      else
+        1.0
+      end
+  else
+    drop_bits = 52 - spec[0]
+    n = bits_of(abs(x))
+    low = bit_and(n, shift_left(1, drop_bits) - 1)
+    half = shift_left(1, drop_bits - 1)
+    whole = shift_right_logical(n, drop_bits)
+    up = low > half or low == half and bit_and(whole, 1) == 1
+    y = of_bits(
+      shift_left(
+        if up
+          whole + 1
+        else
+          whole
+        end,
+        drop_bits
+      )
+    )
+    r = if y >= two_to(spec[2] + 1)
+      INFINITE
+    else
+      y
+    end
+    if x < 0.0
+      -r
+    else
+      r
+    end
+  end
+end
+
+def two_to(n)
+  of_bits(shift_left(n + 1023, 52))
+end
+
+def even_floor(q)
+  r = floor(q)
+  d = q - r
+  to_float(
+    if d > 0.5 or d == 0.5 and r % 2 == 1
+      r + 1
+    else
+      r
+    end
+  )
+end
+
+@doc """
+small_bits: the bits an `f32` or `f16` is stored as.
+
+    small_bits("f32", 1.0) #=> 1065353216
+"""
+def small_bits(t, x)
+  spec = get(SMALL, t)
+  sign = if below_zero?(x)
+    shift_left(1, spec[0] + spec[1])
+  else
+    0
+  end
+  top = shift_left(shift_left(1, spec[1]) - 1, spec[0])
+  if x != x
+    bit_or(top, shift_left(1, spec[0] - 1))
+  elsif x == INFINITE or x == -INFINITE
+    bit_or(sign, top)
+  elsif abs(x) < two_to(1 - spec[2])
+    bit_or(sign, to_int(abs(x) * two_to(spec[2] - 1 + spec[0])))
+  else
+    n = bits_of(abs(x))
+    e = shift_right_logical(n, 52) - 1023 + spec[2]
+    m = shift_right_logical(bit_and(n, 4_503_599_627_370_495), 52 - spec[0])
+    bit_or(sign, bit_or(shift_left(e, spec[0]), m))
+  end
+end
+
+@doc """
+of_small_bits: the number an `f32` or `f16` with these bits holds.
+
+    of_small_bits("f32", 1065353216) #=> 1.0
+"""
+def of_small_bits(t, n)
+  spec = get(SMALL, t)
+  negative = bit_and(shift_right_logical(n, spec[0] + spec[1]), 1) == 1
+  e = bit_and(shift_right_logical(n, spec[0]), shift_left(1, spec[1]) - 1)
+  m = bit_and(n, shift_left(1, spec[0]) - 1)
+  x = if e == shift_left(1, spec[1]) - 1
+    if m == 0
+      INFINITE
+    else
+      INFINITE - INFINITE
+    end
+  elsif e == 0
+    to_float(m) / two_to(spec[2] - 1 + spec[0])
+  else
+    of_bits(
+      bit_or(shift_left(e - spec[2] + 1023, 52), shift_left(m, 52 - spec[0]))
+    )
+  end
+  if negative
+    x * -1.0
+  else
+    x
+  end
+end
+
+@doc """
+clamped: a float past the 64-bit range as the nearest integer of type `t`.
+"""
+def clamped(t, x)
+  if t == "u64" and x > 0.0 and x < 18446744073709552000.0
+    shift_left(to_int(x / 2048.0), 11)
+  elsif x > 0.0
+    limits(t)[1]
+  else
+    limits(t)[0]
+  end
+end
+
+def ensured(r, checks)
+  map((f) -> assert_true(f(r), "ensures"), checks)
+  r
+end
+
+def rotated(t, a, k)
+  n = size_bits(t)
+  low_bits = fit(n, false, a)
   if k == 0
     a
   else
-    fit(n, false, bit_or(shift_left(a, k), shift_right_logical(a, n - k)))
+    fit(
+      n,
+      starts_with?(t, "i"),
+      bit_or(shift_left(low_bits, k), shift_right_logical(low_bits, n - k))
+    )
   end
 end
 
@@ -2367,6 +2600,10 @@ def words()
     "wrap-sub" => wrap_sub,
     "wrap-mul" => wrap_mul,
     "length-of" => length_of,
+    "narrowed" => narrowed,
+    "both" => both,
+    "float-div" => float_div,
+    "ensured" => ensured,
     "as-bytes" => as_bytes,
     "splice" => splice,
     "quiet" => quiet,

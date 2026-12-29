@@ -351,6 +351,7 @@ def clauses(p, acc)
     reverse(acc)
   elsif sees?(p, "needs") or sees?(p, "fails") or sees?(p, "from")
     from = peek(p).s == "from"
+    fails = peek(p).s == "fails"
     advance(p)
     if op?(peek(p), "{")
       braces(p)
@@ -360,7 +361,14 @@ def clauses(p, acc)
         names_after(p)
       end
     end
-    clauses(p, acc)
+    clauses(
+      p,
+      if fails
+        cons({kind: "fails"}, acc)
+      else
+        acc
+      end
+    )
   elsif eat(p, "where")
     bounds(p)
     clauses(p, acc)
@@ -600,7 +608,7 @@ def read_type(p)
   if op?(peek(p), "->")
     advance(p)
     r = read_type(p)
-    arrow_clauses(p)
+    fails = arrow_clauses(p, false)
     {
       n: "fn",
       a: if t.n == "()"
@@ -608,23 +616,27 @@ def read_type(p)
       else
         [t]
       end,
-      r:
+      r:,
+      fails:
     }
   else
     t
   end
 end
 
-def arrow_clauses(p)
+def arrow_clauses(p, seen)
   if (sees?(p, "from") or sees?(p, "fails") or sees?(p, "needs")) and
       op?(ahead(p, 1), "{")
+    fails = seen or sees?(p, "fails")
     advance(p)
     braces(p)
-    arrow_clauses(p)
+    arrow_clauses(p, fails)
   elsif sees?(p, "fails") and ahead(p, 1).t == :id
     advance(p)
     read_type(p)
-    arrow_clauses(p)
+    arrow_clauses(p, true)
+  else
+    seen
   end
 end
 
@@ -652,8 +664,7 @@ def type_atom(p)
     else
       {n: "()", a: []}
     end
-    arrow_clauses(p)
-    {n: "fn", a: ts, r:}
+    {n: "fn", a: ts, r:, fails: arrow_clauses(p, false)}
   elsif eat(p, "$")
     if eat(p, "(")
       with_head(p, false, () -> expr(p, 0))
@@ -678,8 +689,7 @@ def type_atom(p)
     else
       {n: "()", a: []}
     end
-    arrow_clauses(p)
-    {n: "fn", a: ts, r:}
+    {n: "fn", a: ts, r:, fails: arrow_clauses(p, false)}
   else
     n = dotted(p)
     a = if op?(peek(p), "<")

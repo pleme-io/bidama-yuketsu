@@ -11,7 +11,7 @@ use("yuketsu/kumu", [:items])
 
 use(
   "yuketsu/miyaku",
-  %i[INTS code_of_bytes knows? limits number_bits seat wrap_neg]
+  %i[INTS code_of_bytes knows? limits narrowed number_bits seat wrap_neg]
 )
 
 PRELUDE = unlines(
@@ -239,7 +239,9 @@ def settle_name(c, ns, t, vars)
   a = map((x) -> settle(c, ns, x, vars), t.a)
   built = get(BUILT, t.n)
   if t.n == "fn"
-    {n: "fn", a:, r: settle(c, ns, t.r, vars)}
+    {n: "fn", a:, r: settle(c, ns, t.r, vars), fails: t[:fails]}
+  elsif t.n == "simd"
+    ty("simd", [first(a), ty(t.a[1].n, [])])
   elsif built == "Box"
     first(a)
   elsif built == "Bytes"
@@ -308,6 +310,7 @@ def program(its, finder)
     count: cell(0),
     guesses: cell(0),
     wraps: cell(false),
+    fallible: cell(false),
     asked: cell({}),
     seen: cell({}),
     finder:
@@ -666,7 +669,7 @@ def number(s, want, negative)
     LIT
   end
   if fraction?(t)
-    x = to_float(digits)
+    x = narrowed(t.n, to_float(digits))
     [
       if negative
         0.0 - x
@@ -775,7 +778,7 @@ end
 def field_read(c, o, name)
   if name == "len" and (o[1].nil? or member?(o[1].n, %w[Vec str Map Set]))
     [call_rt("length-of", [o[0]]), U64]
-  elsif name == "items" and o[1] != nil and o[1].n == "Vec"
+  elsif member?(name, STORES) and o[1] != nil and o[1].n == "Vec"
     o
   else
     [call_rt("field-of", [o[0], name]), field_type(c, o[1], name)]
@@ -999,6 +1002,9 @@ def filled_fields(c, env, d, declared, vars, args, fields, what, base)
   )
 end
 
+HELD = %w[std.Vec std.bytes.Bytes]
+STORES = %w[items data]
+
 def make(c, env, e, want)
   if e.of.nil?
     if want.nil?
@@ -1017,7 +1023,22 @@ def make(c, env, e, want)
       refuse("a value built from an expression")
     end
     full = resolve(c, :types, ns_of(env), p)
-    if full.nil?
+    inside = find(e.fields, (f) -> f.k == :label and member?(f.name, STORES))
+    if inside != nil and member?(full, HELD)
+      ts = given_types(c, env, e)
+      r = low(
+        c,
+        env,
+        inside.e,
+        either(
+          if length(ts) > 0
+            vec(first(ts))
+          end,
+          want
+        )
+      )
+      [r[0], either(r[1], want)]
+    elsif full.nil?
       owner = resolve(c, :types, ns_of(env), butlast_name(p))
       built = if owner != nil
         construct(
@@ -1189,6 +1210,7 @@ def binary(c, env, e, want)
     end
     [form, BOOL]
   elsif op == "??"
+    cell_put(c.fallible, false)
     l = low(
       c,
       env,
@@ -1197,7 +1219,8 @@ def binary(c, env, e, want)
         option_type(want)
       end
     )
-    inner = if optional?(l[1])
+    fallible = cell_get(c.fallible)
+    inner = if optional?(l[1]) and not fallible
       arg(l[1], 0)
     else
       l[1]
@@ -1206,7 +1229,11 @@ def binary(c, env, e, want)
     [
       call_rt(
         "or-else",
-        [thunk(l[0]), thunk(r[0]), l[1].nil? or optional?(l[1])]
+        [
+          thunk(l[0]),
+          thunk(r[0]),
+          not fallible and (l[1].nil? or optional?(l[1]))
+        ]
       ),
       either(inner, r[1])
     ]
@@ -1269,7 +1296,19 @@ end
 operate: one binary operator on two lowered values of type `t`, exact to that type's size.
 """
 def operate(c, op, a, b, t)
-  if op == "==" or op == "!="
+  if t != nil and t.n == "simd"
+    [
+      call_rt(
+        "lanes",
+        [op, type_name(first(t.a)), cell_get(c.wraps), a, b]
+      ),
+      if member?(op, %w[== != < <= > >=])
+        ty("simd", [BOOL, t.a[1]])
+      else
+        t
+      end
+    ]
+  elsif op == "==" or op == "!="
     f = own_word(c, t, "eq")
     same = if f.nil?
       [sym("equal?"), a, b]
@@ -1286,10 +1325,19 @@ def operate(c, op, a, b, t)
     ]
   elsif member?(op, %w[< <= > >=])
     [compared(c, op, a, b, t), BOOL]
+  elsif t != nil and t.n == "bool" and member?(op, %w[& | ^])
+    [call_rt("both", [op, a, b]), BOOL]
+  elsif fraction?(t) and t.n != "f64" and t.n != "flit"
+    [
+      call_rt("narrowed", [t.n, operate(c, op, a, b, ty("f64", []))[0]]),
+      t
+    ]
   elsif fraction?(t)
     [
       if op == "%"
         call_rt("float-rem", [a, b])
+      elsif op == "/"
+        call_rt("float-div", [a, b])
       else
         [sym(op), a, b]
       end,
@@ -1354,12 +1402,28 @@ end
 
 def unary(c, env, e, want)
   if e.op == "!"
-    [[sym("not"), low(c, env, e.e, BOOL)[0]], BOOL]
+    v = low(c, env, e.e, BOOL)
+    if v[1] != nil and v[1].n == "simd"
+      [call_rt("flipped", ["bool", v[0]]), v[1]]
+    else
+      [[sym("not"), v[0]], BOOL]
+    end
   elsif e.op == "-" and e.e.k == :num
     number(e.e.s, want, true)
   else
     v = low(c, env, e.e, want)
-    if fraction?(v[1])
+    if v[1] != nil and v[1].n == "simd"
+      t = type_name(first(v[1].a))
+      if e.op == "~"
+        [call_rt("flipped", [t, v[0]]), v[1]]
+      else
+        [call_rt("lanes", ["*", t, cell_get(c.wraps), v[0], if fraction?(first(v[1].a))
+          -1.0
+        else
+          -1
+        end]), v[1]]
+      end
+    elsif fraction?(v[1])
       [[sym("-"), 0.0, v[0]], v[1]]
     else
       n = machine_type(c, v[1])
@@ -1406,6 +1470,10 @@ end
 @doc """
 put_place: the form that stores `v` where `e` names: a local, a field of one, or an element of one.
 """
+def list_typed?(t)
+  t != nil and t.n == "Vec"
+end
+
 def put_place(c, env, e, v)
   if e.k == :window
     put_place(
@@ -1432,6 +1500,11 @@ def put_place(c, env, e, v)
     else
       [sym("set!"), x.s, v]
     end
+  elsif e.k == :field and
+      path_of(env, e).nil? and
+      member?(e.n, STORES) and
+      list_typed?(low(c, env, e.o, nil)[1])
+    put_place(c, env, e.o, v)
   elsif e.k == :field and path_of(env, e).nil?
     put_place(
       c,
@@ -1615,6 +1688,7 @@ def call(c, env, e, want)
       []
     end
     form = passed(c, env, e.args, ts, [], (xs) -> cons(f[0], xs))
+    cell_put(c.fallible, f[1] != nil and f[1][:fails] == true)
     [
       form,
       if f[1] != nil and f[1].n == "fn"
@@ -1818,12 +1892,15 @@ def answered?(p)
       member?(w, STATICS) or
       get(ENGINE, w) != nil or
       member?(w, SERVICE_WORDS) or
-      starts_with?(w, "num.parse_") or
       length(parts) == 2 and
         get(INTS, first(parts)) != nil and
         knows?("int", parts[1]) or
       length(parts) == 2 and family != nil and knows?(family, parts[1])
     )
+end
+
+def fails?(d)
+  any?((k) -> k.kind == "fails", value_or(d[:checks], []))
 end
 
 def user_call(c, env, f, args, targs, want)
@@ -1890,16 +1967,29 @@ def user_call(c, env, f, args, targs, want)
     map((q) -> q.mode, d.params),
     fn(xs)
       if d.body != nil and d.body.k == :intrinsic
+        vector = starts_with?(d.body.name, "simd_")
+        spell = if vector
+          type_text
+        else
+          type_name
+        end
         ts = append(
-          [type_name(ret)],
-          map(type_name, append(wants, map((q) -> get(vars, q), d.tparams)))
+          [spell(ret)],
+          map(spell, append(wants, map((q) -> get(vars, q), d.tparams)))
         )
-        call_rt("intrinsic", [d.body.name, list_of(ts), list_of(xs)])
+        call_rt(
+          if vector
+            "vector-word"
+          else
+            "intrinsic"
+          end,
+          [d.body.name, list_of(ts), list_of(xs)])
       else
         cons(wanted_at(c, f, vars), xs)
       end
     end
   )
+  cell_put(c.fallible, fails?(d))
   [form, ret]
 end
 
@@ -2114,7 +2204,7 @@ SOURCES = {
   "Vec" => %w[std.Vec std.slice std.bytes.Bytes std.bytes],
   "Map" => ["std.Map"],
   "Set" => ["std.Set"],
-  "lit" => ["std.i64"]
+  "lit" => %w[std.i64 std.u64]
 }
 
 def sources_of(t)
@@ -2123,6 +2213,8 @@ def sources_of(t)
     found
   elsif int?(t) or fraction?(t) or t.n == "bool"
     ["std.#{t.n}"]
+  elsif t.n == "simd"
+    ["std.simd.#{first(t.a).n}x#{t.a[1].n}"]
   else
     [t.n]
   end
@@ -2146,7 +2238,13 @@ def only_method(c, name)
   end
 end
 
-def built_method(c, env, e, r, name, _want)
+def built_method(c, env, e, r, name, want)
+  r_out = built_method_plain(c, env, e, r, name, want)
+  cell_put(c.fallible, false)
+  r_out
+end
+
+def built_method_plain(c, env, e, r, name, _want)
   t = r[1]
   n = if t.nil?
     nil
@@ -2212,7 +2310,7 @@ def built_method(c, env, e, r, name, _want)
       "map"
     elsif optional?(t)
       "option"
-    elsif name == "clone"
+    elsif member?(name, %w[clone to_owned])
       "same"
     elsif name == "cmp" and n != nil
       "order"
@@ -2492,6 +2590,12 @@ end
 known_call: a call of a word Blood's own library holds, answered by the runtime; an integer's method may be called on its type.
 """
 def known_call(c, env, e, p, want)
+  r_out = known_call_plain(c, env, e, p, want)
+  cell_put(c.fallible, false)
+  r_out
+end
+
+def known_call_plain(c, env, e, p, want)
   w = if starts_with?(p, "std.")
     after_first(p, ".")
   else
@@ -2558,9 +2662,6 @@ def known_call(c, env, e, p, want)
       ),
       t
     ]
-  elsif starts_with?(w, "num.parse_") and get(INTS, after_first(w, "_")) != nil
-    n = after_first(w, "_")
-    [call_rt("parsed-int", cons(n, lower_all([STR]))), ty(n, [])]
   elsif w == "Ord.cmp"
     [call_rt("ordered", lower_all([])), ORDERING]
   elsif w == "Eq.eq"
@@ -2950,7 +3051,11 @@ def let_value(c, env, s, more, want)
         if p.holds == true
           body
         elsif s.other.nil?
-          refuse("a pattern that may not match")
+          if_of(
+            p.holds,
+            body,
+            call_rt("trap", ["a `let` whose pattern did not match"])
+          )
         else
           if_of(p.holds, body, low(c, env, s.other, nil)[0])
         end
@@ -3133,16 +3238,27 @@ def pattern(c, env, p, x, t)
   elsif p.k == :bin and p.op == "|"
     a = pattern(c, env, p.l, x, t)
     b = pattern(c, env, p.r, x, t)
-    if length(a.binds) + length(b.binds) > 0
-      refuse("names inside `|` patterns")
-    end
     {
       holds: if a.holds == true or b.holds == true
         true
       else
         if_of(a.holds, true, b.holds)
       end,
-      binds: []
+      binds: map(
+        fn(x_bind)
+          other = find(b.binds, (y) -> y.name == x_bind.name)
+          assoc(
+            x_bind,
+            :form,
+            if a.holds == true or other.nil?
+              x_bind.form
+            else
+              if_of(a.holds, x_bind.form, other.form)
+            end
+          )
+        end,
+        a.binds
+      )
     }
   elsif p.k == :tuple
     parts = map(
@@ -3307,7 +3423,12 @@ def named_pattern(c, env, p, x, t)
     refuse("a pattern built from an expression")
   end
   full = resolve(c, :types, ns_of(env), path)
-  if full != nil
+  if full.nil? and member?(path, %w[Some None Ok Err])
+    variant_pattern(c, env, p, path, t, x)
+  elsif member?(full, HELD) and p.k == :make
+    held = find(p.fields, (f) -> f.k == :label and member?(f.name, STORES))
+    inner_pattern(c, env, held.e, x, t)
+  elsif full != nil
     d = get(tables(c, :types), full)
     j = joined(
       field_patterns(
@@ -3387,8 +3508,11 @@ def arms(c, env, x, t, as, otherwise, want)
 end
 
 def ask(c, env, e, want)
+  cell_put(c.fallible, false)
   v = low(c, env, e.e, nil)
-  if optional?(v[1])
+  if cell_get(c.fallible)
+    v
+  elsif optional?(v[1])
     x = fresh(c, "ask")
     ret = env["#ret"]
     good = if v[1].n == "std.Option"
@@ -3794,6 +3918,7 @@ def perform(c, env, e, o)
     map((q) -> q.mode, d.params),
     (xs) -> call_rt("perform", [o.service, d.name, list_of(xs), spare])
   )
+  cell_put(c.fallible, fails?(d))
   [form, settle(c, d.ns, d.ret, {"#open" => d.tparams})]
 end
 
@@ -3845,19 +3970,30 @@ def function_in(c, d, outer)
   )
   env = reduce((v, p) -> bind(v, p.name, p.s, p.t, p.box), base, ps)
   holds = map(
-    fn(k)
-      if k.kind == "ensures"
-        refuse("`ensures`")
-      end
-      call_rt("assert-true", [low(c, env, k.e, BOOL)[0], "requires"])
-    end,
-    d.checks
+    (k) -> call_rt("assert-true", [low(c, env, k.e, BOOL)[0], "requires"]),
+    filter((k) -> k.kind == "requires", d.checks)
   )
   held = cell_get(c.wraps)
   cell_put(c.wraps, wraps?(d))
   body = body_of(c, env, d.body, settle(c, d.ns, d.ret, base["#vars"]))
   cell_put(c.wraps, held)
-  fun_of(map((p) -> p.s, ps), begin_of(append(holds, [body[0]])))
+  ret = settle(c, d.ns, d.ret, base["#vars"])
+  ends = map(
+    fn(k)
+      if k.e.k == :closure
+        closure(c, env, k.e, fn_type([ret], BOOL))[0]
+      else
+        fun_of([fresh(c, "out")], low(c, env, k.e, BOOL)[0])
+      end
+    end,
+    filter((k) -> k.kind == "ensures", d.checks)
+  )
+  whole_body = if length(ends) == 0
+    body[0]
+  else
+    call_rt("ensured", [body[0], list_of(ends)])
+  end
+  fun_of(map((p) -> p.s, ps), begin_of(append(holds, [whole_body])))
 end
 
 def lowered(_c, build, params)

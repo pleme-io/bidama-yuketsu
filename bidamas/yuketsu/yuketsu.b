@@ -9,6 +9,7 @@ use("retsu", %i[first flat_map rest])
 use("yuketsu/hon", %i[index shelf value_or_none])
 use("yuketsu/kumu", [:items])
 use("yuketsu/miyaku", [:words])
+use("yuketsu/taba", %i[flipped lanes vector_word])
 use("yuketsu/utsusu", %i[definition program test_form tests])
 
 @doc """
@@ -45,7 +46,7 @@ def live(p, form)
     *map(
       fn(n)
         if starts_with?(n, "rt-")
-          get(words, after_first(n, "rt-"))
+          word_of(p, after_first(n, "rt-"))
         else
           known(p, n)
         end
@@ -53,6 +54,21 @@ def live(p, form)
       names
     )
   )
+end
+
+ALL = assoc(
+  assoc(assoc(words, "lanes", lanes), "flipped", flipped),
+  "vector-word",
+  vector_word
+)
+
+def word_of(p, n)
+  f = get(ALL, n)
+  if p.traced
+    (*xs) -> named_break(n, () -> f(*xs))
+  else
+    f
+  end
 end
 
 @doc """
@@ -64,9 +80,26 @@ def known(p, n)
     kept
   else
     held = cell(nil)
-    f = (*xs) -> apply(ready(p, n, held), xs)
+    f = if p.traced
+      (*xs) -> named_break(n, () -> apply(ready(p, n, held), xs))
+    else
+      (*xs) -> apply(ready(p, n, held), xs)
+    end
     cell_put(p.made, assoc(cell_get(p.made), n, f))
     f
+  end
+end
+
+@doc """
+named_break: a call whose fault, when it is blue's own and not Blood's, says which Blood functions it came through.
+"""
+def named_break(n, body)
+  body()
+rescue e
+  if starts_with?(to_s(e.kind), "blood_")
+    raise(e)
+  else
+    raise(e.kind, "#{e.message} < #{n}")
   end
 end
 
@@ -120,7 +153,12 @@ end
 loaded: a Blood program ready to run: nothing of it is lowered yet.
 """
 def loaded(its, books)
-  {c: program(its, finder(books)), made: cell({}), tests: tests(its)}
+  {
+    c: program(its, finder(books)),
+    made: cell({}),
+    tests: tests(its),
+    traced: getenv("YUKETSU_TRACE") == "on"
+  }
 end
 
 def outcome(p, t)
