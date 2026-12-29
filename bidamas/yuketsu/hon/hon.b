@@ -5,7 +5,7 @@ hon: where each name of a Blood source tree is written, read from its lines with
 """
 
 use("moji", %i[after_first before_first lines trim])
-use("retsu", %i[first rest])
+use("retsu", %i[first flat_map last rest])
 
 MODIFIERS = %w[pub priv linear shareable extern]
 
@@ -56,7 +56,50 @@ end
 
 def entries(path, text)
   ns = cell("")
-  filter((e) -> e != nil, map((l) -> entry(path, ns, l), lines(text)))
+  inside = cell(nil)
+  flat_map(
+    lines(text),
+    fn(l)
+      e = entry(path, ns, l)
+      if e != nil and starts_with?(e[0], "i:")
+        cell_put(inside, kin(trim(after_first(l, " for "))))
+      elsif starts_with?(l, "}") or e != nil
+        cell_put(inside, nil)
+      end
+      ms = members(path, cell_get(inside), l)
+      if e.nil?
+        ms
+      else
+        cons(e, ms)
+      end
+    end
+  )
+end
+
+@doc """
+kin: the last word of an implemented type's name, which its methods are filed under.
+
+    [kin("std.text.Char {"), kin("Vec<T> {"), kin("[u8] {")] #=> ["Char", "Vec", "Vec"]
+"""
+def kin(target)
+  if starts_with?(target, "[")
+    "Vec"
+  elsif starts_with?(target, "(")
+    "()"
+  else
+    last(split(trim(name_in(target)), "."))
+  end
+end
+
+def members(path, target, line)
+  if target.nil? or not contains?(line, "fn ")
+    []
+  else
+    map(
+      (part) -> ["m:#{target}.#{trim(name_in(part))}", path],
+      rest(split(" #{line}", " fn "))
+    )
+  end
 end
 
 def entry(path, ns, line)

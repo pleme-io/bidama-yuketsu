@@ -2280,7 +2280,7 @@ def trait_fn(c, t, name)
   key = "#{t.n}.#{name}"
   if get(tables(c, :fns), key) != nil
     key
-  elsif sought(c, "i:#{t.n}", key) or sought(c, "i:std.#{t.n}", key)
+  elsif sought(c, "m:#{last(split(t.n, "."))}.#{name}", key)
     key
   elsif derived_fn?(c, t.n, name)
     key
@@ -2334,13 +2334,35 @@ def derived_fn?(c, target, name)
     end
   )
   mark = "#{target}|#{to_s(trait)}"
-  if trait.nil? or get(cell_get(c.derived), mark) != nil
+  before = get(cell_get(c.derived), mark)
+  if string?(before)
+    refuse(before)
+  elsif trait.nil? or before != nil
     false
   else
     cell_put(c.derived, assoc(cell_get(c.derived), mark, true))
-    map((kv) -> keep(c, :fns, kv[0], kv[1]), cell_get(c.deriver)(target, trait))
+    map(
+      (kv) -> keep(c, :fns, kv[0], kv[1]),
+      derived_now(c, target, trait, mark)
+    )
     get(tables(c, :fns), "#{target}.#{name}") != nil
   end
+end
+
+def derived_now(c, target, trait, mark)
+  cell_get(c.deriver)(target, trait)
+rescue e
+  refused_derive(c, target, trait, mark, e)
+end
+
+def refused_derive(c, target, trait, mark, e)
+  why = if e.kind == :unabsorbed or starts_with?(to_s(e.kind), "blood_")
+    e.message
+  else
+    "deriving #{trait} for #{target} broke: #{e.kind}: #{e.message}"
+  end
+  cell_put(c.derived, assoc(cell_get(c.derived), mark, why))
+  refuse(why)
 end
 
 @doc """
@@ -2359,8 +2381,7 @@ def holds_trait?(c, t, trait)
     fn(m)
       key = "#{t.n}.#{m.name}"
       get(tables(c, :fns), key) != nil or
-        sought(c, "i:#{t.n}", key) or
-        sought(c, "i:std.#{t.n}", key)
+        sought(c, "m:#{last(split(t.n, "."))}.#{m.name}", key)
     end,
     take(1, own)
   )

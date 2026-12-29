@@ -822,6 +822,7 @@ def moves?(p)
   n = ahead(p, 1)
   n.t == :id or
     op?(n, "(") or
+    op?(n, "$") or
     n.gap and (op?(n, "[") or op?(n, ".") or op?(n, "{"))
 end
 
@@ -833,7 +834,9 @@ def unary(p)
   elsif t.t == :id and t.s == "move" and moves?(p)
     advance(p)
     unary(p)
-  elsif t.t == :id and t.s == "mut" and ahead(p, 1).t == :id
+  elsif t.t == :id and
+      t.s == "mut" and
+      (ahead(p, 1).t == :id or op?(ahead(p, 1), "$"))
     advance(p)
     {k: :mut, e: unary(p)}
   elsif t.t == :id and
