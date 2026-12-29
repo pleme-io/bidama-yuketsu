@@ -416,7 +416,7 @@ def wanted_at(c, full, vars)
   end
   known = get(cell_get(c.seen), key)
   if known.nil?
-    s = fresh(c, "g_#{replace(full, ".", "-")}")
+    s = fresh(c, "g_#{replace(replace(full, "()", "unit"), ".", "-")}")
     cell_put(c.seen, assoc(cell_get(c.seen), key, s))
     cell_put(
       c.asked,
@@ -1747,6 +1747,14 @@ def call(c, env, e, want)
     tf = if o.nil? and f.nil? and contains?(p, ".")
       static_fn(c, env, e, p, want)
     end
+    hoped = if want.nil? and
+        f != nil and
+        not answered?(f) and
+        fails?(get(tables(c, :fns), f))
+      e[:asked]
+    else
+      want
+    end
     if o != nil
       perform(c, env, e, o)
     elsif tf.nil? and f.nil? and output_fn(c, env, p) != nil
@@ -1777,7 +1785,7 @@ def call(c, env, e, want)
         want
       )
     else
-      user_call(c, env, f, e.args, given_types(c, env, e), want)
+      user_call(c, env, f, e.args, given_types(c, env, e), hoped)
     end
   elsif e.f.k == :variant
     built = construct(c, env, e.f.n, want, e.args, nil)
@@ -1929,6 +1937,26 @@ def default_of(c, env, t)
   end
 end
 
+def const_in?(c, env, p)
+  p != "" and
+    (
+      resolve(c, :consts, ns_of(env), p) != nil or
+      contains?(p, ".") and const_in?(c, env, butlast_name(p))
+    )
+end
+
+def variant_named?(c, env, p)
+  owner = if contains?(p, ".")
+    resolve(c, :types, ns_of(env), butlast_name(p))
+  end
+  d = if owner != nil
+    get(tables(c, :types), owner)
+  end
+  d != nil and
+    d.k == :enum and
+    any?((v) -> v.name == last(split(p, ".")), d.variants)
+end
+
 @doc """
 value_path?: whether a dotted name is a constant or a limit of an integer type, so a call after it is a method.
 """
@@ -1938,7 +1966,8 @@ def value_path?(c, env, e)
     false
   else
     parts = split(replace(p, "std.", ""), ".")
-    resolve(c, :consts, ns_of(env), p) != nil or
+    const_in?(c, env, p) or
+      variant_named?(c, env, p) or
       length(parts) == 2 and
         get(INTS, parts[0]) != nil and
         member?(parts[1], %w[MIN MAX])
@@ -2194,8 +2223,6 @@ ALIASES = {
     "append_cloned" => "extend",
     "append_copy" => "extend",
     "append_move" => "extend",
-    "copy_from_slice" => "extend",
-    "copy_from_str" => "push_str",
     "sort_unstable" => "sort",
     "sort_unstable_by" => "sort_by",
     "len_linear" => "len",
@@ -2243,7 +2270,12 @@ def method(c, env, e0, want)
   else
     r = low(c, env, o0, nil)
     t = r[1]
-    name = plain_name(t, e0.f.n)
+    name = if length(e0.args) == 1 and
+        member?(e0.f.n, %w[copy_from_slice copy_from_str])
+      "extend"
+    else
+      plain_name(t, e0.f.n)
+    end
     o = if o0.k == :id
       o0
     else
@@ -2316,8 +2348,18 @@ def own_name(t)
     "std.bytes.Bytes"
   elsif t[:char] == true
     "std.text.Char"
+  elsif t.n == "()" and length(t.a) > 0
+    "tuple#{length(t.a)}"
   else
     t.n
+  end
+end
+
+def filed(own)
+  if starts_with?(own, "tuple") and not contains?(own, ".")
+    "()"
+  else
+    last(split(own, "."))
   end
 end
 
@@ -2325,7 +2367,7 @@ def trait_fn_of(c, own, name)
   key = "#{own}.#{name}"
   if get(tables(c, :fns), key) != nil
     key
-  elsif sought(c, "m:#{last(split(own, "."))}.#{name}", key)
+  elsif sought(c, "m:#{filed(own)}.#{name}", key)
     key
   elsif derived_fn?(c, own, name)
     key
@@ -2444,7 +2486,7 @@ def holds_trait?(c, t, trait)
     fn(m)
       key = "#{own_name(t)}.#{m.name}"
       get(tables(c, :fns), key) != nil or
-        sought(c, "m:#{last(split(own_name(t), "."))}.#{m.name}", key)
+        sought(c, "m:#{filed(own_name(t))}.#{m.name}", key)
     end,
     take(1, own)
   )
@@ -2508,7 +2550,7 @@ end
 
 SOURCES = {
   "str" => %w[std.text std.str],
-  "Vec" => %w[std.Vec std.slice std.bytes.Bytes std.bytes],
+  "Vec" => %w[std.Vec std.slice std.bytes.Bytes std.bytes std.buf],
   "Map" => ["std.Map"],
   "Set" => ["std.Set"],
   "lit" => %w[std.i64 std.u64]

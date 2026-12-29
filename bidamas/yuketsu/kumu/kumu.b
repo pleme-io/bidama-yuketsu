@@ -354,18 +354,19 @@ def clauses(p, acc)
     from = peek(p).s == "from"
     fails = peek(p).s == "fails"
     advance(p)
-    if op?(peek(p), "{")
+    named = if op?(peek(p), "{")
       braces(p)
     else
-      read_type(p)
+      t = read_type(p)
       if from
         names_after(p)
       end
+      [t]
     end
     clauses(
       p,
       if fails
-        cons({kind: "fails"}, acc)
+        cons({kind: "fails", types: named}, acc)
       else
         acc
       end

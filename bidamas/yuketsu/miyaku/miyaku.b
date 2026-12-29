@@ -1131,7 +1131,7 @@ def text_word(name, s, args)
     upcase(s)
   elsif name == "to_lower"
     downcase(s)
-  elsif member?(name, %w[clone to_str as_str view_of])
+  elsif member?(name, %w[clone to_owned to_str as_str view_of])
     s
   else
     missing("the method `#{name}` of a text")
@@ -1804,7 +1804,15 @@ def intrinsic(name, ts, xs)
     cell_put(a, take(length(held_items) - 1, held_items))
     last(held_items)
   elsif name == "buf_grow_u8"
+    held_bytes = take(b, cell_get(a))
+    cell_put(
+      a,
+      append(held_bytes, filled(0, max(0, xs[2] - length(held_bytes))))
+    )
     nil
+  elsif name == "buf_push_within_cap"
+    cell_put(a, append(cell_get(a), [b]))
+    true
   elsif name == "str_from_char"
     code_text(a)
   elsif name == "target_linux"

@@ -911,6 +911,20 @@ def default_row(e, t)
   end
 end
 
+def fault_ids(w, ns, checks)
+  flat_map(
+    filter((k) -> k.kind == "fails", checks),
+    fn(k)
+      map(
+        fn(t)
+          handle("Def", def_id(w, value_or(resolve_type(w.c, ns, t.n), t.n)))
+        end,
+        value_or(k[:types], [])
+      )
+    end
+  )
+end
+
 def signature(w, trait, m)
   params = map(
     fn(p)
@@ -946,7 +960,7 @@ def signature(w, trait, m)
       ["name", m.name],
       ["params", params],
       ["return_type", handle("Ty", type_id(w, trait.ns, [], m.ret))],
-      ["fails", []],
+      ["fails", fault_ids(w, trait.ns, value_or(m[:checks], []))],
       ["needs", []],
       ["export_name", NONE]
     ]
@@ -1066,14 +1080,21 @@ def any_name(c, ns, name)
   )
 end
 
+HELD = {"std.Vec" => "Vec", "std.Map" => "Map", "std.Set" => "Set"}
+
 def has_it?(w, _ns, trait, row)
   if row.v == "Named"
     name = field_of(cell_get(w.defs).rows[field_of(row, "def").p[0]], "path")
-    derived?(w.c, name, trait) or holds_trait?(w.c, ty(name, []), trait)
+    derived?(w.c, name, trait) or
+      holds_trait?(w.c, ty(value_or(get(HELD, name), name), []), trait)
   elsif row.v == "Scalar"
     holds_trait?(w.c, ty(downcase(row.p[0].v), []), trait)
   elsif row.v == "Bool" or row.v == "Str"
     holds_trait?(w.c, ty(downcase(row.v), []), trait)
+  elsif member?(row.v, %w[Slice Buf Array])
+    holds_trait?(w.c, ty("Vec", []), trait)
+  elsif row.v == "Tuple"
+    holds_trait?(w.c, ty("()", row.p[0]), trait)
   elsif row.v == "SelfType"
     true
   else
