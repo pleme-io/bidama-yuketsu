@@ -15,6 +15,8 @@ use("yuketsu/miyaku", %i[as_result made words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
 use("yuketsu/utsusu", %i[definition program test_form tests wanted])
 
+use("yuketsu/yado", [:host_word])
+
 @doc """
 symbols: the names a form reads, each once.
 """
@@ -66,6 +68,7 @@ ALL = reduce(
     ["atomic-word", atomic_word],
     ["flipped", flipped],
     ["fork", fork],
+    ["host-word", (name, _ts, xs) -> host_word(name, xs)],
     ["lanes", lanes],
     ["perform", performed],
     ["scoped", scoped],

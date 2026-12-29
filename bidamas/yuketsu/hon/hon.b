@@ -39,7 +39,12 @@ def words_of(line)
 end
 
 def bare_words(ws)
-  if length(ws) > 0 and member?(first(ws), MODIFIERS)
+  if length(ws) > 0 and
+      (
+        member?(first(ws), MODIFIERS) or
+        starts_with?(first(ws), "@") or
+        ends_with?(first(ws), ")") and length(ws) > 1
+      )
     bare_words(rest(ws))
   else
     ws
@@ -106,7 +111,7 @@ def entry(path, ns, line)
   if starts_with?(line, "namespace ")
     cell_put(ns, trim(name_in(after_first(line, " "))))
     nil
-  elsif line == "" or not member?(char_at(line, 0), %w[p f s e t c i l])
+  elsif line == "" or not member?(char_at(line, 0), %w[p f s e t c i l @])
     nil
   else
     ws = bare_words(words_of(replace(line, "r#", "")))

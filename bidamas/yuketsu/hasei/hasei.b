@@ -5,7 +5,7 @@ hasei: Blood's derives run while a program is lowered. A deriver is a Blood func
 """
 
 use("retsu", %i[first flat_map last])
-use("yuketsu/miyaku", %i[field_of made show_u64])
+use("yuketsu/miyaku", %i[field_of made number_bits show_u64])
 
 use(
   "yuketsu/utsusu",
@@ -830,7 +830,7 @@ def field_row(w, d, f)
       ["born", ""],
       ["attrs", attrs_of(w, d.ns, value_or(f[:attrs], []))],
       ["refined", value_or(refined, NONE)],
-      ["default", default_row(f.default)],
+      ["default", default_row(f.default, f.type.n)],
       ["doc", value_or(f[:doc], "")],
       ["private", f[:private] == true],
       ["may_borrow", false]
@@ -838,9 +838,57 @@ def field_row(w, d, f)
   )
 end
 
-def default_row(e)
+def digits_only(s)
+  if starts_with?(s, "0x")
+    replace(s, "_", "")
+  else
+    first(split(first(split(replace(s, "_", ""), "u")), "i"))
+  end
+end
+
+def whole_text(e)
+  if e.k == :num and not contains?(e.s, ".") and not contains?(e.s, "e")
+    e.s
+  end
+end
+
+def whole_literal(t, n)
+  if member?(t, %w[u8 u16 u32 u64 i8 i16 i32 i64])
+    case_of("std.meta.Literal", upcase(t), [["value", n]])
+  else
+    case_of(
+      "std.meta.Literal",
+      "Int",
+      [
+        [
+          "high",
+          if n < 0
+            -1
+          else
+            0
+          end
+        ],
+        ["low", n]
+      ]
+    )
+  end
+end
+
+def default_row(e, t)
   if e.nil?
     case_of("std.meta.Default", "Required", [])
+  elsif whole_text(e) != nil
+    case_of(
+      "std.meta.Default",
+      "Literal",
+      [["value", whole_literal(t, number_bits(digits_only(e.s)))]]
+    )
+  elsif e.k == :un and e.op == "-" and whole_text(e.e) != nil
+    case_of(
+      "std.meta.Default",
+      "Literal",
+      [["value", whole_literal(t, -number_bits(digits_only(e.e.s)))]]
+    )
   elsif e.k == :bool
     case_of(
       "std.meta.Default",
@@ -1085,7 +1133,7 @@ def planned(_c, d, target, t, sc, plan)
         if i.v == "Impl"
           map((f) -> written(w, d, target, t, f), field_of(i, "fns"))
         elsif i.v == "Fn"
-          [written_fn(w, d, i)]
+          [written_fn(w, d, target, i)]
         else
           []
         end
@@ -1110,7 +1158,7 @@ def written(w, d, target, t, f)
   ]
 end
 
-def written_fn(w, d, i)
+def written_fn(w, d, target, i)
   sigs = field_of(i, "params")
   params = map(
     fn(p)
@@ -1136,7 +1184,7 @@ def written_fn(w, d, i)
     body: nil
   }
   [
-    field_of(i, "name"),
+    "#{target}.#{last(split(field_of(i, "name"), "."))}",
     routine(
       m,
       d.ns,

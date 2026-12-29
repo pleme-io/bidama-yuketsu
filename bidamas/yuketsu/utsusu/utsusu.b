@@ -25,14 +25,7 @@ PRELUDE = unlines(
     "pub struct NotFound { }",
     "pub struct Malformed { at: u64 = 0 }",
     "namespace std.text",
-    "pub struct Pair { before: str, after: str }",
-    "namespace std.sys",
-    "pub struct IoError { path: str, kind: IoKind }",
-    "pub enum IoKind { NotFound, Invalid, IsDir, Other }",
-    "pub enum OpenHow { Read, ReadNonBlock, ReadCreate, Truncate, Create, Append }",
-    "namespace std.os",
-    "pub struct Errno { code: i64 }",
-    "pub struct Fd { path: str, how: str }"
+    "pub struct Pair { before: str, after: str }"
   ]
 )
 
@@ -1972,27 +1965,6 @@ ENGINE = {
   "text.with_capacity" => "str"
 }
 
-SERVICE_WORDS = %w[
-  sys.Stdio.write_out
-  sys.Stdio.println
-  sys.Stdio.eprintln
-  sys.Stdio.write_err
-  sys.Stdio.Capture.stdout_text
-  sys.Stdio.Capture.stderr_text
-  sys.Stdio.Capture.stdin_left
-  sys.Stdio.Capture.feed_text
-  sys.Clock.now
-  sys.Clock.Test.reading
-  sys.Clock.Test.advance
-  sys.Env.var
-  sys.Env.Test.set
-  sys.Env.Test.var_count
-  sys.write_text
-  sys.Fs.write_text
-  sys.read_text
-  sys.Fs.read_text
-]
-
 STATICS = %w[
   Map.new
   Set.new
@@ -2010,7 +1982,6 @@ STATICS = %w[
   bytes.find_byte
   bytes.filter_str
   bytes.each_line
-  time.nanos
   verify.property
   tasks.par_map
   tasks.par_for
@@ -2030,7 +2001,6 @@ def answered?(p)
     (
       member?(w, STATICS) or
       get(ENGINE, w) != nil or
-      member?(w, SERVICE_WORDS) or
       length(parts) == 2 and
         get(INTS, first(parts)) != nil and
         knows?("int", parts[1]) or
@@ -2051,6 +2021,8 @@ def intrinsic_call(name, ts, xs)
         "vector-word"
       elsif starts_with?(name, "atomic_")
         "atomic-word"
+      elsif starts_with?(name, "host_")
+        "host-word"
       else
         "intrinsic"
       end,
@@ -2123,7 +2095,8 @@ def user_call(c, env, f, args, targs, want)
     map((q) -> q.mode, d.params),
     fn(xs)
       if d.body != nil and d.body.k == :intrinsic
-        vector = starts_with?(d.body.name, "simd_")
+        vector = starts_with?(d.body.name, "simd_") or
+          starts_with?(d.body.name, "type_id")
         spell = if vector
           type_text
         else
@@ -2198,7 +2171,6 @@ ALIASES = {
   "Map" => {
     "insert_str_view" => "insert",
     "insert_str" => "insert",
-    "put" => "insert",
     "lookup_str" => "lookup",
     "lookup_bytes" => "lookup",
     "get_str" => "get",
@@ -2292,13 +2264,17 @@ def targs_types(c, env, e)
   end
 end
 
+OWN_SET = %w[retain items items_view for_each reserve capacity]
+
 @doc """
 method_fn: the Blood function a method of a type names: blue's own words first, then the type's, then its trait's.
 """
 def method_fn(c, t, name)
   if t.nil?
     only_method(c, name)
-  elsif knows?(family_of(t), name) and not user_type?(t)
+  elsif knows?(family_of(t), name) and
+      not user_type?(t) and
+      not (t.n == "Set" and member?(name, OWN_SET))
     nil
   else
     f = find(
@@ -2540,9 +2516,17 @@ def only_method(c, name)
   end
 end
 
+FAILING = {
+  "Vec" => %w[get first last pop remove swap_remove remove_copy replace set],
+  "Map" => ["get"]
+}
+
 def built_method(c, env, e, r, name, want)
   r_out = built_method_plain(c, env, e, r, name, want)
-  cell_put(c.fallible, false)
+  names = if r[1] != nil
+    get(FAILING, r[1].n)
+  end
+  cell_put(c.fallible, names != nil and member?(name, names))
   r_out
 end
 
@@ -3034,8 +3018,6 @@ def known_call_plain(c, env, e, p, want)
     xs = low(c, env, e.args[0], nil)
     f = low(c, env, last(e.args), fn_type([arg(xs[1], 0)], nil))
     [call_rt("each-of", [xs[0], f[0]]), UNIT]
-  elsif w == "time.nanos"
-    [first(lower_all([ty("i64", [])])), ty("i64", [])]
   elsif w == "verify.property"
     f = last(e.args)
     [
@@ -3048,27 +3030,6 @@ def known_call_plain(c, env, e, p, want)
         ]
       ),
       UNIT
-    ]
-  elsif starts_with?(w, "sys.")
-    name = after_first(w, ".")
-    [
-      call_rt(
-        "service",
-        [
-          name,
-          list_of(
-            lower_all(
-              [
-                nil,
-                if name == "Fs.open"
-                  ty("std.sys.OpenHow", [])
-                end
-              ]
-            )
-          )
-        ]
-      ),
-      service_type(name)
     ]
   elsif length(e.args) == 1 and named_type(c, env, p) != nil
     t = named_type(c, env, p)
@@ -3129,35 +3090,6 @@ def label_value(c, env, args, name, default)
     default
   else
     low(c, env, x.e, U64)[0]
-  end
-end
-
-def service_type(name)
-  if member?(
-    name,
-    %w[
-      Fs.read_text
-      read_text
-      Stdio.Capture.stdout_text
-      Stdio.Capture.stderr_text
-    ]
-  )
-    STR
-  elsif name == "Env.var"
-    option_type(STR)
-  elsif member?(
-    name,
-    %w[Clock.now Clock.Test.reading Stdio.Capture.stdin_left Env.Test.var_count]
-  )
-    U64
-  elsif name == "Fs.open"
-    ty("std.os.Fd", [])
-  elsif name == "Fs.exists"
-    BOOL
-  elsif name == "Fs.read"
-    vec(ty("u8", []))
-  else
-    UNIT
   end
 end
 
@@ -4005,19 +3937,7 @@ def continue_expr(c, env, e)
   [[sym("let"), news, begin_of(append(sets, [call_rt("again", [])]))], NEVER]
 end
 
-QUIET = %w[
-  tasks.Tasks.Deterministic
-  tasks.PoolTasks
-  mem.Arena
-  Arena
-  rt.RtSys
-  sys.Clock.Test
-  sys.Clock.Fixed
-  sys.Env.Test
-  sys.MemFs
-  sys.Stdio.Capture
-  sys.Stdio.Null
-]
+QUIET = %w[tasks.Tasks.Deterministic tasks.PoolTasks mem.Arena Arena rt.RtSys]
 
 @doc """
 provide: tatara-lisp's module export. A bidama exports every def.
@@ -4062,7 +3982,7 @@ def spread_layers(c, env, l)
       ""
     )
     if member?(quiet, QUIET)
-      [{quiet: replace(quiet, "sys.", "")}]
+      [{quiet:}]
     elsif d.nil?
       refuse("the layer `#{p}`")
     elsif d.k == :bundle
@@ -4198,22 +4118,20 @@ def operation(c, env, p)
   end
 end
 
-MACHINE = %w[std.rt. std.sys. std.os. std.tasks.]
-
-@doc """
-machine?: whether a name belongs to the machine under Blood's library, which here is blue itself.
-"""
-def machine?(name)
-  any?((m) -> starts_with?(name, m), MACHINE)
-end
-
 def perform(c, env, e, o)
   d = o.op
   if length(e.args) != length(d.params)
     refuse("#{length(e.args)} arguments for `#{o.service}.#{d.name}`")
   end
   wants = map((q) -> settle(c, d.ns, q.type, {"#open" => d.tparams}), d.params)
-  spare = if o.default != nil and not machine?(o.service)
+  base = if d.body != nil
+    key = "#{o.service}.#{d.name}"
+    if get(tables(c, :fns), key).nil?
+      keep(c, :fns, key, assoc(assoc(d, :self, nil), :body, d.body))
+    end
+    wanted(c, key)
+  end
+  spare = if o.default != nil and not starts_with?(o.service, "std.tasks.")
     full = resolve(c, :layers, d.ns, o.default.n)
     if full != nil
       wanted(c, full)
@@ -4225,7 +4143,7 @@ def perform(c, env, e, o)
     e.args,
     wants,
     map((q) -> q.mode, d.params),
-    (xs) -> call_rt("perform", [o.service, d.name, list_of(xs), spare])
+    (xs) -> call_rt("perform", [o.service, d.name, list_of(xs), spare, base])
   )
   cell_put(c.fallible, fails?(d))
   [form, settle(c, d.ns, d.ret, {"#open" => d.tparams})]
@@ -4342,6 +4260,9 @@ def definition(c, w)
       () -> function(c, assoc(d, :vars, w.vars)),
       names_for(length(d.params))
     )
+  end
+  if r.why != nil and getenv("YUKETSU_TRACE") == "on"
+    write_stderr(unlines(["#{name}: #{r.why}"]))
   end
   {name:, form: r.form, why: r.why, fixed: r[:fixed] == true}
 end

@@ -1715,6 +1715,15 @@ def intrinsic(name, ts, xs)
     float_step(after_first(name, "_"), a)
   elsif name == "size_of" or name == "align_of"
     size_bits(last(ts)) / 8
+  elsif name == "type_id_lo" or name == "type_id_hi"
+    type_mark(name, last(ts))
+  elsif name == "current_tid"
+    1
+  elsif name == "volatile_zero_bytes" or name == "volatile_zero"
+    cell_put(a, map((_) -> 0, cell_get(a)))
+    nil
+  elsif name == "try_crypto_sha1_blocks" or name == "try_crypto_sha256_blocks"
+    false
   elsif name == "now_ns"
     now_here
   elsif name == "buf_new"
@@ -2234,30 +2243,21 @@ def provided(p, body)
 end
 
 def quiet(name)
-  {name:, state: cell(fresh(name)), services: [], ops: []}
+  {name:, services: [], ops: []}
 end
 
 def provider(services, ops)
-  {name: "", state: nil, services:, ops:}
+  {name: "", services:, ops:}
 end
 
-SERVES = {
-  "std.sys.Fs" => "MemFs",
-  "std.sys.Stdio" => "Stdio",
-  "std.sys.Env" => "Env",
-  "std.sys.Clock" => "Clock"
-}
-
 def serves?(p, service)
-  name = get(SERVES, service)
-  member?(service, p.services) or
-    name != nil and (p.name == name or starts_with?(p.name, "#{name}."))
+  member?(service, p.services)
 end
 
 @doc """
 perform: an operation of a service, answered by the nearest provider, with only the ones outside it in force while it runs; else by the service's own default, else by the host.
 """
-def perform(service, op, args, spare)
+def perform(service, op, args, spare, base)
   held = cell_get(LAYERS)
   at = find(range(length(held)), (i) -> serves?(held[i], service))
   p = if at != nil
@@ -2277,219 +2277,15 @@ def perform(service, op, args, spare)
     cell_put(LAYERS, outside)
     f = row[1]
     after(() -> f(*args), () -> cell_put(LAYERS, held))
+  elsif base != nil
+    base(*args)
   else
-    host(
-      if starts_with?(service, "std.sys.")
-        "#{after_first(service, "std.sys.")}.#{op}"
-      else
-        "#{service}.#{op}"
-      end,
-      args
-    )
+    missing("the machine word `#{service}.#{op}`")
   end
 end
 
-def fresh(name)
-  if name == "MemFs"
-    {files: [], fds: []}
-  elsif name == "Stdio.Capture"
-    {out: "", err: "", in: ""}
-  elsif name == "Env.Test"
-    []
-  else
-    0
-  end
-end
-
-def layer(prefix)
-  find(
-    cell_get(LAYERS),
-    (l) -> l.name == prefix or starts_with?(l.name, "#{prefix}.")
-  )
-end
-
-def fs_layer()
-  layer("MemFs")
-end
-
-def io_error(kind, path)
-  fail_with(
-    made(
-      "std.sys.IoError",
-      nil,
-      0,
-      %w[path kind],
-      [path, made("std.sys.IoKind", kind, 0, [], [])]
-    )
-  )
-end
-
-def read_whole(path)
-  l = fs_layer
-  if l.nil?
-    read_bytes(path) rescue io_error("NotFound", path)
-  else
-    files = cell_get(l.state).files
-    i = place_of(files, path)
-    if i.nil?
-      io_error("NotFound", path)
-    else
-      files[i][1]
-    end
-  end
-end
-
-def write_whole(path, bytes)
-  l = fs_layer
-  if l.nil?
-    write_bytes(path, bytes) rescue io_error("Other", path)
-  else
-    s = cell_get(l.state)
-    cell_put(
-      l.state,
-      {files: map_edit("insert", s.files, [path, bytes])[0], fds: s.fds}
-    )
-  end
-  nil
-end
-
-def there?(path)
-  l = fs_layer
-  if l.nil?
-    path_exists(path)
-  else
-    place_of(cell_get(l.state).files, path) != nil
-  end
-end
-
-def opened(path, how)
-  if member?(how.v, %w[Truncate Create]) or
-      how.v == "Append" and not there?(path)
-    write_whole(path, [])
-  elsif not there?(path)
-    io_error("NotFound", path)
-  end
-  made("std.os.Fd", nil, 0, %w[path how], [path, how.v])
-end
-
-def fd_write(fd, data)
-  if starts_with?(fd.p[1], "Read")
-    io_error("Invalid", fd.p[0])
-  end
-  write_whole(fd.p[0], append(read_whole(fd.p[0]), as_bytes(data)))
-end
-
-@doc """
-host: a word of a host service: Blood's `std.sys` answered by the layer in force, or by the host.
-"""
-def host(name, args)
-  a = first(args)
-  if name == "Stdio.write_out" or
-      name == "Stdio.println" or
-      name == "Stdio.eprintln" or
-      name == "Stdio.write_err"
-    line = if ends_with?(name, "ln")
-      "#{a}#{line_break}"
-    else
-      a
-    end
-    say(line, contains?(name, "err") or contains?(name, "eprint"))
-  elsif starts_with?(name, "Stdio.Capture.")
-    captured(last(split(name, ".")), a)
-  elsif name == "Clock.now" or name == "Clock.Test.reading"
-    l = layer("Clock")
-    if l.nil?
-      now_here
-    else
-      cell_get(l.state)
-    end
-  elsif name == "Clock.Test.advance"
-    l = layer("Clock")
-    cell_put(l.state, cell_get(l.state) + a)
-    nil
-  elsif name == "Env.var"
-    v = env_of(a)
-    if v.nil?
-      NONE
-    else
-      some_of(v)
-    end
-  elsif name == "Env.Test.set"
-    l = layer("Env")
-    cell_put(l.state, map_edit("insert", cell_get(l.state), args)[0])
-    nil
-  elsif name == "Env.Test.var_count"
-    length(cell_get(layer("Env").state))
-  elsif member?(name, %w[Fs.write write_text Fs.write_text])
-    write_whole(a, as_bytes(args[1]))
-  elsif member?(name, %w[Fs.read_text read_text])
-    as_text(read_whole(a))
-  elsif name == "Fs.read"
-    read_whole(a)
-  elsif name == "Fs.exists"
-    there?(a)
-  elsif name == "Fs.open"
-    opened(a, args[1])
-  elsif name == "Fs.write_all"
-    fd_write(a, args[1])
-  elsif name == "Fs.close_quiet" or name == "Fs.close"
-    nil
-  else
-    missing("the machine word `#{name}`")
-  end
-end
-
-def env_of(name)
-  l = layer("Env")
-  if l.nil?
-    getenv(name)
-  else
-    i = place_of(cell_get(l.state), name)
-    if i != nil
-      cell_get(l.state)[i][1]
-    end
-  end
-end
-
-def say(text, err)
-  l = layer("Stdio")
-  if l.nil?
-    if err
-      write_stderr(as_text(text))
-    else
-      write_stdout(as_text(text))
-    end
-  elsif l.name == "Stdio.Capture"
-    s = cell_get(l.state)
-    cell_put(
-      l.state,
-      if err
-        {out: s.out, err: "#{s.err}#{as_text(text)}", in: s.in}
-      else
-        {out: "#{s.out}#{as_text(text)}", err: s.err, in: s.in}
-      end
-    )
-  elsif l.name != "Stdio.Null"
-    missing("the layer `std.sys.#{l.name}`")
-  end
-  nil
-end
-
-def captured(name, a)
-  l = layer("Stdio")
-  s = cell_get(l.state)
-  if name == "stdout_text"
-    s.out
-  elsif name == "stderr_text"
-    s.err
-  elsif name == "stdin_left"
-    length(text_bytes(s.in))
-  elsif name == "feed_text"
-    cell_put(l.state, {out: s.out, err: s.err, in: "#{s.in}#{a}"})
-    nil
-  else
-    missing("the word `std.sys.Stdio.Capture.#{name}`")
-  end
+def type_mark(name, t)
+  number_bits("0x#{join(take(15, chars(blake3_hex("#{name} #{t}"))), "")}")
 end
 
 @doc """
@@ -2611,7 +2407,6 @@ def words()
     "drawn" => drawn,
     "property" => property,
     "provided" => provided,
-    "service" => host,
     "machine" => machine,
     "as-result" => as_result,
     "wrapping" => wrapping,

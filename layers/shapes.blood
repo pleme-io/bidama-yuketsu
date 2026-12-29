@@ -1,0 +1,98 @@
+namespace std
+
+pub fn Map.with_capacity<K, V>(n: u64) -> Map<K, V> { Map.new<K, V>() }
+pub fn Map.capacity<K, V>(m: Map<K, V>) -> u64 { m.len() }
+pub fn Map.reserve<K, V>(mut m: Map<K, V>, additional: u64) {}
+pub fn Map.shrink_to_fit<K, V>(mut m: Map<K, V>) {}
+pub fn Map.from_vec<K, V>(move xs: Vec<(K, V)>) -> Map<K, V> {
+    let out: Map<K, V> = Map.new<K, V>()
+    for x in xs { out.insert(x.0, x.1) }
+    out
+}
+pub fn Map.index_of<K, V>(m: Map<K, V>, k: K) -> u64 fails { NotFound } {
+    let .Some(i) = m.index_of_opt(k) else { fail NotFound {} }
+    i
+}
+pub fn Map.index_of_str<V>(m: Map<str, V>, key: str) -> u64 fails { NotFound } { Map.index_of<str, V>(m, key)? }
+pub fn Map.index_of_slice<T, V>(m: Map<Vec<T>, V>, k: [T]) -> u64 fails { NotFound } { Map.index_of<Vec<T>, V>(m, k)? }
+pub fn Map.put<K, V>(mut m: Map<K, V>, move k: K, move v: V) -> u64 {
+    m.insert(k, v)
+    m.index_of_opt(k) ?? 0
+}
+pub fn Map.ensure<K, V>(mut m: Map<K, V>, move k: K, move init: V) -> u64 {
+    if !m.contains(k) { m.insert(k, init) }
+    m.index_of_opt(k) ?? 0
+}
+pub fn Map.ensure_str<V>(mut m: Map<str, V>, key: view str, move val: V) -> u64 { Map.ensure<str, V>(mut m, key, val) }
+pub fn Map.ensure_default<K, V: Default>(mut m: Map<K, V>, move k: K) -> u64 { Map.ensure<K, V>(mut m, k, V.default()) }
+pub fn Map.replace<K, V>(mut m: Map<K, V>, move k: K, move v: V) -> Option<V> {
+    let old: Option<V> = m.lookup(k)
+    m.insert(k, v)
+    old
+}
+pub fn Map.push_at<K, T>(mut m: Map<K, Vec<T>>, i: u64, move item: T) {
+    m.with_value_mut(i, |mut v: Vec<T>| { v.push(item) })
+}
+pub fn Map.push_entry<K, T>(mut m: Map<K, Vec<T>>, move k: K, move item: T) {
+    let none: Vec<T> = []
+    let i: u64 = Map.ensure<K, Vec<T>>(mut m, k, none)
+    Map.push_at<K, T>(mut m, i, item)
+}
+pub fn Map.take_or<K, V>(mut m: Map<K, V>, k: K, move fallback: V) -> V { m.remove(k) ?? fallback }
+pub fn Map.take_or_default<K, V: Default>(mut m: Map<K, V>, k: K) -> V { m.remove(k) ?? V.default() }
+pub fn Map.shift_remove<K, V>(mut m: Map<K, V>, k: K) -> Option<V> {
+    let old: Option<V> = m.lookup(k)
+    let kept: Map<K, V> = Map.new<K, V>()
+    for (a, b) in m.entries() { if a != k { kept.insert(a, b) } }
+    m = kept
+    old
+}
+pub fn Map.retain<K, V>(mut m: Map<K, V>, keep: |K, V| -> bool fails E) fails E {
+    let kept: Map<K, V> = Map.new<K, V>()
+    for (a, b) in m.entries() { if keep(a, b)? { kept.insert(a, b) } }
+    m = kept
+}
+pub fn Map.get_or_insert_with<K, V>(mut m: Map<K, V>, move k: K, make: || -> V fails E) -> V fails E {
+    if m.lookup(k) is .Some(v) { return v }
+    let made: V = make()?
+    m.insert(k, made)
+    made
+}
+pub fn Map.for_each_mut<K, V>(mut m: Map<K, V>, f: |K, mut V| -> () fails E) fails E {
+    for i in 0..m.len() {
+        let k: K = m.keys_view()[i]
+        let v: V = m.values_view()[i]
+        f(k, mut v)?
+        m.insert(k, v)
+    }
+}
+
+pub fn Set.with_capacity<T>(n: u64) -> Set<T> { Set.new<T>() }
+pub fn Set.capacity<T>(s: Set<T>) -> u64 { s.len() }
+pub fn Set.reserve<T>(mut s: Set<T>, additional: u64) {}
+pub fn Set.items<T>(s: Set<T>) -> Vec<T> {
+    let out: Vec<T> = []
+    for x in s { out.push(x) }
+    out
+}
+pub fn Set.items_view<T>(s: Set<T>) -> [T] { Set.items<T>(s) }
+pub fn Set.from_vec<T>(move xs: Vec<T>) -> Set<T> {
+    let out: Set<T> = Set.new<T>()
+    for x in xs { let _ = out.insert(x) }
+    out
+}
+pub fn Set.for_each<T>(s: Set<T>, f: |T| -> () fails E) fails E { for x in Set.items<T>(s) { f(x)? } }
+pub fn Set.retain<T>(mut s: Set<T>, keep: |T| -> bool fails E) fails E {
+    let out: Set<T> = Set.new<T>()
+    for x in Set.items<T>(s) { if keep(x)? { let _ = out.insert(x) } }
+    s = out
+}
+
+namespace std.bytes
+
+pub fn Bytes.into_buf(move b: Bytes) -> buf<u8> { b.view_of() }
+pub fn Bytes.into_vec(move b: Bytes) -> Vec<u8> { b.view_of() }
+pub fn Bytes.from_vec(move v: Vec<u8>) -> Bytes { v }
+pub fn Bytes.with_vec<R>(mut b: Bytes, f: (mut Vec<u8>) -> R fails E) -> R fails E { f(mut b)? }
+pub fn Bytes.into_str(move b: Bytes) -> str fails { Malformed } { std.text.from_utf8(b.view_of())? }
+pub fn Bytes.into_str_lossy(move b: Bytes) -> str { std.text.from_utf8_lossy(b.view_of()) }

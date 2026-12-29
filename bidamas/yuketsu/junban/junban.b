@@ -335,7 +335,7 @@ end
 @doc """
 performed: an operation of a service, with the tasks service answered here.
 """
-def performed(service, op, args, spare)
+def performed(service, op, args, spare, base)
   if service == "std.tasks.Tasks" and op == "width"
     1
   elsif service == "std.tasks.Tasks" and op == "carrier_limit"
@@ -348,7 +348,7 @@ def performed(service, op, args, spare)
   elsif service == "std.tasks.Tasks" and op == "scope_context"
     made("std.tasks.CancelToken", "", 0, ["scope"], [cell_get(HERE)])
   else
-    perform(service, op, args, spare)
+    perform(service, op, args, spare, base)
   end
 end
 
