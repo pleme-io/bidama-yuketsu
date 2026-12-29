@@ -6,8 +6,13 @@ utsusu: a Blood tree lowered to tatara-lisp forms, the tree blue itself runs. A 
 
 use("moji", [:after_first])
 use("retsu", %i[first last rest])
+use("yuketsu/hon", [:full])
 use("yuketsu/kumu", [:items])
-use("yuketsu/miyaku", %i[INTS code_of_bytes limits number_bits seat wrap_neg])
+
+use(
+  "yuketsu/miyaku",
+  %i[INTS code_of_bytes knows? limits number_bits seat wrap_neg]
+)
 
 PRELUDE = unlines(
   [
@@ -20,7 +25,7 @@ PRELUDE = unlines(
     "pub struct NotFound { }",
     "pub struct Malformed { at: u64 = 0 }",
     "namespace std.text",
-    "pub struct Cut { before: str, after: str }",
+    "pub struct Pair { before: str, after: str }",
     "namespace std.sys",
     "pub struct IoError { path: str, kind: IoKind }",
     "pub enum IoKind { NotFound, Invalid, IsDir, Other }",
@@ -97,6 +102,8 @@ STR = {n: "str", a: []}
 
 LIT = {n: "lit", a: []}
 
+CHAR = {n: "u32", a: [], char: true}
+
 FLOATS = %w[f16 f32 f64 flit]
 
 def int?(t)
@@ -169,12 +176,44 @@ def parents(ns)
   end
 end
 
+KEYS = {
+  types: "t",
+  fns: "f",
+  consts: "c",
+  traits: "r",
+  services: "s",
+  layers: "l"
+}
+
+def tables(c, kind)
+  cell_get(get(c, kind))
+end
+
 @doc """
-resolve: the full name `name` has in `table` as seen from `ns`: its own namespace, then each one above, then the whole program, then Blood's prelude; nil when no entry holds it.
+load: bring in what the finder has under a key, once.
 """
-def resolve(table, ns, name)
+def load(c, key)
+  found = (c.finder)(key)
+  if length(found) > 0
+    add_items(c, found)
+  end
+end
+
+def holds?(c, kind, full)
+  if get(tables(c, kind), full) != nil
+    true
+  else
+    load(c, "#{get(KEYS, kind)}:#{full}")
+    get(tables(c, kind), full) != nil
+  end
+end
+
+@doc """
+resolve: the full name `name` has among `kind` as seen from `ns`: its own namespace, then each one above, then the whole program, then Blood's prelude; nil when nothing holds it.
+"""
+def resolve(c, kind, ns, name)
   tries = append(map((p) -> "#{p}.#{name}", parents(ns)), [name, "std.#{name}"])
-  find(tries, (n) -> get(table, n) != nil)
+  find(tries, (n) -> holds?(c, kind, n))
 end
 
 @doc """
@@ -206,12 +245,14 @@ def settle_name(c, ns, t, vars)
   elsif get(INTS, t.n) != nil or member?(t.n, FLOATS)
     ty(t.n, [])
   else
-    full = resolve(c.types, ns, t.n)
+    full = resolve(c, :types, ns, t.n)
     if full.nil?
       nil
     else
-      d = get(c.types, full)
-      if d.k == :type
+      d = get(tables(c, :types), full)
+      if full == "std.text.Char"
+        CHAR
+      elsif d.k == :type
         settle(c, d.ns, d.type, {})
       else
         ty(full, a)
@@ -249,45 +290,66 @@ def table(xs)
   reduce((m, kv) -> assoc(m, kv[0], kv[1]), {}, xs)
 end
 
-def full_name(it)
-  if it.ns == ""
-    it.name
-  else
-    "#{it.ns}.#{it.name}"
-  end
+@doc """
+program: the tables of a Blood program, growing as `finder` brings in the files a name leads to.
+"""
+def program(its, finder)
+  c = {
+    types: cell({}),
+    consts: cell({}),
+    traits: cell({}),
+    services: cell({}),
+    layers: cell({}),
+    fns: cell({}),
+    count: cell(0),
+    guesses: cell(0),
+    asked: cell([]),
+    seen: cell({}),
+    finder:
+  }
+  add_items(c, items(PRELUDE))
+  add_items(c, its)
+  c
 end
 
-@doc """
-program: the tables of a Blood program: its types, functions, constants, and where each variant name stands.
-"""
-def program(its)
-  all = append(items(PRELUDE), its)
-  types = table(
-    map(
-      (i) -> [full_name(i), i],
-      filter((i) -> member?(i.k, %i[struct enum type]), all)
-    )
+GROUPS = {
+  struct: :types,
+  enum: :types,
+  type: :types,
+  fn: :fns,
+  const: :consts,
+  trait: :traits,
+  service: :services,
+  layer: :layers,
+  bundle: :layers
+}
+
+def add_items(c, its)
+  map(
+    fn(i)
+      group = get(GROUPS, i.k)
+      if group != nil
+        keep(c, group, full(i.ns, i.name), i)
+      end
+    end,
+    its
   )
-  fns = table(map((i) -> [full_name(i), i], filter((i) -> i.k == :fn, all)))
-  consts = table(
-    map((i) -> [full_name(i), i], filter((i) -> i.k == :const, all))
+  map(
+    fn(i)
+      if i.k == :impl
+        map((kv) -> keep(c, :fns, kv[0], kv[1]), impl_fns(c, i))
+      end
+    end,
+    its
   )
-  traits = table(
-    map((i) -> [full_name(i), i], filter((i) -> i.k == :trait, all))
-  )
-  base = {types:, consts:, traits:, fns: {}, count: cell(0), guesses: cell(0)}
-  added = retsu::flat_map(
-    filter((i) -> i.k == :impl, all),
-    (i) -> impl_fns(base, i)
-  )
-  {
-    types:,
-    consts:,
-    traits:,
-    fns: reduce((m, kv) -> assoc(m, kv[0], kv[1]), fns, added),
-    count: cell(0),
-    guesses: cell(0)
-  }
+  nil
+end
+
+def keep(c, kind, name, it)
+  t = get(c, kind)
+  if get(cell_get(t), name).nil?
+    cell_put(t, assoc(cell_get(t), name, it))
+  end
 end
 
 def impl_fns(c, i)
@@ -295,7 +357,7 @@ def impl_fns(c, i)
   if t.nil?
     []
   else
-    trait = resolve(c.traits, i.ns, i.trait.n)
+    trait = resolve(c, :traits, i.ns, i.trait.n)
     own = filter((m) -> m.k == :fn and m.body != nil, i.members)
     names = map((m) -> m.name, own)
     given = if trait.nil?
@@ -303,7 +365,7 @@ def impl_fns(c, i)
     else
       filter(
         (m) -> m.k == :fn and m.body != nil and not member?(m.name, names),
-        get(c.traits, trait).members
+        get(tables(c, :traits), trait).members
       )
     end
     map(
@@ -322,7 +384,14 @@ def impl_fns(c, i)
   end
 end
 
-def global(full)
+@doc """
+wanted: the symbol of a function or constant the program uses, which puts it on the list to lower.
+"""
+def wanted(c, full)
+  if get(cell_get(c.seen), full).nil?
+    cell_put(c.seen, assoc(cell_get(c.seen), full, true))
+    cell_put(c.asked, cons(full, cell_get(c.asked)))
+  end
   sym("g_#{replace(full, ".", "-")}")
 end
 
@@ -371,7 +440,9 @@ low: an expression as `[form, type]`; `want` is the type its place asks for, or 
 """
 def low(c, env, e, want)
   k = e.k
-  if k == :paren
+  if k == :low
+    e.r
+  elsif k == :paren
     low(c, env, e.e, want)
   elsif k == :num
     number(e.s, want, false)
@@ -452,6 +523,16 @@ def low(c, env, e, want)
     [call_rt("assert-true", [low(c, env, e.e, BOOL)[0], "assert"]), UNIT]
   elsif k == :provide
     supply(c, env, e, want)
+  elsif k == :all
+    xs = map((x) -> low(c, env, x, nil), e.arms)
+    [list_of(map(first, xs)), ty("()", map(last, xs))]
+  elsif k == :race
+    refuse_unless(e.ok, "`race`, whose winner is a matter of time")
+    xs = map((x) -> low(c, env, x, want), e.arms)
+    [
+      call_rt("race-ok", [list_of(map((x) -> thunk(x[0]), xs))]),
+      reduce((t, x) -> either(t, x[1]), want, xs)
+    ]
   elsif k == :trap
     [call_rt("trap", [e.why]), NEVER]
   elsif k == :unit or k == :rest
@@ -581,6 +662,8 @@ end
 def type_name(t)
   if t.nil?
     "?"
+  elsif t[:char] == true
+    "char"
   elsif t.n == "lit"
     "i64"
   else
@@ -616,7 +699,7 @@ def field_type(c, t, name)
   elsif t.n == "()"
     arg(t, to_int(name))
   else
-    d = get(c.types, t.n)
+    d = get(tables(c, :types), t.n)
     if d != nil and d.k == :struct
       f = find(d.fields, (x) -> x.name == name)
       if f.nil?
@@ -644,18 +727,23 @@ end
 
 def static(c, env, e, p, _want)
   ns = ns_of(env)
-  const = resolve(c.consts, ns, p)
-  f = resolve(c.fns, ns, p)
+  const = resolve(c, :consts, ns, p)
+  f = resolve(c, :fns, ns, p)
   parts = split(replace(p, "std.", ""), ".")
   if const != nil
     [
-      [global(const)],
-      settle(c, get(c.consts, const).ns, get(c.consts, const).type, {})
+      [wanted(c, const)],
+      settle(
+        c,
+        get(tables(c, :consts), const).ns,
+        get(tables(c, :consts), const).type,
+        {}
+      )
     ]
   elsif f != nil
-    d = get(c.fns, f)
+    d = get(tables(c, :fns), f)
     [
-      global(f),
+      wanted(c, f),
       {
         n: "fn",
         a: map(
@@ -678,7 +766,7 @@ def static(c, env, e, p, _want)
       ty(parts[0], [])
     ]
   elsif e.k == :field
-    owner = resolve(c.types, ns, butlast_name(p))
+    owner = resolve(c, :types, ns, butlast_name(p))
     built = if owner != nil
       construct(
         c,
@@ -718,14 +806,14 @@ construct: a value of the enum `want` names, by its variant: `args` by place, or
 """
 def construct(c, env, name, want, args, fields)
   known = if want != nil
-    get(c.types, want.n)
+    get(tables(c, :types), want.n)
   end
   owner = if known != nil and known.k == :enum
     want.n
   else
     holders = filter(
-      (k) -> variant_of(get(c.types, k), name) != nil,
-      map(first, map_entries(c.types))
+      (k) -> variant_of(get(tables(c, :types), k), name) != nil,
+      map(first, map_entries(tables(c, :types)))
     )
     near = filter((k) -> starts_with?(k, "#{ns_of(env)}."), holders)
     if length(holders) == 1
@@ -737,7 +825,7 @@ def construct(c, env, name, want, args, fields)
   if owner.nil?
     nil
   else
-    d = get(c.types, owner)
+    d = get(tables(c, :types), owner)
     i = variant_of(d, name)
     if i != nil
       v = d.variants[i]
@@ -837,9 +925,9 @@ def make(c, env, e, want)
     if p.nil?
       refuse("a value built from an expression")
     end
-    full = resolve(c.types, ns_of(env), p)
+    full = resolve(c, :types, ns_of(env), p)
     if full.nil?
-      owner = resolve(c.types, ns_of(env), butlast_name(p))
+      owner = resolve(c, :types, ns_of(env), butlast_name(p))
       built = if owner != nil
         construct(
           c,
@@ -876,7 +964,7 @@ def make(c, env, e, want)
 end
 
 def make_struct(c, env, e, full, want)
-  d = get(c.types, full)
+  d = get(tables(c, :types), full)
   if d.nil? or d.k != :struct
     refuse("a value of `#{full}`")
   end
@@ -1071,18 +1159,25 @@ def machine_type(c, t)
   end
 end
 
+def own_word(c, t, name)
+  if t != nil and
+      user_type?(t) and
+      get(tables(c, :types), t.n) != nil and
+      holds?(c, :fns, "#{t.n}.#{name}")
+    get(tables(c, :fns), "#{t.n}.#{name}")
+  end
+end
+
 @doc """
 operate: one binary operator on two lowered values of type `t`, exact to that type's size.
 """
 def operate(c, op, a, b, t)
   if op == "==" or op == "!="
-    f = if t != nil
-      get(c.fns, "#{t.n}.eq")
-    end
+    f = own_word(c, t, "eq")
     same = if f.nil?
       [sym("equal?"), a, b]
     else
-      [global("#{t.n}.eq"), a, b]
+      [wanted(c, "#{t.n}.eq"), a, b]
     end
     [
       if op == "=="
@@ -1145,17 +1240,11 @@ def compared(c, op, a, b, t)
   elsif int?(t) or fraction?(t) or t != nil and t.n == "lit"
     [sym(op), a, b]
   else
-    f = if t != nil
-      get(c.fns, "#{t.n}.cmp")
-    end
+    f = own_word(c, t, "cmp")
     if f.nil?
       [sym(op), call_rt("order-of", [a, b]), 0]
     else
-      [
-        sym(op),
-        call_rt("field-of", [refuse("an order written by hand"), "o"]),
-        0
-      ]
+      [sym(op), call_rt("rank", [[wanted(c, "#{t.n}.cmp"), a, b]]), 0]
     end
   end
 end
@@ -1346,11 +1435,30 @@ end
 def call(c, env, e, want)
   p = path_of(env, e.f)
   if p != nil
-    f = resolve(c.fns, ns_of(env), p)
-    if f != nil
-      user_call(c, env, f, e.args, given_types(c, env, e), want)
+    o = if contains?(p, ".")
+      operation(c, env, p)
+    end
+    f = if o.nil?
+      resolve(c, :fns, ns_of(env), p)
+    end
+    if o != nil
+      perform(c, env, e, o)
+    elsif f.nil? and e.f.k == :field and value_path?(c, env, e.f.o)
+      method(c, env, e, want)
+    elsif f.nil? or answered?(f)
+      known_call(
+        c,
+        env,
+        e,
+        if f.nil?
+          p
+        else
+          f
+        end,
+        want
+      )
     else
-      known_call(c, env, e, p, want)
+      user_call(c, env, f, e.args, given_types(c, env, e), want)
     end
   elsif e.f.k == :variant
     built = construct(c, env, e.f.n, want, e.args, nil)
@@ -1377,8 +1485,95 @@ def call(c, env, e, want)
   end
 end
 
+@doc """
+value_path?: whether a dotted name is a constant or a limit of an integer type, so a call after it is a method.
+"""
+def value_path?(c, env, e)
+  p = path_of(env, e)
+  if p.nil?
+    false
+  else
+    parts = split(replace(p, "std.", ""), ".")
+    resolve(c, :consts, ns_of(env), p) != nil or
+      length(parts) == 2 and
+        get(INTS, parts[0]) != nil and
+        member?(parts[1], %w[MIN MAX])
+  end
+end
+
+FAMILIES = {
+  "text" => "str",
+  "str" => "str",
+  "Vec" => "Vec",
+  "slice" => "Vec",
+  "Map" => "Map"
+}
+
+SERVICE_WORDS = %w[
+  sys.Stdio.write_out
+  sys.Stdio.println
+  sys.Stdio.eprintln
+  sys.Stdio.write_err
+  sys.Stdio.Capture.stdout_text
+  sys.Stdio.Capture.stderr_text
+  sys.Stdio.Capture.stdin_left
+  sys.Stdio.Capture.feed_text
+  sys.Clock.now
+  sys.Clock.Test.reading
+  sys.Clock.Test.advance
+  sys.Env.var
+  sys.Env.Test.set
+  sys.Env.Test.var_count
+  sys.write_text
+  sys.Fs.write_text
+  sys.read_text
+  sys.Fs.read_text
+]
+
+STATICS = %w[
+  Map.new
+  Set.new
+  Vec.new
+  bytes.Bytes.new
+  Vec.with_capacity
+  bytes.Bytes.with_capacity
+  slice.new
+  num.min
+  num.max
+  Ord.cmp
+  Eq.eq
+  text.show
+  text.join
+  bytes.find_byte
+  bytes.filter_str
+  bytes.each_line
+  time.nanos
+  verify.property
+]
+
+@doc """
+answered?: whether blue itself answers a word of Blood's library; the others run from Blood's own source.
+
+    [answered?("std.text.trim"), answered?("std.text.pad")] #=> [true, false]
+"""
+def answered?(p)
+  w = after_first(p, "std.")
+  parts = split(w, ".")
+  family = get(FAMILIES, first(parts))
+  (starts_with?(p, "std.") or p == "slice.new") and
+    (
+      member?(w, STATICS) or
+      member?(w, SERVICE_WORDS) or
+      starts_with?(w, "num.parse_") or
+      length(parts) == 2 and
+        get(INTS, first(parts)) != nil and
+        knows?("int", parts[1]) or
+      length(parts) == 2 and family != nil and knows?(family, parts[1])
+    )
+end
+
 def user_call(c, env, f, args, targs, want)
-  d = get(c.fns, f)
+  d = get(tables(c, :fns), f)
   plain = filter((a) -> a.k != :label, args)
   labels = filter((a) -> a.k == :label, args)
   given = if length(labels) > 0
@@ -1409,33 +1604,49 @@ def user_call(c, env, f, args, targs, want)
     unify(d.tparams, d.ret, want, {"#open" => d.tparams})
   end
   open = self_bound(d, start, c)
-  vars = reduce(
-    fn(v, i)
+  settled = reduce(
+    fn(acc, i)
+      v = acc[0]
       a = bare(all[i])
       if length(d.tparams) == 0 or a.k == :closure or a.k == :make
-        v
+        [v, append(acc[1], [all[i]])]
       else
-        unify(
-          d.tparams,
-          d.params[i].type,
-          low(c, env, a, settle(c, d.ns, d.params[i].type, v))[1],
-          v
-        )
+        r = low(c, env, a, settle(c, d.ns, d.params[i].type, v))
+        kept = if known?(r[1]) and
+            all[i].k != :mut and
+            d.params[i].mode != "mut"
+          {k: :low, r:}
+        else
+          all[i]
+        end
+        [unify(d.tparams, d.params[i].type, r[1], v), append(acc[1], [kept])]
       end
     end,
-    open,
+    [open, []],
     range(n)
   )
+  vars = settled[0]
   wants = map((q) -> settle(c, d.ns, q.type, vars), d.params)
+  ret = settle(c, d.ns, d.ret, vars)
   form = passed(
     c,
     env,
-    all,
+    settled[1],
     wants,
     map((q) -> q.mode, d.params),
-    (xs) -> cons(global(f), xs)
+    fn(xs)
+      if d.body != nil and d.body.k == :intrinsic
+        ts = append(
+          [type_name(ret)],
+          map(type_name, append(wants, map((q) -> get(vars, q), d.tparams)))
+        )
+        call_rt("intrinsic", [d.body.name, list_of(ts), list_of(xs)])
+      else
+        cons(wanted(c, f), xs)
+      end
+    end
   )
-  [form, settle(c, d.ns, d.ret, vars)]
+  [form, ret]
 end
 
 def self_bound(d, vars, c)
@@ -1468,13 +1679,91 @@ EDITS = {
     sort_by
     reserve
     swap
+    set
+    consume
+    drop_front
+    resize
+    try_pop
+    sort_by_key
+    push_i64
   ],
   "Set" => %w[insert remove clear],
   "Map" => %w[insert remove clear with_value_mut],
   "str" => %w[push push_str push_char push_byte push_u64 push_i64 clear]
 }
 
-def method(c, env, e, want)
+ALIASES = {
+  "Map" => {
+    "insert_str_view" => "insert",
+    "insert_str" => "insert",
+    "put" => "insert",
+    "lookup_str" => "lookup",
+    "lookup_bytes" => "lookup",
+    "get_str" => "get",
+    "get_cloned_str" => "lookup",
+    "get_view" => "lookup",
+    "get_view_str" => "lookup",
+    "contains_str" => "contains",
+    "contains_bytes" => "contains",
+    "index_of_opt" => "index_of_slice_opt",
+    "index_of_str_opt" => "index_of_slice_opt",
+    "remove_str" => "remove",
+    "into_entries" => "entries",
+    "into_keys" => "keys",
+    "into_values" => "values"
+  },
+  "Vec" => {
+    "append_cloned" => "extend",
+    "append_copy" => "extend",
+    "append_move" => "extend",
+    "copy_from_slice" => "extend",
+    "copy_from_str" => "push_str",
+    "sort_unstable" => "sort",
+    "sort_unstable_by" => "sort_by",
+    "len_linear" => "len",
+    "is_empty_linear" => "is_empty",
+    "push_linear" => "push",
+    "pop_linear" => "pop",
+    "get_view" => "get_cloned",
+    "remove_copy" => "remove",
+    "insert_copy" => "insert",
+    "into_buf" => "clone",
+    "into_vec" => "clone",
+    "view_linear" => "clone",
+    "into_str" => "to_str",
+    "sort_u64" => "sort"
+  },
+  "str" => {
+    "trim_view" => "trim",
+    "lines_views" => "lines",
+    "split_views" => "split",
+    "push_ascii" => "push",
+    "upper" => "to_upper_all",
+    "into_bytes" => "to_vec"
+  }
+}
+
+def plain_name(t, name)
+  names = if t != nil
+    get(ALIASES, family_of(t))
+  end
+  if names.nil? or get(names, name).nil?
+    name
+  else
+    get(names, name)
+  end
+end
+
+def method(c, env, e0, want)
+  t0 = if e0.f.n != "draw"
+    low(c, env, e0.f.o, nil)[1]
+  end
+  e = {
+    k: :call,
+    f: {k: :field, o: e0.f.o, n: plain_name(t0, e0.f.n)},
+    targs: targs_of(e0),
+    args: e0.args
+  }
   name = e.f.n
   o = e.f.o
   if name == "draw"
@@ -1484,19 +1773,56 @@ def method(c, env, e, want)
   else
     r = low(c, env, o, nil)
     t = r[1]
-    own = if t != nil
-      find(["#{t.n}.#{name}"], (k) -> get(c.fns, k) != nil)
-    end
-    f = if own.nil? and t.nil?
+    f = if t.nil?
       only_method(c, name)
+    elsif knows?(family_of(t), name) and not user_type?(t)
+      nil
     else
-      own
+      load(c, "i:#{t.n}")
+      find(map((s) -> "#{s}.#{name}", sources_of(t)), (k) -> holds?(c, :fns, k))
     end
     if f != nil
       user_call(c, env, f, cons(o, e.args), given_types(c, env, e), want)
     else
       built_method(c, env, e, r, name, want)
     end
+  end
+end
+
+def user_type?(t)
+  family_of(t).nil?
+end
+
+def family_of(t)
+  if int?(t) or t.n == "lit"
+    "int"
+  elsif fraction?(t)
+    "float"
+  elsif t.n == "Set"
+    "Vec"
+  elsif optional?(t)
+    "option"
+  elsif member?(t.n, %w[str Vec Map])
+    t.n
+  end
+end
+
+SOURCES = {
+  "str" => %w[std.text std.str],
+  "Vec" => %w[std.Vec std.slice std.bytes.Bytes std.bytes],
+  "Map" => ["std.Map"],
+  "Set" => ["std.Set"],
+  "lit" => ["std.i64"]
+}
+
+def sources_of(t)
+  found = get(SOURCES, t.n)
+  if found != nil
+    found
+  elsif int?(t) or fraction?(t) or t.n == "bool"
+    ["std.#{t.n}"]
+  else
+    [t.n]
   end
 end
 
@@ -1509,7 +1835,7 @@ end
 def only_method(c, name)
   hits = filter(
     (k) -> ends_with?(k, ".#{name}") and not starts_with?(k, "std."),
-    map(first, map_entries(c.fns))
+    map(first, map_entries(tables(c, :fns)))
   )
   if length(hits) == 1 and
       not any?((t) -> member?(name, get(EDITS, t)), %w[Vec Map str Set]) and
@@ -1540,6 +1866,8 @@ def built_method(c, env, e, r, name, _want)
       "text-edit"
     elsif n == "Vec"
       "list-edit"
+    elsif n == "Set"
+      "set-edit"
     elsif n.nil?
       "edit"
     else
@@ -1683,8 +2011,17 @@ def arg_types(t, name)
       %w[get remove swap_remove get_cloned get_opt truncate reserve swap]
     )
       [U64, U64]
-    elsif name == "insert" and t.n == "Vec"
+    elsif member?(name, %w[insert set]) and t.n == "Vec"
       [U64, x]
+    elsif name == "resize"
+      [U64, x]
+    elsif member?(
+      name,
+      %w[slice slice_u8 view_range to_str_range byte consume drop_front]
+    )
+      [U64, U64]
+    elsif name == "sort_by_key"
+      [fn_type([x], nil)]
     elsif name == "sort_by"
       [fn_type([x, x], ORDERING)]
     elsif member?(name, %w[retain filter any all])
@@ -1710,10 +2047,20 @@ def arg_types(t, name)
 end
 
 def edit_type(t, name)
+  if t != nil and t.n == "Vec" and name == "try_pop"
+    option_type(arg(t, 0))
+  else
+    edit_answer(t, name)
+  end
+end
+
+def edit_answer(t, name)
   if t != nil and t.n == "Vec" and member?(name, %w[pop remove swap_remove])
     arg(t, 0)
   elsif t != nil and t.n == "Map" and name == "remove"
-    arg(t, 1)
+    option_type(arg(t, 1))
+  elsif t != nil and t.n == "Set" and name != "clear"
+    BOOL
   elsif t.nil?
     nil
   else
@@ -1728,8 +2075,12 @@ def word_type(t, name, arg_ts)
     ty(op, [])
   elsif name == "cmp"
     ORDERING
-  elsif name == "len" or name == "count"
+  elsif member?(name, %w[len count index_of])
     U64
+  elsif name == "byte"
+    ty("u8", [])
+  elsif name == "to_str_range"
+    STR
   elsif member?(
     name,
     %w[
@@ -1752,10 +2103,12 @@ def word_type(t, name, arg_ts)
   elsif t.nil?
     nil
   elsif t.n == "str"
-    if name == "lines" or name == "split" or name == "chars"
+    if name == "chars"
+      vec(CHAR)
+    elsif name == "lines" or name == "split"
       vec(STR)
     elsif name == "split_once"
-      ty("std.text.Cut", [])
+      ty("std.text.Pair", [])
     elsif member?(name, %w[bytes as_bytes to_vec])
       vec(ty("u8", []))
     else
@@ -1766,6 +2119,8 @@ def word_type(t, name, arg_ts)
       x
     elsif name == "get_cloned" or name == "get_opt"
       option_type(x)
+    elsif name == "slice" or name == "slice_u8" or name == "view_range"
+      t
     elsif name == "to_str"
       STR
     elsif name == "map"
@@ -1817,9 +2172,21 @@ def known_call(c, env, e, p, want)
   end
   parts = split(w, ".")
   ts = given_types(c, env, e)
-  owner = resolve(c.types, ns_of(env), butlast_name(p))
+  owner = resolve(c, :types, ns_of(env), butlast_name(p))
   lower_all = (wants) -> passed_types(c, env, e.args, wants)[0]
-  if length(parts) == 2 and get(INTS, parts[0]) != nil
+  if length(parts) == 2 and
+      get(FAMILIES, parts[0]) != nil and
+      not member?(w, STATICS) and
+      length(e.args) > 0
+    o = bare(first(e.args))
+    m = {
+      k: :call,
+      f: {k: :field, o:, n: parts[1]},
+      targs: [],
+      args: rest(e.args)
+    }
+    built_method(c, env, m, low(c, env, o, nil), parts[1], want)
+  elsif length(parts) == 2 and get(INTS, parts[0]) != nil
     t = ty(parts[0], [])
     xs = lower_all([t, t])
     [
@@ -1897,6 +2264,23 @@ def known_call(c, env, e, p, want)
       ),
       UNIT
     ]
+  elsif w == "tasks.par_map" or w == "tasks.par_map_dynamic"
+    xs = low(c, env, e.args[0], nil)
+    f = low(c, env, last(e.args), fn_type([arg(xs[1], 0)], nil))
+    [
+      [sym("map"), f[0], xs[0]],
+      vec(
+        if f[1] != nil and f[1].n == "fn"
+          f[1].r
+        end
+      )
+    ]
+  elsif w == "tasks.par_for"
+    xs = low(c, env, e.args[0], nil)
+    f = low(c, env, last(e.args), fn_type([arg(xs[1], 0)], nil))
+    [call_rt("each-of", [xs[0], f[0]]), UNIT]
+  elsif w == "tasks.fiber_sleep"
+    [nil, UNIT]
   elsif w == "time.nanos"
     [first(lower_all([ty("i64", [])])), ty("i64", [])]
   elsif w == "verify.property"
@@ -1933,7 +2317,10 @@ def known_call(c, env, e, p, want)
       ),
       service_type(name)
     ]
-  elsif owner != nil and get(c.types, owner).k == :enum
+  elsif length(e.args) == 1 and named_type(c, env, p) != nil
+    t = named_type(c, env, p)
+    [first(lower_all([t])), t]
+  elsif owner != nil and get(tables(c, :types), owner).k == :enum
     built = construct(
       c,
       env,
@@ -1952,6 +2339,16 @@ def known_call(c, env, e, p, want)
     built
   else
     refuse("the word `#{p}`")
+  end
+end
+
+@doc """
+named_type: the type a call of a type's own name makes a value of, when that type only narrows another.
+"""
+def named_type(c, env, p)
+  full = resolve(c, :types, ns_of(env), p)
+  if full != nil and get(tables(c, :types), full).k == :type
+    settle(c, ns_of(env), ty(p, []), {})
   end
 end
 
@@ -2303,7 +2700,7 @@ def pattern(c, env, p, x, t)
     pattern(c, env, p.e, x, t)
   elsif p.k == :rest or p.k == :id and p.n == "_"
     {holds: true, binds: []}
-  elsif p.k == :id and resolve(c.consts, ns_of(env), p.n).nil?
+  elsif p.k == :id and resolve(c, :consts, ns_of(env), p.n).nil?
     {holds: true, binds: [{name: p.n, s: fresh(c, "v_#{p.n}"), form: x, t:}]}
   elsif p.k == :bin and p.op == "|"
     a = pattern(c, env, p.l, x, t)
@@ -2396,23 +2793,23 @@ end
 
 def variant_pattern(c, env, p, name, t, x)
   d0 = if t != nil
-    get(c.types, t.n)
+    get(tables(c, :types), t.n)
   end
   owner = if d0 != nil and d0.k == :enum
     t.n
   else
     holders = filter(
-      (k) -> variant_of(get(c.types, k), name) != nil,
-      map(first, map_entries(c.types))
+      (k) -> variant_of(get(tables(c, :types), k), name) != nil,
+      map(first, map_entries(tables(c, :types)))
     )
     if length(holders) == 1
       first(holders)
     end
   end
-  if owner.nil? or variant_of(get(c.types, owner), name).nil?
+  if owner.nil? or variant_of(get(tables(c, :types), owner), name).nil?
     refuse("the pattern `.#{name}`")
   end
-  d = get(c.types, owner)
+  d = get(tables(c, :types), owner)
   v = d.variants[variant_of(d, name)]
   vars = zip_vars(
     d.params,
@@ -2481,9 +2878,9 @@ def named_pattern(c, env, p, x, t)
   if path.nil?
     refuse("a pattern built from an expression")
   end
-  full = resolve(c.types, ns_of(env), path)
+  full = resolve(c, :types, ns_of(env), path)
   if full != nil
-    d = get(c.types, full)
+    d = get(tables(c, :types), full)
     j = joined(
       field_patterns(
         c,
@@ -2504,7 +2901,7 @@ def named_pattern(c, env, p, x, t)
     )
     {holds: also(call_rt("is-a", [x, full, nil]), j.holds), binds: j.binds}
   else
-    owner = resolve(c.types, ns_of(env), butlast_name(path))
+    owner = resolve(c, :types, ns_of(env), butlast_name(path))
     if owner.nil?
       v = low(c, env, p, t)
       {holds: [sym("equal?"), x, v[0]], binds: []}
@@ -2743,6 +3140,8 @@ def continue_expr(c, env, e)
 end
 
 QUIET = %w[
+  tasks.Tasks.Deterministic
+  tasks.PoolTasks
   mem.Arena
   Arena
   rt.RtSys
@@ -2758,20 +3157,202 @@ QUIET = %w[
 provide: tatara-lisp's module export. A bidama exports every def.
 """
 def supply(c, env, e, want)
-  names = map((l) -> layer_name(env, l), e.layers)
   r = low(c, env, e.body, want)
-  [call_rt("provided", [list_of(names), thunk(r[0])]), r[1]]
+  form = reduce(
+    (body, l) -> call_rt("provided", [layer_form(c, env, l), thunk(body)]),
+    r[0],
+    reverse(retsu::flat_map(e.layers, (l) -> spread_layers(c, env, l)))
+  )
+  [form, r[1]]
 end
 
-def layer_name(env, l)
-  p = path_of(env, l)
-  w = if p != nil
-    replace(p, "std.", "")
+@doc """
+spread_layers: a layer as written, or the layers a bundle stands for.
+"""
+def spread_layers(c, env, l)
+  if l.k == :set
+    spread_layers(c, env, l.r)
+  else
+    head = if l.k == :call
+      l.f
+    else
+      l
+    end
+    p = path_of(env, head)
+    if p.nil?
+      refuse("a layer chosen by an expression")
+    end
+    full = resolve(c, :layers, ns_of(env), p)
+    d = if full != nil
+      get(tables(c, :layers), full)
+    end
+    quiet = replace(
+      if full.nil?
+        p
+      else
+        full
+      end,
+      "std.",
+      ""
+    )
+    if member?(quiet, QUIET)
+      [{quiet: replace(quiet, "sys.", "")}]
+    elsif d.nil?
+      refuse("the layer `#{p}`")
+    elsif d.k == :bundle
+      retsu::flat_map(
+        d.items,
+        (t) -> spread_layers(c, assoc(env, "#ns", d.ns), {k: :id, n: t.n})
+      )
+    else
+      args = if l.k == :call
+        l.args
+      else
+        []
+      end
+      [{full:, layer: d, args:}]
+    end
   end
-  if w.nil? or not member?(w, QUIET)
-    refuse("the layer `#{p}`")
+end
+
+def layer_form(c, env, l)
+  if l[:quiet] != nil
+    call_rt("quiet", [l.quiet])
+  else
+    d = l.layer
+    wants = map((p) -> settle(c, d.ns, p.type, {}), d.params)
+    passed(
+      c,
+      env,
+      l.args,
+      wants,
+      map((p) -> p.mode, d.params),
+      (xs) -> cons(wanted(c, l.full), xs)
+    )
   end
-  replace(w, "sys.", "")
+end
+
+@doc """
+layer_maker: a layer as a function of its parameters that answers a fresh provider: its services, and each operation over the layer's own state.
+"""
+def layer_maker(c, d)
+  base = {
+    "#ns" => d.ns,
+    "#vars" => {},
+    "#hops" => cell(false),
+    "#states" => [],
+    "#leaves" => cell(false)
+  }
+  ps = map(
+    fn(p)
+      {
+        name: p.name,
+        s: fresh(c, "v_#{p.name}"),
+        t: settle(c, d.ns, p.type, {}),
+        box: p.mode == "mut"
+      }
+    end,
+    d.params
+  )
+  held = map((p) -> assoc(p, :box, true), ps)
+  given = map(
+    fn(p)
+      [
+        p.s,
+        if p.box
+          p.s
+        else
+          [sym("cell"), p.s]
+        end
+      ]
+    end,
+    ps
+  )
+  start = reduce((v, p) -> bind(v, p.name, p.s, p.t, true), base, held)
+  states = reduce(
+    fn(acc, m)
+      t = settle(c, d.ns, m.type, {})
+      v = low(c, acc[0], m.value, t)
+      s = fresh(c, "v_#{m.name}")
+      [
+        bind(acc[0], m.name, s, either(t, v[1]), true),
+        append(acc[1], [[s, [sym("cell"), v[0]]]])
+      ]
+    end,
+    [start, []],
+    filter((m) -> m.k == :state, d.members)
+  )
+  env = states[0]
+  ops = map(
+    fn(m)
+      r = lowered(
+        c,
+        () -> function_in(c, assoc(assoc(m, :ns, d.ns), :self, nil), env),
+        names_for(length(m.params))
+      )
+      list_of([m.name, r.form])
+    end,
+    filter((m) -> m.k == :fn and m.body != nil, d.members)
+  )
+  names = map(
+    fn(t)
+      n = resolve(c, :services, d.ns, t.n)
+      if n.nil?
+        t.n
+      else
+        n
+      end
+    end,
+    d.services
+  )
+  fun_of(
+    map((p) -> p.s, ps),
+    [
+      sym("let*"),
+      append(given, states[1]),
+      call_rt("provider", [list_of(names), list_of(ops)])
+    ]
+  )
+end
+
+@doc """
+operation: the service and the declaration of the operation a dotted name calls, or nil.
+"""
+def operation(c, env, p)
+  owner = butlast_name(p)
+  s = if owner != ""
+    resolve(c, :services, ns_of(env), owner)
+  end
+  if s != nil
+    d = get(tables(c, :services), s)
+    m = find(d.members, (x) -> x.k == :fn and x.name == last(split(p, ".")))
+    if m != nil
+      {service: s, op: assoc(m, :ns, d.ns), default: d.default}
+    end
+  end
+end
+
+def perform(c, env, e, o)
+  d = o.op
+  if length(e.args) != length(d.params)
+    refuse("#{length(e.args)} arguments for `#{o.service}.#{d.name}`")
+  end
+  wants = map((q) -> settle(c, d.ns, q.type, {"#open" => d.tparams}), d.params)
+  spare = if o.default != nil
+    full = resolve(c, :layers, d.ns, o.default.n)
+    if full != nil
+      wanted(c, full)
+    end
+  end
+  form = passed(
+    c,
+    env,
+    e.args,
+    wants,
+    map((q) -> q.mode, d.params),
+    (xs) -> call_rt("perform", [o.service, d.name, list_of(xs), spare])
+  )
+  [form, settle(c, d.ns, d.ret, {"#open" => d.tparams})]
 end
 
 # ── whole programs ──
@@ -2780,12 +3361,23 @@ end
 function: one function as the form of its lambda. A form this cannot lower makes a function that says so when it is called.
 """
 def function(c, d)
-  base = {
-    "#ns" => d.ns,
-    "#vars" => self_bound(d, {"#open" => d.tparams}, c),
-    "#hops" => cell(false),
-    "#states" => []
-  }
+  function_in(c, d, {})
+end
+
+def function_in(c, d, outer)
+  if d.body.k == :intrinsic
+    refuse("the intrinsic `#{d.body.name}` as a value")
+  end
+  base = reduce(
+    (m, kv) -> assoc(m, kv[0], kv[1]),
+    outer,
+    [
+      ["#ns", d.ns],
+      ["#vars", self_bound(d, {"#open" => d.tparams}, c)],
+      ["#hops", cell(false)],
+      ["#states", []]
+    ]
+  )
   ps = map(
     fn(p)
       {
@@ -2815,6 +3407,11 @@ def lowered(_c, build, params)
   {form: build(), why: nil}
 rescue :unabsorbed as e
   {form: fun_of(params, call_rt("missing", [e.message])), why: e.message}
+rescue e
+  {
+    form: fun_of(params, call_rt("missing", ["lowering broke: #{e.message}"])),
+    why: "lowering broke: #{e.message}"
+  }
 end
 
 def names_for(n)
@@ -2822,45 +3419,57 @@ def names_for(n)
 end
 
 @doc """
-whole: a Blood program as one form: every function and constant bound together, then each test as a function of nothing. With it, what was lowered and what was not, by name.
+drained: every definition asked for, lowered, with what those ask for in turn.
 """
-def whole(its)
-  c = program(its)
-  fns = map(
-    fn(kv)
-      r = lowered(c, () -> function(c, kv[1]), names_for(length(kv[1].params)))
-      {name: kv[0], s: global(kv[0]), form: r.form, why: r.why}
-    end,
-    filter((kv) -> kv[1].body != nil, map_entries(c.fns))
+def drained(c, acc)
+  now = cell_get(c.asked)
+  if length(now) == 0
+    acc
+  else
+    cell_put(c.asked, [])
+    drained(c, append(acc, map((n) -> definition(c, n), now)))
+  end
+end
+
+def definition(c, name)
+  d = get(tables(c, :fns), name)
+  l = get(tables(c, :layers), name)
+  r = if d.nil? and l != nil
+    lowered(c, () -> layer_maker(c, l), names_for(length(l.params)))
+  elsif d.nil?
+    constant(c, get(tables(c, :consts), name))
+  else
+    lowered(c, () -> function(c, d), names_for(length(d.params)))
+  end
+  {name:, s: wanted(c, name), form: r.form, why: r.why}
+end
+
+def constant(c, d)
+  env = {
+    "#ns" => d.ns,
+    "#vars" => {},
+    "#hops" => cell(false),
+    "#states" => [],
+    "#leaves" => cell(false)
+  }
+  lowered(
+    c,
+    () -> thunk(low(c, env, d.value, settle(c, d.ns, d.type, {}))[0]),
+    []
   )
-  consts = map(
-    fn(kv)
-      d = kv[1]
-      env = {
-        "#ns" => d.ns,
-        "#vars" => {},
-        "#hops" => cell(false),
-        "#states" => [],
-        "#leaves" => cell(false)
-      }
-      r = lowered(
-        c,
-        () -> thunk(low(c, env, d.value, settle(c, d.ns, d.type, {}))[0]),
-        []
-      )
-      {name: kv[0], s: global(kv[0]), form: r.form, why: r.why}
-    end,
-    map_entries(c.consts)
-  )
+end
+
+@doc """
+whole: a Blood program as one form: each test as a function, the entry when `entry` names one, and every definition those reach bound together. With it, what was lowered and what was not, by name.
+"""
+def whole(its, finder, entry)
+  c = program(its, finder)
   tests = map(
     fn(d)
       r = lowered(
         c,
         fn()
-          refuse_unless(
-            d.kind == "test" and length(d.layers) == 0,
-            "a property test"
-          )
+          refuse_unless(d.kind == "test", "a property test")
           function(
             c,
             {
@@ -2868,7 +3477,11 @@ def whole(its)
               tparams: [],
               params: d.params,
               checks: [],
-              body: d.body,
+              body: if length(d.layers) == 0
+                d.body
+              else
+                {k: :provide, layers: d.layers, body: d.body}
+              end,
               ret: UNIT
             }
           )
@@ -2884,13 +3497,14 @@ def whole(its)
     end,
     filter((i) -> i.k == :test, its)
   )
-  defs = append(fns, consts)
+  head = if entry != nil and holds?(c, :fns, entry)
+    wanted(c, entry)
+  end
+  defs = drained(c, [])
   form = [
     sym("letrec"),
     map((f) -> [f.s, f.form], defs),
-    list_of(
-      [list_of(map((t) -> t.form, tests)), list_of(map((f) -> f.s, defs))]
-    )
+    list_of([list_of(map((t) -> t.form, tests)), head])
   ]
   {form:, tests:, defs:, guesses: cell_get(c.guesses)}
 end

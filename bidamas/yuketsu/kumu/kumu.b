@@ -324,8 +324,7 @@ def fn_item(p)
   checks = clauses(p, [])
   body = if eat(p, "=")
     e = if op?(peek(p), "@")
-      attributes(p, [])
-      {k: :unabsorbed, what: "a derived body"}
+      derived_body(first(attributes(p, [])))
     else
       expr(p, 0)
     end
@@ -337,6 +336,14 @@ def fn_item(p)
     block(p)
   end
   {k: :fn, name:, tparams:, params:, ret:, checks:, body:}
+end
+
+def derived_body(a)
+  if a.name == "intrinsic"
+    {k: :intrinsic, name: join(first(a.args).parts, "")}
+  else
+    {k: :unabsorbed, what: "a body derived by `@#{a.name}`"}
+  end
 end
 
 def clauses(p, acc)
@@ -477,8 +484,7 @@ def const_item(p)
   type = typed(p)
   want(p, "=")
   value = if op?(peek(p), "@")
-    attributes(p, [])
-    {k: :unabsorbed, what: "a derived constant"}
+    derived_body(first(attributes(p, [])))
   else
     expr(p, 0)
   end

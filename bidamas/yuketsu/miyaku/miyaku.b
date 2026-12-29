@@ -8,6 +8,7 @@ use("junjo", [:sort_with])
 use("kazu", %i[abs max min])
 use("moji", %i[after_first before_first lines trim])
 use("retsu", %i[first last rest])
+use("yuketsu/yomu", [:code_text])
 
 MASK = 4_294_967_295
 
@@ -202,6 +203,31 @@ def seat(x, xs)
   end
 end
 
+@doc """
+race_ok: the first thunk to answer; when each fails, the failure of the first.
+"""
+def race_ok(fs)
+  f = first(fs)
+  f()
+rescue :blood_fail as e
+  if length(fs) == 1
+    raise(e)
+  end
+  race_rest(rest(fs), e)
+end
+
+def race_rest(fs, e)
+  if length(fs) == 0
+    raise(e)
+  end
+  begin
+    f = first(fs)
+    f()
+  rescue :blood_fail
+    race_rest(rest(fs), e)
+  end
+end
+
 # ── values ──
 
 @doc """
@@ -255,8 +281,12 @@ def is_a(x, s, v)
 end
 
 def field_of(x, name)
-  if list?(x)
+  if list?(x) and member?(first(chars(name)), chars("0123456789"))
     x[to_int(name)]
+  elsif list?(x) and name == "items"
+    x
+  elsif not value?(x)
+    missing("the field `#{name}` of a value blue holds its own way")
   else
     i = seat(name, x.n)
     if i.nil?
@@ -272,7 +302,9 @@ def field_at(x, i)
 end
 
 def with_field(x, name, v)
-  if list?(x)
+  if list?(x) and name == "items"
+    v
+  elsif list?(x)
     with_index(x, to_int(name), v)
   else
     i = seat(name, x.n)
@@ -499,7 +531,11 @@ def rem_in(a, b)
   if b == 0
     trap("division by zero")
   end
-  r = a % b
+  r = if b == -1
+    0
+  else
+    a % b
+  end
   if a < 0 and r != 0
     r - abs(b)
   else
@@ -874,6 +910,33 @@ def order_of(a, b)
   end
 end
 
+@doc """
+rank: an ordering as a number below, at or above 0.
+
+    rank(ordering(5)) #=> 1
+"""
+def rank(o)
+  o.o - 1
+end
+
+def set_edit(name, xs, args)
+  a = first(args)
+  if name == "insert"
+    [
+      if member?(a, xs)
+        xs
+      else
+        append(xs, [a])
+      end,
+      not member?(a, xs)
+    ]
+  elsif name == "remove"
+    [filter((x) -> x != a, xs), member?(a, xs)]
+  else
+    [[], nil]
+  end
+end
+
 def order_lists(a, b, i)
   if i >= length(a) or i >= length(b)
     compare(length(a), length(b))
@@ -920,6 +983,14 @@ def show(x)
 end
 
 def text_of(t, x)
+  if t == "char"
+    code_text(x)
+  else
+    number_text(t, x)
+  end
+end
+
+def number_text(t, x)
   if t == "u64" and integer?(x)
     show_u64(x)
   else
@@ -989,6 +1060,10 @@ def text_word(name, s, args)
     length(text_bytes(s))
   elsif name == "is_empty"
     s == ""
+  elsif name == "byte"
+    item_at(text_bytes(s), a)
+  elsif name == "concat"
+    "#{s}#{a}"
   elsif name == "trim"
     trim(s)
   elsif name == "lines"
@@ -998,7 +1073,7 @@ def text_word(name, s, args)
   elsif name == "split_once"
     if contains?(s, a)
       made(
-        "std.text.Cut",
+        "std.text.Pair",
         nil,
         0,
         %w[before after],
@@ -1018,7 +1093,7 @@ def text_word(name, s, args)
   elsif name == "cmp"
     ordered(s, a)
   elsif name == "chars"
-    chars(s)
+    map((ch) -> code_of_bytes(text_bytes(ch)), chars(s))
   elsif name == "bytes" or name == "as_bytes" or name == "to_vec"
     text_bytes(s)
   elsif name == "replace"
@@ -1038,6 +1113,8 @@ def text_edit(name, s, args)
   a = first(args)
   if name == "clear"
     ["", nil]
+  elsif name == "reserve"
+    [s, nil]
   elsif name == "push_byte"
     ["#{s}#{bytes_text([a])}", nil]
   elsif member?(name, %w[push push_str push_char])
@@ -1103,6 +1180,18 @@ def list_word(name, xs, args)
     xs == a
   elsif name == "to_str"
     as_text(xs)
+  elsif name == "slice_u8" or name == "slice" or name == "view_range"
+    cut(xs, a, args[1])
+  elsif name == "to_str_range"
+    as_text(cut(xs, a, args[1]))
+  elsif name == "byte"
+    item_at(xs, a)
+  elsif name == "index_of"
+    i = seat(a, xs)
+    if i.nil?
+      fail_with(failure("NotFound"))
+    end
+    i
   else
     missing("the method `#{name}` of a list")
   end
@@ -1139,7 +1228,7 @@ def list_edit(name, xs, args)
     end
   elsif name == "insert"
     if a < 0 or a > n
-      trap("insert at #{a} in a list of #{n}")
+      fail_with(failure("NotFound"))
     end
     [append(take(a, xs), cons(args[1], drop(a, xs))), nil]
   elsif name == "clear"
@@ -1156,6 +1245,23 @@ def list_edit(name, xs, args)
     [sort_with((x, y) -> a(x, y).o - 1, xs), nil]
   elsif name == "reserve"
     [xs, nil]
+  elsif name == "set"
+    got(xs, a)
+    [with_index(xs, a, args[1]), nil]
+  elsif name == "consume" or name == "drop_front"
+    [cut(xs, a, nil), nil]
+  elsif name == "resize"
+    [append(take(min(a, n), xs), filled(args[1], max(0, a - n))), nil]
+  elsif name == "try_pop"
+    if n == 0
+      [xs, NONE]
+    else
+      [take(n - 1, xs), some_of(xs[n - 1])]
+    end
+  elsif name == "sort_by_key"
+    [sort_with((x, y) -> order_of(a(x), a(y)), xs), nil]
+  elsif name == "push_i64"
+    [append(xs, text_bytes(to_s(a))), nil]
   elsif name == "swap"
     b = args[1]
     x = item_at(xs, a)
@@ -1228,9 +1334,10 @@ def map_edit(name, m, args)
   elsif name == "remove"
     i = place_of(m, a)
     if i.nil?
-      fail_with(failure("NotFound"))
+      [m, NONE]
+    else
+      [removed(m, i), some_of(m[i][1])]
     end
-    [removed(m, i), m[i][1]]
   elsif name == "clear"
     [[], nil]
   elsif name == "with_value_mut"
@@ -1297,6 +1404,319 @@ def edit(name, x, args)
     list_edit(name, x, args)
   else
     missing("the method `#{name}`")
+  end
+end
+
+KNOWN = {
+  "int" => %w[
+    checked_add
+    checked_sub
+    checked_mul
+    checked_div
+    checked_rem
+    checked_neg
+    wrapping_add
+    wrapping_sub
+    wrapping_mul
+    wrapping_neg
+    wrapping_shl
+    saturating_add
+    saturating_sub
+    saturating_mul
+    to_u8
+    to_u16
+    to_u32
+    to_u64
+    to_i8
+    to_i16
+    to_i32
+    to_i64
+    to_f16
+    to_f32
+    to_f64
+    abs
+    min
+    max
+    cmp
+    eq
+    clone
+    count_ones
+    trailing_zeros
+    leading_zeros
+  ],
+  "float" => %w[
+    abs
+    sqrt
+    floor
+    ceil
+    min
+    max
+    clone
+    cmp
+    to_u8
+    to_u16
+    to_u32
+    to_u64
+    to_i8
+    to_i16
+    to_i32
+    to_i64
+    to_f32
+    to_f64
+  ],
+  "str" => %w[
+    len
+    is_empty
+    trim
+    lines
+    split
+    split_once
+    contains
+    starts_with
+    ends_with
+    eq
+    cmp
+    chars
+    bytes
+    as_bytes
+    to_vec
+    replace
+    to_upper
+    to_lower
+    clone
+    to_str
+    as_str
+    view_of
+    clear
+    push
+    push_str
+    push_char
+    push_byte
+    push_u64
+    push_i64
+    byte
+    concat
+    reserve
+  ],
+  "Vec" => %w[
+    len
+    count
+    is_empty
+    get
+    first
+    last
+    get_cloned
+    get_opt
+    clone
+    to_vec
+    view_of
+    as_slice
+    iter
+    items
+    items_view
+    keys_view
+    contains
+    map
+    filter
+    any
+    all
+    for_each
+    fold
+    cmp
+    eq
+    to_str
+    push
+    push_byte
+    push_bytes
+    push_str
+    push_u64
+    extend
+    append
+    pop
+    remove
+    swap_remove
+    insert
+    clear
+    truncate
+    reverse
+    retain
+    sort
+    sort_by
+    reserve
+    swap
+    set
+    consume
+    drop_front
+    resize
+    try_pop
+    sort_by_key
+    push_i64
+    slice_u8
+    slice
+    view_range
+    to_str_range
+    byte
+    index_of
+  ],
+  "Map" => %w[
+    len
+    is_empty
+    lookup
+    get_cloned
+    get
+    contains
+    contains_key
+    has
+    index_of_slice_opt
+    keys
+    keys_view
+    values
+    values_view
+    entries
+    clone
+    for_each
+    insert
+    remove
+    clear
+    with_value_mut
+  ],
+  "option" => %w[is_some is_ok is_none is_err map clone eq cmp]
+}
+
+@doc """
+knows?: whether blue answers a method of a family of types itself.
+
+    [knows?("str", "trim"), knows?("str", "pad")] #=> [true, false]
+"""
+def knows?(family, name)
+  names = get(KNOWN, family)
+  names != nil and member?(name, names)
+end
+
+def size_bits(t)
+  spec = get(INTS, t)
+  if spec.nil?
+    missing("the size of `#{t}`")
+  end
+  spec[0]
+end
+
+@doc """
+intrinsic: what Blood's own library leaves to the machine, answered by blue; `ts` holds the type of the answer and then of each argument.
+
+    intrinsic("rotate_left", ["u8", "u8", "u64"], [129, 1]) #=> 3
+"""
+def intrinsic(name, ts, xs)
+  t = ts[1]
+  a = first(xs)
+  b = if length(xs) > 1
+    xs[1]
+  end
+  if name == "cast" or name == "bitcast"
+    converted(t, ts[0], a)
+  elsif name == "str_byte"
+    item_at(text_bytes(a), b)
+  elsif name == "str_len"
+    length(text_bytes(a))
+  elsif name == "slice_len" or name == "buf_len"
+    length(a)
+  elsif name == "str_concat"
+    "#{a}#{b}"
+  elsif name == "black_box"
+    a
+  elsif name == "popcount"
+    number_word(t, "count_ones", a, [])
+  elsif name == "trailing_zeros" or name == "leading_zeros"
+    number_word(t, name, a, [])
+  elsif starts_with?(name, "wrapping_")
+    number_word(t, name, a, [b])
+  elsif name == "rotate_left"
+    rotated(size_bits(t), a, bit_and(b, size_bits(t) - 1))
+  elsif name == "rotate_right"
+    n = size_bits(t)
+    rotated(n, a, bit_and(n - bit_and(b, n - 1), n - 1))
+  elsif name == "swap_bytes"
+    n = size_bits(t)
+    reduce(
+      fn(acc, i)
+        bit_or(shift_left(acc, 8), bit_and(shift_right_logical(a, 8 * i), 255))
+      end,
+      0,
+      range(n / 8)
+    )
+  elsif name == "mul_hi"
+    mul_high(size_bits(t), a, b)
+  elsif starts_with?(name, "f64_") or starts_with?(name, "f32_")
+    float_step(after_first(name, "_"), a)
+  elsif name == "size_of" or name == "align_of"
+    size_bits(last(ts)) / 8
+  elsif name == "now_ns"
+    now_ns
+  elsif name == "buf_new"
+    []
+  elsif name == "str_from_utf8_unchecked" or name == "buf_into_str_unchecked"
+    as_text(a)
+  elsif name == "slice_swap" or name == "buf_swap"
+    cell_put(a, list_edit("swap", cell_get(a), [b, xs[2]])[0])
+    nil
+  elsif name == "buf_push"
+    cell_put(a, append(cell_get(a), [b]))
+    nil
+  elsif name == "buf_get"
+    item_at(a, b)
+  elsif name == "str_push"
+    cell_put(a, "#{cell_get(a)}#{b}")
+    nil
+  elsif name == "test_check"
+    assert_true(a, "check")
+  elsif name == "rt_trap"
+    trap("trap #{a}")
+  else
+    missing("the intrinsic `#{name}`")
+  end
+end
+
+def rotated(n, a, k)
+  if k == 0
+    a
+  else
+    fit(n, false, bit_or(shift_left(a, k), shift_right_logical(a, n - k)))
+  end
+end
+
+@doc """
+mul_high: the upper half of a product of two unsigned numbers of `n` bits.
+
+    mul_high(64, -1, -1) #=> -2
+"""
+def mul_high(n, a, b)
+  if n < 64
+    shift_right_logical(wrap_mul(a, b), n)
+  else
+    al = bit_and(a, MASK)
+    ah = shift_right_logical(a, 32)
+    bl = bit_and(b, MASK)
+    bh = shift_right_logical(b, 32)
+    m1 = wrap_add(wrap_mul(ah, bl), shift_right_logical(wrap_mul(al, bl), 32))
+    m2 = wrap_add(wrap_mul(al, bh), bit_and(m1, MASK))
+    wrap_add(
+      wrap_mul(ah, bh),
+      wrap_add(shift_right_logical(m1, 32), shift_right_logical(m2, 32))
+    )
+  end
+end
+
+def float_step(name, a)
+  if name == "trunc"
+    to_float(
+      if a < 0.0
+        ceiling(a)
+      else
+        floor(a)
+      end
+    )
+  else
+    float_word(name, a, [])
   end
 end
 
@@ -1369,18 +1789,62 @@ end
 
 LAYERS = cell([])
 
-PURE = %w[Arena RtSys]
+@doc """
+provided: run `body` with this provider answering before the ones outside.
+"""
+def provided(p, body)
+  held = cell_get(LAYERS)
+  cell_put(LAYERS, cons(p, held))
+  after(body, () -> cell_put(LAYERS, held))
+end
+
+def quiet(name)
+  {name:, state: cell(fresh(name)), services: [], ops: []}
+end
+
+def provider(services, ops)
+  {name: "", state: nil, services:, ops:}
+end
+
+SERVES = {
+  "std.sys.Fs" => "MemFs",
+  "std.sys.Stdio" => "Stdio",
+  "std.sys.Env" => "Env",
+  "std.sys.Clock" => "Clock"
+}
+
+def serves?(p, service)
+  name = get(SERVES, service)
+  member?(service, p.services) or
+    name != nil and (p.name == name or starts_with?(p.name, "#{name}."))
+end
 
 @doc """
-provided: run `body` with these layers answering before the ones outside, each starting fresh.
+perform: an operation of a service, answered by the nearest provider, with only the ones outside it in force while it runs; else by the service's own default, else by the host.
 """
-def provided(names, body)
+def perform(service, op, args, spare)
   held = cell_get(LAYERS)
-  cell_put(
-    LAYERS,
-    append(map((n) -> {name: n, state: cell(fresh(n))}, names), held)
-  )
-  after(body, () -> cell_put(LAYERS, held))
+  at = find(range(length(held)), (i) -> serves?(held[i], service))
+  p = if at != nil
+    held[at]
+  elsif spare != nil
+    spare()
+  end
+  row = if p != nil
+    find(p.ops, (o) -> o[0] == op)
+  end
+  if row != nil
+    outside = if at.nil?
+      held
+    else
+      drop(at + 1, held)
+    end
+    cell_put(LAYERS, outside)
+    f = row[1]
+    after(() -> f(*args), () -> cell_put(LAYERS, held))
+  else
+    host(replace("#{service}.#{op}", "std.sys.", ""), args)
+  end
 end
 
 def fresh(name)
@@ -1474,9 +1938,9 @@ def fd_write(fd, data)
 end
 
 @doc """
-service: a word of a host service: Blood's `std.sys` answered by the layer in force, or by the host.
+host: a word of a host service: Blood's `std.sys` answered by the layer in force, or by the host.
 """
-def service(name, args)
+def host(name, args)
   a = first(args)
   if name == "Stdio.write_out" or
       name == "Stdio.println" or
@@ -1705,7 +2169,14 @@ def words()
     "drawn" => drawn,
     "property" => property,
     "provided" => provided,
-    "service" => service,
+    "service" => host,
+    "quiet" => quiet,
+    "provider" => provider,
+    "perform" => perform,
+    "race-ok" => race_ok,
+    "rank" => rank,
+    "set-edit" => set_edit,
+    "intrinsic" => intrinsic,
     "some-of" => some_of
   }
 end
