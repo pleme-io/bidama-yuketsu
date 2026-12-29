@@ -241,6 +241,7 @@ def modifiers(p)
 end
 
 def item(p)
+  doc = peek(p)[:doc]
   attrs = attributes(p, [])
   modifiers(p)
   word = peek(p).s
@@ -302,7 +303,7 @@ def item(p)
   else
     refuse(p, "an item")
   end
-  assoc(it, :attrs, attrs)
+  assoc(assoc(it, :attrs, attrs), :doc, doc)
 end
 
 def braces(p)
@@ -431,13 +432,13 @@ def param(p)
   if eat(p, "..")
     eat(p, ".")
   end
-  attributes(p, [])
+  attrs = attributes(p, [])
   mode = binder(p)
   name = ident(p)
   want(p, ":")
   type = read_type(p)
   default = defaulted(p)
-  {name:, type:, mode:, default:}
+  {name:, type:, mode:, default:, attrs:}
 end
 
 def binder(p)
@@ -459,7 +460,9 @@ def typed(p)
 end
 
 def field(p)
-  attributes(p, [])
+  doc = peek(p)[:doc]
+  attrs = attributes(p, [])
+  private = sees?(p, "priv") and ahead(p, 1).t == :id
   modifiers(p)
   if eat(p, "..")
     {name: "..", type: read_type(p), default: nil}
@@ -467,14 +470,16 @@ def field(p)
     name = ident(p)
     want(p, ":")
     type = read_type(p)
-    {name:, type:, default: defaulted(p)}
+    {name:, type:, default: defaulted(p), attrs:, doc:, private:}
   end
 end
 
 def variant(p)
-  attributes(p, [])
+  doc = peek(p)[:doc]
+  attrs = attributes(p, [])
   modifiers(p)
   name = ident(p)
+  positional = op?(peek(p), "(")
   fields = if eat(p, "{")
     until_close(p, "}", field)
   elsif eat(p, "(")
@@ -483,7 +488,7 @@ def variant(p)
   else
     []
   end
-  {name:, fields:}
+  {name:, fields:, attrs:, doc:, positional:}
 end
 
 def const_item(p)
@@ -666,13 +671,7 @@ def type_atom(p)
     end
     {n: "fn", a: ts, r:, fails: arrow_clauses(p, false)}
   elsif eat(p, "$")
-    if eat(p, "(")
-      with_head(p, false, () -> expr(p, 0))
-      want(p, ")")
-    else
-      ident(p)
-    end
-    {n: "$", a: []}
+    {n: "$", a: [], hole: hole(p)}
   elsif peek(p).t == :num
     {n: advance(p).s, a: []}
   elsif member?(peek(p).s, %w[view mut move dyn]) and
@@ -726,6 +725,9 @@ def statement(p)
       not op?(n, ".")
     advance(p)
     {k: :defer, always: t.s == "defer", e: expr(p, 0)}
+  elsif op?(t, "..") and op?(n, "$")
+    advance(p)
+    {k: :spread, e: expr(p, 0)}
   elsif op?(t, "..")
     advance(p)
     {k: :unit}
@@ -966,6 +968,10 @@ def initializer(p)
     else
       {k: :spread, e: expr(p, 0)}
     end
+  elsif eat(p, "$")
+    name = {k: :hole, e: hole(p)}
+    want(p, ":")
+    {k: :label, name:, e: expr(p, 0)}
   else
     name = ident(p)
     e = if eat(p, ":")
@@ -978,11 +984,16 @@ def initializer(p)
 end
 
 def path_like?(e)
-  e.k == :id or e.k == :variant or e.k == :field and path_like?(e.o)
+  e.k == :id or
+    e.k == :variant or
+    e.k == :hole or
+    e.k == :field and path_like?(e.o)
 end
 
 def last_name(e)
-  if e.k == :field or e.k == :variant or e.k == :id
+  if e.k == :field and map?(e.n)
+    "X"
+  elsif e.k == :field or e.k == :variant or e.k == :id
     e.n
   else
     ""
@@ -996,11 +1007,12 @@ end
 def construct_ahead?(p, e)
   a = ahead(p, 1)
   b = ahead(p, 2)
-  named = e.k == :variant or capital?(last_name(e))
+  named = e.k == :variant or e.k == :hole or capital?(last_name(e))
   named and
     (
       op?(a, "}") or
       op?(a, "..") or
+      op?(a, "$") and op?(ahead(p, 3), ":") or
       a.t == :id and (op?(b, ":") or op?(b, ",") or op?(b, "}") or b.nl)
     )
 end
@@ -1014,6 +1026,10 @@ def postfix(p, e)
     advance(p)
     n = advance(p)
     postfix(p, reduce((o, s) -> {k: :field, o:, n: s}, e, split(n.s, ".")))
+  elsif op?(t, ".") and op?(ahead(p, 1), "$")
+    advance(p)
+    advance(p)
+    postfix(p, {k: :field, o: e, n: {k: :hole, e: hole(p)}})
   elsif op?(t, "?") and not op?(ahead(p, 1), "?")
     advance(p)
     postfix(p, {k: :ask, e:})
@@ -1160,6 +1176,15 @@ def arms(p)
 end
 
 def arm(p)
+  if op?(peek(p), "..") and op?(ahead(p, 1), "$")
+    advance(p)
+    {k: :spread, e: expr(p, 0)}
+  else
+    plain_arm(p)
+  end
+end
+
+def plain_arm(p)
   pattern = if eat(p, "..")
     {k: :id, n: "_"}
   else
@@ -1224,6 +1249,19 @@ def part(x)
   end
 end
 
+@doc """
+hole: what a `$` in a quote names, after the `$`: a name, or an expression in brackets.
+"""
+def hole(p)
+  if eat(p, "(")
+    e = with_head(p, false, () -> expr(p, 0))
+    want(p, ")")
+    e
+  else
+    {k: :id, n: ident(p)}
+  end
+end
+
 def symbol(p, t)
   if t.s == "("
     xs = until_close(p, ")", (q) -> expr(q, 0))
@@ -1257,14 +1295,7 @@ def symbol(p, t)
     end
     {k: :closure, params:, body: expr(p, 0)}
   elsif t.s == "$"
-    if eat(p, "(")
-      with_head(p, false, () -> expr(p, 0))
-      want(p, ")")
-    else
-      ident(p)
-      typed(p)
-    end
-    {k: :unabsorbed, what: "a quote hole"}
+    {k: :hole, e: hole(p)}
   elsif t.s == ".."
     {k: :rest}
   else
@@ -1395,8 +1426,7 @@ def word(p, t)
     want(p, ")")
     {k: :timeout, d:, body: block(p)}
   elsif w == "quote" and loose
-    skip_block(p)
-    {k: :unabsorbed, what: "a quote"}
+    {k: :quote, body: block(p)}
   else
     {k: :id, n: w}
   end

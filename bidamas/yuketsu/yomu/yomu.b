@@ -4,7 +4,7 @@ yomu: Blood source text as tokens. A token is a map: `t` its kind, `s` its text,
     map((t) -> t.s, tokens("a + 1")) #=> ["a", "+", "1", ""]
 """
 
-use("moji", %i[is_alpha is_digit])
+use("moji", %i[is_alpha is_digit trim])
 use("retsu", [:first])
 
 OPS3 = %w[..= <<=]
@@ -28,7 +28,31 @@ tokens: the tokens of `text`, the last of kind `:eof`.
 """
 def tokens(text)
   cs = chars(text)
-  reverse(scan(cs, length(cs), 0, [], false, false))
+  told(reverse(scan(cs, length(cs), 0, [], false, false)))
+end
+
+@doc """
+told: tokens whose `///` lines are carried by the token after them, as `doc`.
+"""
+def told(toks)
+  if any?((t) -> t.t == :doc, toks)
+    out = reduce(
+      fn(acc, t)
+        if t.t == :doc
+          [acc[0], cons(t.s, acc[1])]
+        elsif acc[1] == []
+          [cons(t, acc[0]), []]
+        else
+          [cons(assoc(t, :doc, join(reverse(acc[1]), line_break)), acc[0]), []]
+        end
+      end,
+      [[], []],
+      toks
+    )
+    reverse(out[0])
+  else
+    toks
+  end
 end
 
 def token(t, s, nl, gap)
@@ -52,6 +76,10 @@ def scan(cs, n, i, acc, nl, gap)
       scan(cs, n, i + 1, acc, true, true)
     elsif c == " " or c == "\t" or c == ESCAPES_CR
       scan(cs, n, i + 1, acc, nl, true)
+    elsif c == "/" and at(cs, n, i + 1) == "/" and at(cs, n, i + 2) == "/"
+      stop = line_end(cs, n, i)
+      said = trim(slice(cs, i + 3, stop))
+      scan(cs, n, stop, cons(token(:doc, said, nl, true), acc), nl, true)
     elsif c == "/" and at(cs, n, i + 1) == "/" or i == 0 and c == "#"
       scan(cs, n, line_end(cs, n, i), acc, nl, true)
     else

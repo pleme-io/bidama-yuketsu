@@ -313,6 +313,9 @@ def program(its, finder)
     fallible: cell(false),
     asked: cell({}),
     seen: cell({}),
+    quotes: cell([]),
+    derived: cell({}),
+    deriver: cell(nil),
     finder:
   }
   add_items(c, items(PRELUDE))
@@ -639,11 +642,74 @@ def low_plain(c, env, e, want)
     [call_rt("trap", [e.why]), NEVER]
   elsif k == :unit or k == :rest
     [nil, UNIT]
+  elsif k == :quote
+    quoted_tree(c, env, e)
   elsif k == :unabsorbed
     refuse(e.what)
   else
     refuse("`#{k}`")
   end
+end
+
+@doc """
+quoted_tree: a quote, as one more node of the builder in reach. The tree itself is kept beside the program; its holes are worked out here.
+"""
+def quoted_tree(c, env, e)
+  holes = cell([])
+  tree = numbered(e.body, holes)
+  id = length(cell_get(c.quotes))
+  cell_put(c.quotes, append(cell_get(c.quotes), [tree]))
+  vs = map((h) -> low(c, env, h, nil), cell_get(holes))
+  pairs = list_of(map((v) -> list_of([v[0], type_text(v[1])]), vs))
+  b = find(
+    map_entries(env),
+    fn(kv)
+      map?(kv[1]) and kv[1][:t] != nil and kv[1].t[:n] == "std.meta.Builder"
+    end
+  )
+  if b.nil?
+    refuse("a quote with no builder in reach")
+  end
+  node = {
+    k: :low,
+    r: [call_rt("quoted", [id, pairs]), ty("std.meta.ExprNode", [])],
+    of: {k: :id, n: "quote"}
+  }
+  low(
+    c,
+    env,
+    {
+      k: :call,
+      f: {k: :id, n: "std.meta.push_expr"},
+      targs: [],
+      args: [{k: :mut, e: {k: :id, n: b[0]}}, node]
+    },
+    nil
+  )
+end
+
+def numbered(x, holes)
+  if list?(x)
+    map((e) -> numbered(e, holes), x)
+  elsif map?(x) and x[:k] == :hole
+    {k: :hole, i: seat_hole(holes, x.e)}
+  elsif map?(x) and x[:n] == "$" and x[:hole] != nil
+    {n: "$", a: [], hole: seat_hole(holes, x.hole)}
+  elsif map?(x)
+    reduce(
+      (m, kv) -> assoc(m, kv[0], numbered(kv[1], holes)),
+      {},
+      map_entries(x)
+    )
+  else
+    x
+  end
+end
+
+def seat_hole(holes, e)
+  n = length(cell_get(holes))
+  cell_put(holes, append(cell_get(holes), [e]))
+  n
 end
 
 def value_or_unit(c, env, e, want)
@@ -1731,7 +1797,16 @@ def static_fn(c, env, e, p, want)
   t = if get(vars_of(env), owner) != nil
     get(vars_of(env), owner)
   elsif resolve(c, :traits, ns_of(env), owner) != nil
-    if length(e.args) > 0
+    trait = get(tables(c, :traits), resolve(c, :traits, ns_of(env), owner))
+    m = find(trait.members, (x) -> x.name == name)
+    at = if m != nil and m.k == :fn
+      find(range(length(m.params)), (i) -> m.params[i].type.n == "Self")
+    end
+    if length(value_or(e[:targs], [])) > 0
+      typed(c, env, first(e.targs))
+    elsif at != nil and at < length(e.args)
+      low(c, env, bare(e.args[at]), nil)[1]
+    elsif m.nil? and length(e.args) > 0
       low(c, env, bare(first(e.args)), nil)[1]
     else
       want
@@ -2205,6 +2280,117 @@ def trait_fn(c, t, name)
     key
   elsif sought(c, "i:#{t.n}", key) or sought(c, "i:std.#{t.n}", key)
     key
+  elsif derived_fn?(c, t.n, name)
+    key
+  end
+end
+
+NATIVE = %w[std.Eq std.Ord std.Hash std.Show std.Default std.Copy std.Clone]
+
+@doc """
+derives_of: the traits a type derives through a deriver written in Blood, by full name.
+"""
+def derives_of(c, target)
+  d = get(tables(c, :types), target)
+  attrs = if d.nil?
+    []
+  else
+    value_or(d[:attrs], [])
+  end
+  traits = retsu::flat_map(
+    filter((a) -> a.name == "derive", attrs),
+    (a) -> map((x) -> resolve(c, :traits, d.ns, path_words(x)), a.args)
+  )
+  filter(
+    fn(t)
+      t != nil and
+        not member?(t, NATIVE) and
+        any?((a) -> a.name == "deriver", get(tables(c, :traits), t).attrs)
+    end,
+    traits
+  )
+end
+
+def path_words(e)
+  if e.k == :id
+    e.n
+  elsif e.k == :field
+    "#{path_words(e.o)}.#{e.n}"
+  else
+    ""
+  end
+end
+
+def derived_fn?(c, target, name)
+  trait = find(
+    derives_of(c, target),
+    fn(t)
+      tr = get(tables(c, :traits), t)
+      at = find(tr.attrs, (a) -> a.name == "deriver")
+      any?((m) -> m.name == name, tr.members) or
+        any?((a) -> a.k == :label and a.name == "outputs", at.args)
+    end
+  )
+  mark = "#{target}|#{to_s(trait)}"
+  if trait.nil? or get(cell_get(c.derived), mark) != nil
+    false
+  else
+    cell_put(c.derived, assoc(cell_get(c.derived), mark, true))
+    map((kv) -> keep(c, :fns, kv[0], kv[1]), cell_get(c.deriver)(target, trait))
+    get(tables(c, :fns), "#{target}.#{name}") != nil
+  end
+end
+
+@doc """
+derived?: whether a type derives a trait.
+"""
+def derived?(c, target, trait)
+  member?(trait, derives_of(c, target))
+end
+
+@doc """
+holds_trait?: whether a type has a written implementation of a trait.
+"""
+def holds_trait?(c, t, trait)
+  own = filter((m) -> m.k == :fn, get(tables(c, :traits), trait).members)
+  any?(
+    fn(m)
+      key = "#{t.n}.#{m.name}"
+      get(tables(c, :fns), key) != nil or
+        sought(c, "i:#{t.n}", key) or
+        sought(c, "i:std.#{t.n}", key)
+    end,
+    take(1, own)
+  )
+end
+
+@doc """
+resolve_type: the full name of a type, seen from a namespace.
+"""
+def resolve_type(c, ns, name)
+  resolve(c, :types, ns, name)
+end
+
+@doc """
+kept_at: the full name of a definition of one kind, seen from a namespace.
+"""
+def kept_at(c, kind, ns, name)
+  resolve(c, kind, ns, name)
+end
+
+@doc """
+routine: a method written for a type, ready to be lowered as one written by hand.
+"""
+def routine(m, ns, target, params, body)
+  r = assoc(assoc(m, :ns, ns), :body, body)
+  if target.nil?
+    r
+  else
+    assoc(
+      assoc(r, :self, {n: target, a: map((p) -> {n: p, a: []}, params)}),
+      :tparams,
+      append(m.tparams, params)
+    )
   end
 end
 

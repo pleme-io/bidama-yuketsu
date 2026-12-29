@@ -6,12 +6,13 @@ yuketsu: Blood programs run by blue. A Blood file is read, lowered to the tatara
 
 use("moji", %i[after_first trim])
 use("retsu", %i[first flat_map rest])
+use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index shelf value_or_none])
 use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
 use("yuketsu/kumu", [:items])
-use("yuketsu/miyaku", [:words])
+use("yuketsu/miyaku", %i[as_result made words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
-use("yuketsu/utsusu", %i[definition program test_form tests])
+use("yuketsu/utsusu", %i[definition program test_form tests wanted])
 
 @doc """
 symbols: the names a form reads, each once.
@@ -74,7 +75,19 @@ ALL = reduce(
 )
 
 def word_of(p, n)
-  f = get(ALL, n)
+  f = if n == "quoted"
+    fn(id, vs)
+      made(
+        "std.meta.ExprNode",
+        "Ast",
+        0,
+        ["ast"],
+        [filled(cell_get(p.c.quotes)[id], vs)]
+      )
+    end
+  else
+    get(ALL, n)
+  end
   if p.traced
     (*xs) -> named_break(n, () -> f(*xs))
   else
@@ -165,12 +178,33 @@ loaded: a Blood program ready to run: nothing of it is lowered yet.
 """
 def loaded(its, books)
   over = value_or_none(books["#layers"])
-  {
+  p = {
     c: program(append(over, its), finder(books)),
     made: cell({}),
     tests: tests(its),
     traced: getenv("YUKETSU_TRACE") == "on"
   }
+  cell_put(
+    p.c.deriver,
+    fn(target, trait)
+      derive(
+        p.c,
+        target,
+        trait,
+        (f, xs) -> called(p, f, xs),
+        (name) -> called(p, name, [])
+      )
+    end
+  )
+  p
+end
+
+@doc """
+called: a Blood definition called from blue, its failure as Blood's `Result`.
+"""
+def called(p, full, xs)
+  f = live(p, wanted(p.c, full))
+  as_result(() -> f(*xs)).p[0]
 end
 
 def outcome(p, t)

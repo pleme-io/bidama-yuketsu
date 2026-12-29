@@ -1,0 +1,1164 @@
+@moduledoc """
+hasei: Blood's derives run while a program is lowered. A deriver is a Blood function from a `std.meta.Schema` to a plan; blue builds the schema from the type it parsed, calls the deriver, and turns the plan's tree into ordinary functions. A quote is Blood source already, so it stays the tree it was read as.
+
+    filled({k: :hole, i: 0}, [["x", "str"]]) #=> {k: :str, parts: ["x"]}
+"""
+
+use("retsu", %i[first flat_map last])
+use("yuketsu/miyaku", %i[field_of made show_u64])
+
+use(
+  "yuketsu/utsusu",
+  %i[derived? holds_trait? kept_at resolve_type routine tables ty]
+)
+
+@doc """
+filled: a quote's tree with each hole replaced by the value it names. A tree the deriver already built stays a number until the plan is read.
+"""
+def filled(x, vs)
+  if list?(x)
+    flat_map(x, (e) -> spliced(e, vs))
+  elsif map?(x) and x[:k] == :hole
+    node_of(vs[x.i])
+  elsif map?(x) and x[:n] == "$" and x[:hole] != nil
+    {n: "$type", a: [], id: vs[x.hole][0].p[0]}
+  elsif map?(x)
+    reduce((m, kv) -> assoc(m, kv[0], filled_part(kv, vs)), {}, map_entries(x))
+  else
+    x
+  end
+end
+
+def filled_part(kv, vs)
+  v = kv[1]
+  if (kv[0] == :n or kv[0] == :name) and map?(v) and v[:k] == :hole
+    vs[v.i][0]
+  else
+    filled(v, vs)
+  end
+end
+
+def spliced(e, vs)
+  if map?(e) and e[:k] == :spread and map?(e.e) and e.e[:k] == :hole
+    v = vs[e.e.i]
+    map((one) -> node_of([one, ""]), v[0])
+  else
+    [filled(e, vs)]
+  end
+end
+
+@doc """
+node_of: a value a hole names, as a node of the tree.
+"""
+def node_of(pair)
+  v = pair[0]
+  if string?(v)
+    {k: :str, parts: [v]}
+  elsif v == true or v == false
+    {k: :bool, v:}
+  elsif integer?(v)
+    {
+      k: :num,
+      s: "#{numeral(v)}#{if pair[1] == "u64" or pair[1] == ""
+  "u64"
+else
+  pair[1]
+end}"
+    }
+  elsif v.nil?
+    {k: :unit}
+  else
+    member(v)
+  end
+end
+
+def numeral(n)
+  if n < 0
+    show_u64(n)
+  else
+    to_s(n)
+  end
+end
+
+def member(v)
+  if v.s == "std.meta.Expr"
+    {k: :tree, id: v.p[0]}
+  elsif v.s == "std.meta.Pat"
+    {k: :tree_pat, id: v.p[0]}
+  elsif v.s == "std.meta.Def"
+    {k: :tree_def, id: v.p[0]}
+  elsif v.s == "std.meta.CallArg"
+    e = {k: :tree, id: field_of(v, "value").p[0]}
+    if field_of(v, "convention").v == "Inout"
+      {k: :mut, e:}
+    else
+      e
+    end
+  elsif v.s == "std.meta.FieldInit"
+    {
+      k: :label,
+      name: field_of(v, "name"),
+      e: {k: :tree, id: field_of(v, "value").p[0]}
+    }
+  elsif v.s == "std.meta.MatchArm"
+    {
+      pattern: {k: :tree_pat, id: field_of(v, "pat").p[0]},
+      guard: if field_of(v, "has_guard")
+        {k: :tree, id: field_of(v, "guard").p[0]}
+      end,
+      body: {k: :tree, id: field_of(v, "body").p[0]}
+    }
+  elsif v.s == "std.meta.Step" and v.v == "Let"
+    {
+      k: :let,
+      pattern: {k: :id, n: field_of(v, "name")},
+      type: {n: "$type", a: [], id: field_of(v, "ty").p[0]},
+      value: {k: :tree, id: field_of(v, "value").p[0]},
+      other: nil
+    }
+  elsif v.s == "std.meta.Step"
+    {k: :tree, id: field_of(v, "expr").p[0]}
+  else
+    raise(:unabsorbed, "a quote with a value of `#{v.s}` in it")
+  end
+end
+
+# ── from a plan to a tree ──
+
+@doc """
+grown: a tree with every number a deriver left in it replaced by the node it stands for.
+"""
+def grown(w, x)
+  if list?(x)
+    map((e) -> grown(w, e), x)
+  elsif map?(x) and x[:k] == :tree
+    expr_node(w, w.exprs[x.id])
+  elsif map?(x) and x[:k] == :tree_pat
+    pat_node(w, w.pats[x.id])
+  elsif map?(x) and x[:k] == :tree_def
+    def_node(w, x.id)
+  elsif map?(x) and x[:n] == "$type"
+    type_node(w, x.id)
+  elsif map?(x)
+    reduce((m, kv) -> assoc(m, kv[0], grown(w, kv[1])), {}, map_entries(x))
+  else
+    x
+  end
+end
+
+def def_node(w, id)
+  {k: :id, n: def_name(w, id)}
+end
+
+def def_name(w, id)
+  if id < 0 or id >= length(w.defs)
+    raise(:unabsorbed, "a derive that names a type it makes")
+  end
+  field_of(w.defs[id], "path")
+end
+
+BINARY = {
+  "Add" => "+",
+  "Sub" => "-",
+  "Mul" => "*",
+  "Div" => "/",
+  "Rem" => "%",
+  "BitAnd" => "&",
+  "BitOr" => "|",
+  "BitXor" => "^",
+  "Shl" => "<<",
+  "Shr" => ">>",
+  "And" => "&&",
+  "Or" => "||",
+  "Eq" => "==",
+  "Ne" => "!=",
+  "Lt" => "<",
+  "Le" => "<=",
+  "Gt" => ">",
+  "Ge" => ">="
+}
+
+UNARY = {"Neg" => "-", "Not" => "!", "BitNot" => "~"}
+
+def expr_at(w, e)
+  expr_node(w, w.exprs[e.p[0]])
+end
+
+def exprs_at(w, es)
+  map((e) -> expr_at(w, e), es)
+end
+
+def type_at(w, t)
+  type_node(w, t.p[0])
+end
+
+def types_at(w, ts)
+  map((t) -> type_at(w, t), ts)
+end
+
+def pat_at(w, p)
+  pat_node(w, w.pats[p.p[0]])
+end
+
+def members(w, vs)
+  map((v) -> grown(w, member(v)), vs)
+end
+
+def braced(e)
+  if e.k == :block
+    e
+  else
+    {k: :block, body: [e]}
+  end
+end
+
+def some_or_nil(o)
+  if o.v == "Some"
+    o.p[0]
+  end
+end
+
+@doc """
+expr_node: one of Blood's `ExprNode`s as the tree the parser would have read.
+"""
+def expr_node(w, node)
+  g = (name) -> field_of(node, name)
+  v = node.v
+  if v == "Ast"
+    grown(w, node.p[0])
+  elsif v == "Lit"
+    literal(g("lit"))
+  elsif v == "Local"
+    {k: :id, n: g("name")}
+  elsif v == "Param"
+    {k: :id, n: w.params[g("index")]}
+  elsif v == "Def"
+    def_node(w, g("target").p[0])
+  elsif v == "Unary"
+    {k: :un, op: get(UNARY, g("op").v), e: expr_at(w, g("operand"))}
+  elsif v == "Binary"
+    {
+      k: :bin,
+      op: get(BINARY, g("op").v),
+      l: expr_at(w, g("lhs")),
+      r: expr_at(w, g("rhs"))
+    }
+  elsif v == "Let"
+    {
+      k: :block,
+      body: [
+        {
+          k: :let,
+          pattern: {k: :id, n: g("name")},
+          type: type_at(w, g("ty")),
+          value: expr_at(w, g("value")),
+          other: nil
+        },
+        expr_at(w, g("body"))
+      ]
+    }
+  elsif v == "Assign"
+    {k: :set, op: "=", l: expr_at(w, g("place")), r: expr_at(w, g("value"))}
+  elsif v == "Block"
+    {
+      k: :block,
+      body: append(
+        exprs_at(w, g("stmts")),
+        [
+          if g("has_tail")
+            expr_at(w, g("tail"))
+          else
+            {k: :unit}
+          end
+        ]
+      )
+    }
+  elsif v == "If"
+    {
+      k: :if,
+      c: expr_at(w, g("cond")),
+      yes: braced(expr_at(w, g("then_branch"))),
+      no: braced(expr_at(w, g("else_branch")))
+    }
+  elsif v == "Match"
+    {k: :match, e: expr_at(w, g("scrutinee")), arms: members(w, g("arms"))}
+  elsif v == "TailLoop"
+    {
+      k: :loop,
+      states: map(
+        fn(i)
+          {
+            name: field_of(i, "name"),
+            type: type_at(w, field_of(i, "ty")),
+            e: expr_at(w, field_of(i, "value"))
+          }
+        end,
+        g("inits")
+      ),
+      body: braced(expr_at(w, g("body")))
+    }
+  elsif v == "Recur"
+    {k: :continue, args: exprs_at(w, g("args"))}
+  elsif v == "Break"
+    {k: :break, e: expr_at(w, g("value"))}
+  elsif v == "Return"
+    {k: :return, e: expr_at(w, g("value"))}
+  elsif v == "Region"
+    expr_at(w, g("body"))
+  elsif v == "Move"
+    expr_at(w, g("value"))
+  elsif v == "Call"
+    base = def_node(w, g("callee").p[0])
+    {
+      k: :call,
+      f: if g("has_member")
+        {k: :field, o: base, n: g("member")}
+      else
+        base
+      end,
+      targs: types_at(w, g("type_args")),
+      args: members(w, g("args"))
+    }
+  elsif v == "StructInit"
+    {
+      k: :make,
+      of: def_node(w, g("ty").p[0]),
+      targs: types_at(w, g("type_args")),
+      fields: members(w, g("fields"))
+    }
+  elsif v == "StructUpdate"
+    {
+      k: :make,
+      of: def_node(w, g("ty").p[0]),
+      targs: types_at(w, g("type_args")),
+      fields: append(
+        members(w, g("fields")),
+        [{k: :spread, e: expr_at(w, g("base"))}]
+      )
+    }
+  elsif v == "EnumInit"
+    of = {k: :field, o: def_node(w, g("ty").p[0]), n: g("variant")}
+    if length(g("fields")) == 0
+      of
+    else
+      {
+        k: :make,
+        of:,
+        targs: types_at(w, g("type_args")),
+        fields: members(w, g("fields"))
+      }
+    end
+  elsif v == "Field"
+    {k: :field, o: expr_at(w, g("base")), n: g("field")}
+  elsif v == "Index"
+    {k: :index, o: expr_at(w, g("base")), i: expr_at(w, g("index"))}
+  elsif v == "ByteSlice"
+    {
+      k: :index,
+      o: expr_at(w, g("base")),
+      i: {
+        k: :range,
+        l: expr_at(w, g("start")),
+        r: expr_at(w, g("end")),
+        closed: false
+      }
+    }
+  elsif v == "Tuple"
+    {k: :tuple, xs: exprs_at(w, g("items"))}
+  elsif v == "List"
+    if g("clause").v == "Some"
+      raise(:unabsorbed, "a derive with a comprehension")
+    end
+    {k: :list, xs: map((i) -> expr_at(w, field_of(i, "expr")), g("items"))}
+  elsif v == "Fail"
+    {k: :fail, e: expr_at(w, g("value"))}
+  elsif v == "Propagate"
+    {k: :ask, e: expr_at(w, g("value"))}
+  elsif v == "Try"
+    {k: :try, body: braced(expr_at(w, g("body"))), arms: members(w, g("arms"))}
+  elsif v == "Is"
+    {k: :is, l: expr_at(w, g("base")), r: pat_at(w, g("pattern"))}
+  elsif v == "Assert"
+    {k: :assert, e: expr_at(w, g("cond"))}
+  elsif v == "Defer" or v == "Errdefer"
+    {
+      k: :block,
+      body: [
+        {k: :defer, always: v == "Defer", e: expr_at(w, g("action"))},
+        expr_at(w, g("body"))
+      ]
+    }
+  elsif v == "Quoted"
+    expr_at(w, g("expr"))
+  elsif v == "QuoteRead"
+    expr_at(w, g("slot"))
+  elsif v == "Unit"
+    {k: :unit}
+  elsif v == "Bool"
+    {k: :bool, v: g("value")}
+  elsif v == "Str"
+    {k: :str, parts: [g("value")]}
+  elsif v == "Int" or v == "Uint"
+    {k: :num, s: numeral(g("value"))}
+  elsif v == "LitU64"
+    {k: :num, s: "#{numeral(g("value"))}u64"}
+  elsif v == "LitI64"
+    signed(g("value"), "i64")
+  elsif v == "For"
+    for_node(w, g("each"))
+  elsif v == "ProvideItems"
+    {
+      k: :provide,
+      layers: map((i) -> provided_item(w, i), g("items")),
+      body: braced(expr_at(w, g("body")))
+    }
+  else
+    raise(:unabsorbed, "a derive with `ExprNode.#{v}`")
+  end
+end
+
+def signed(n, t)
+  if n < 0
+    {k: :un, op: "-", e: {k: :num, s: "#{show_u64(-n)}#{t}"}}
+  else
+    {k: :num, s: "#{n}#{t}"}
+  end
+end
+
+def provided_item(w, i)
+  if i.v == "Wiring"
+    grown(w, member(field_of(i, "item")))
+  else
+    {
+      k: :set,
+      op: "=",
+      l: def_node(w, field_of(i, "service").p[0]),
+      r: expr_at(w, field_of(i, "layer"))
+    }
+  end
+end
+
+def for_node(w, e)
+  s = field_of(e, "source")
+  other = some_or_nil(field_of(e, "else_body"))
+  {
+    k: :for,
+    pattern: pat_at(w, field_of(e, "binder")),
+    type: type_at(w, field_of(e, "ty")),
+    edits: s.v == "Seq" and field_of(s, "access").v == "Inout",
+    source: if s.v == "Seq"
+      expr_at(w, field_of(s, "seq"))
+    else
+      {
+        k: :range,
+        l: expr_at(w, field_of(s, "start")),
+        r: expr_at(w, field_of(s, "end")),
+        closed: false
+      }
+    end,
+    body: braced(expr_at(w, field_of(e, "body"))),
+    other: if other != nil
+      braced(expr_at(w, other))
+    end
+  }
+end
+
+def literal(l)
+  v = l.v
+  if v == "Unit"
+    {k: :unit}
+  elsif v == "Bool"
+    {k: :bool, v: l.p[0]}
+  elsif v == "Str"
+    {k: :str, parts: [l.p[0]]}
+  elsif member?(v, %w[U8 U16 U32 U64])
+    {k: :num, s: "#{numeral(l.p[0])}#{downcase(v)}"}
+  elsif member?(v, %w[I8 I16 I32 I64])
+    signed(l.p[0], downcase(v))
+  elsif v == "Int"
+    {k: :num, s: numeral(field_of(l, "low"))}
+  else
+    raise(:unabsorbed, "a derive with the literal `#{v}`")
+  end
+end
+
+def pat_node(w, node)
+  g = (name) -> field_of(node, name)
+  v = node.v
+  labels = fn()
+    map(
+      fn(f)
+        {k: :label, name: field_of(f, "name"), e: pat_at(w, field_of(f, "pat"))}
+      end,
+      g("fields")
+    )
+  end
+  if v == "Ast"
+    grown(w, node.p[0])
+  elsif v == "Wildcard"
+    {k: :id, n: "_"}
+  elsif v == "Bind"
+    {k: :id, n: g("name")}
+  elsif v == "Lit"
+    literal(g("lit"))
+  elsif v == "Bool"
+    {k: :bool, v: g("value")}
+  elsif v == "Str"
+    {k: :str, parts: [g("value")]}
+  elsif v == "U64"
+    {k: :num, s: "#{numeral(g("value"))}u64"}
+  elsif v == "I64"
+    signed(g("value"), "i64")
+  elsif v == "Bare"
+    {k: :variant, n: g("name")}
+  elsif v == "Const"
+    {k: :field, o: def_node(w, g("ty").p[0]), n: g("name")}
+  elsif v == "Variant"
+    {
+      k: :make,
+      of: {k: :field, o: def_node(w, g("ty").p[0]), n: g("variant")},
+      targs: [],
+      fields: labels()
+    }
+  elsif v == "Struct"
+    {k: :make, of: def_node(w, g("ty").p[0]), targs: [], fields: labels()}
+  elsif v == "Tuple"
+    {k: :tuple, xs: map((p) -> pat_at(w, p), g("items"))}
+  elsif v == "Or"
+    alts = map((p) -> pat_at(w, p), g("alts"))
+    reduce((l, r) -> {k: :bin, op: "|", l:, r:}, first(alts), drop(1, alts))
+  else
+    raise(:unabsorbed, "a derive with `PatNode.#{v}`")
+  end
+end
+
+def type_node(w, id)
+  node = w.types[id]
+  v = node.v
+  if v == "Unit"
+    {n: "()", a: []}
+  elsif v == "Bool"
+    {n: "bool", a: []}
+  elsif v == "Scalar"
+    {n: downcase(node.p[0].v), a: []}
+  elsif v == "Str" or v == "Text"
+    {n: "str", a: []}
+  elsif v == "Named"
+    {
+      n: def_name(w, field_of(node, "def").p[0]),
+      a: types_at(w, field_of(node, "args"))
+    }
+  elsif v == "Slice" or v == "Buf" or v == "Array"
+    {n: "Vec", a: [type_at(w, field_of(node, "elem"))]}
+  elsif v == "Tuple"
+    {n: "()", a: types_at(w, node.p[0])}
+  elsif v == "View" or v == "Mut"
+    type_at(w, node.p[0])
+  elsif v == "Param"
+    {n: w.tparams[node.p[0]], a: []}
+  elsif v == "SelfType"
+    {n: "Self", a: []}
+  end
+end
+
+# ── from a type to a schema ──
+
+def struct_of(s, pairs)
+  made(s, nil, 0, map(first, pairs), map(last, pairs))
+end
+
+def case_of(s, v, pairs)
+  made(s, v, 0, map(first, pairs), map(last, pairs))
+end
+
+NONE = made("std.Option", "None", 0, [], [])
+
+@doc """
+some: true when f accepts an element, else nil (not false).
+"""
+def some(x)
+  made("std.Option", "Some", 1, ["value"], [x])
+end
+
+def handle(kind, id)
+  made("std.meta.#{kind}", nil, 0, ["id"], [id])
+end
+
+def slot(table, key)
+  t = cell_get(table)
+  at = get(t.at, key)
+  if at != nil
+    [at, false]
+  else
+    n = length(t.rows)
+    cell_put(table, {at: assoc(t.at, key, n), rows: append(t.rows, [nil])})
+    [n, true]
+  end
+end
+
+def fill_slot(table, i, row)
+  t = cell_get(table)
+  cell_put(
+    table,
+    assoc(t, :rows, append(take(i, t.rows), cons(row, drop(i + 1, t.rows))))
+  )
+end
+
+SCALARS = %w[u8 u16 u32 u64 i8 i16 i32 i64 f16 f32 f64]
+CONTAINERS = %w[Vec Map Set Box Option Result]
+
+@doc """
+type_id: a written type's number in the schema, with everything it names reached.
+"""
+def type_id(w, ns, open, t)
+  key = "#{ns}|#{type_key(t)}"
+  s = slot(w.types, key)
+  if s[1]
+    fill_slot(w.types, s[0], type_row(w, ns, open, t))
+  end
+  s[0]
+end
+
+def type_key(t)
+  inner = if t.a != nil and length(t.a) > 0
+    "<#{join(map(type_key, t.a), ",")}>"
+  else
+    ""
+  end
+  back = if t.n == "fn"
+    "->#{type_key(t.r)}"
+  else
+    ""
+  end
+  sized = if t[:size] != nil
+    ";#{to_s(t.size)}"
+  elsif map_has?(t, :size)
+    "[]"
+  else
+    ""
+  end
+  "#{t.n}#{inner}#{back}#{sized}"
+end
+
+def map_has?(m, key)
+  any?((kv) -> kv[0] == key, map_entries(m))
+end
+
+def type_row(w, ns, open, t)
+  c = (v, pairs) -> case_of("std.meta.TyNode", v, pairs)
+  each = (ts) -> map((x) -> handle("Ty", type_id(w, ns, open, x)), ts)
+  at = find(range(length(open)), (i) -> open[i] == t.n)
+  if at != nil
+    c("Param", [["index", at]])
+  elsif t.n == "()" and length(t.a) == 0
+    c("Unit", [])
+  elsif t.n == "()"
+    c("Tuple", [["items", each(t.a)]])
+  elsif t.n == "bool"
+    c("Bool", [])
+  elsif member?(t.n, SCALARS)
+    c("Scalar", [["kind", case_of("std.meta.Scalar", upcase(t.n), [])]])
+  elsif t.n == "str"
+    c("Str", [])
+  elsif t.n == "Self"
+    c("SelfType", [])
+  elsif t.n == "buf"
+    c("Buf", [["elem", first(each(t.a))]])
+  elsif map_has?(t, :size) and t.size.nil?
+    c("Slice", [["elem", first(each(t.a))]])
+  elsif map_has?(t, :size)
+    c("Array", [["len", array_length(t.size)], ["elem", first(each(t.a))]])
+  elsif t.n == "fn"
+    c("Other", [])
+  else
+    full = if member?(t.n, CONTAINERS)
+      "std.#{t.n}"
+    else
+      value_or(resolve_type(w.c, ns, t.n), t.n)
+    end
+    c("Named", [["def", handle("Def", def_id(w, full))], ["args", each(t.a)]])
+  end
+end
+
+def value_or(x, other)
+  if x.nil?
+    other
+  else
+    x
+  end
+end
+
+def array_length(e)
+  if e.k == :num
+    to_int(e.s)
+  else
+    0
+  end
+end
+
+@doc """
+def_id: a name's number in the schema: a type, a trait, or a function a deriver may write.
+"""
+def def_id(w, full)
+  s = slot(w.defs, full)
+  if s[1]
+    d = get(tables(w.c, :types), full)
+    trait = get(tables(w.c, :traits), full)
+    fill_slot(w.attrs, slot(w.attrs, full)[0], [])
+    fill_slot(w.defs, s[0], def_row(w, full, d, trait))
+    if d != nil
+      fill_slot(w.attrs, s[0], attrs_of(w, d.ns, value_or(d[:attrs], [])))
+    end
+  end
+  s[0]
+end
+
+def def_row(w, full, d, trait)
+  shape = if trait != nil
+    case_of(
+      "std.meta.DefShape",
+      "Trait",
+      [["fns", map((m) -> signature(w, trait, m), trait.members)]]
+    )
+  elsif d.nil? or full == "std.Option" or full == "std.Result"
+    case_of("std.meta.DefShape", "Other", [])
+  elsif d.k == :struct
+    case_of(
+      "std.meta.DefShape",
+      "Struct",
+      [["linear", false], ["fields", map((f) -> field_row(w, d, f), d.fields)]]
+    )
+  elsif d.k == :enum
+    case_of(
+      "std.meta.DefShape",
+      "Enum",
+      [
+        ["linear", false],
+        [
+          "variants",
+          map(
+            fn(v)
+              struct_of(
+                "std.meta.Variant",
+                [
+                  ["name", v.name],
+                  ["fields", map((f) -> field_row(w, d, f), v.fields)],
+                  ["attrs", attrs_of(w, d.ns, value_or(v[:attrs], []))],
+                  ["doc", value_or(v[:doc], "")],
+                  ["positional", v[:positional] == true],
+                  ["private", false]
+                ]
+              )
+            end,
+            d.variants
+          )
+        ]
+      ]
+    )
+  elsif d.k == :type and d.holds != nil
+    case_of(
+      "std.meta.DefShape",
+      "Refined",
+      [["refined", refined_row(w, full, d)]]
+    )
+  else
+    case_of("std.meta.DefShape", "Other", [])
+  end
+  params = if d != nil and d[:params] != nil
+    d.params
+  else
+    []
+  end
+  struct_of(
+    "std.meta.DefInfo",
+    [
+      ["name", last(split(full, "."))],
+      ["has_origin", d != nil or trait != nil],
+      ["shape", shape],
+      ["path", full],
+      ["generic_path", ""],
+      [
+        "type_args",
+        if full == w.target
+          map(
+            (p) -> handle("Ty", type_id(w, d.ns, params, {n: p, a: []})),
+            params
+          )
+        else
+          []
+        end
+      ],
+      [
+        "doc",
+        if d != nil
+          value_or(d[:doc], "")
+        else
+          ""
+        end
+      ]
+    ]
+  )
+end
+
+def refined_row(w, full, d)
+  struct_of(
+    "std.meta.Refined",
+    [
+      ["base", handle("Ty", type_id(w, d.ns, [], d.type))],
+      ["name", last(split(full, "."))],
+      ["rule", ""],
+      ["holds", handle("Def", def_id(w, "#{full}.holds"))]
+    ]
+  )
+end
+
+def field_row(w, d, f)
+  refined = if f.type.n != "fn" and length(f.type.a) == 0
+    full = resolve_type(w.c, d.ns, f.type.n)
+    r = if full != nil
+      get(tables(w.c, :types), full)
+    end
+    if r != nil and r.k == :type and r.holds != nil
+      some(refined_row(w, full, r))
+    end
+  end
+  struct_of(
+    "std.meta.Field",
+    [
+      ["name", f.name],
+      ["ty", handle("Ty", type_id(w, d.ns, value_or(d[:params], []), f.type))],
+      ["born", ""],
+      ["attrs", attrs_of(w, d.ns, value_or(f[:attrs], []))],
+      ["refined", value_or(refined, NONE)],
+      ["default", default_row(f.default)],
+      ["doc", value_or(f[:doc], "")],
+      ["private", f[:private] == true],
+      ["may_borrow", false]
+    ]
+  )
+end
+
+def default_row(e)
+  if e.nil?
+    case_of("std.meta.Default", "Required", [])
+  elsif e.k == :bool
+    case_of(
+      "std.meta.Default",
+      "Literal",
+      [["value", case_of("std.meta.Literal", "Bool", [["value", e.v]])]]
+    )
+  elsif e.k == :str and length(filter(string?, e.parts)) == length(e.parts)
+    case_of(
+      "std.meta.Default",
+      "Literal",
+      [
+        [
+          "value",
+          case_of("std.meta.Literal", "Str", [["value", join(e.parts, "")]])
+        ]
+      ]
+    )
+  else
+    case_of("std.meta.Default", "Computed", [])
+  end
+end
+
+def signature(w, trait, m)
+  params = map(
+    fn(p)
+      struct_of(
+        "std.meta.ParamSig",
+        [
+          ["name", p.name],
+          ["ty", handle("Ty", type_id(w, trait.ns, [], p.type))],
+          [
+            "convention",
+            case_of(
+              "std.meta.Convention",
+              if p.mode == "mut"
+                "Inout"
+              elsif p.mode == "move"
+                "Move"
+              else
+                "Read"
+              end,
+              []
+            )
+          ],
+          ["attrs", attrs_of(w, trait.ns, value_or(p[:attrs], []))],
+          ["refined", NONE]
+        ]
+      )
+    end,
+    m.params
+  )
+  struct_of(
+    "std.meta.FnSig",
+    [
+      ["name", m.name],
+      ["params", params],
+      ["return_type", handle("Ty", type_id(w, trait.ns, [], m.ret))],
+      ["fails", []],
+      ["needs", []],
+      ["export_name", NONE]
+    ]
+  )
+end
+
+@doc """
+attrs_of: the arguments a type, a field or a variant gives the trait being derived.
+"""
+def attrs_of(w, ns, attrs)
+  flat_map(
+    attrs,
+    fn(a)
+      if a.name == w.trait or ends_with?(w.trait, ".#{a.name}")
+        map(
+          fn(x)
+            struct_of(
+              "std.meta.AttrArg",
+              [["key", x.name], ["value", attr_value(w, ns, x.e)]]
+            )
+          end,
+          filter((x) -> x.k == :label, a.args)
+        )
+      else
+        []
+      end
+    end
+  )
+end
+
+def attr_value(w, ns, e)
+  c = (v, name, x) -> case_of("std.meta.AttrValue", v, [[name, x]])
+  if e.k == :bool
+    c("Bool", "value", e.v)
+  elsif e.k == :num
+    c("Int", "value", to_int(replace(e.s, "_", "")))
+  elsif e.k == :str and length(filter(string?, e.parts)) == length(e.parts)
+    c("Str", "value", join(e.parts, ""))
+  elsif e.k == :variant
+    c("Variant", "name", e.n)
+  else
+    path = path_text(e)
+    const = kept_at(w.c, :consts, ns, path)
+    f = kept_at(w.c, :fns, ns, path)
+    if const != nil
+      c("Str", "value", (w.constant)(const))
+    elsif f != nil
+      c("Fn", "def", handle("Def", def_id(w, f)))
+    else
+      c("Variant", "name", last(split(path, ".")))
+    end
+  end
+end
+
+def path_text(e)
+  if e.k == :id
+    e.n
+  elsif e.k == :field
+    "#{path_text(e.o)}.#{e.n}"
+  else
+    raise(:unabsorbed, "an attribute whose value is worked out")
+  end
+end
+
+@doc """
+schema: what a deriver reads of one type: the type, the trait, every definition they reach, and which types already have the trait.
+"""
+def schema(c, target, trait, uses, constant)
+  empty = () -> cell({at: {}, rows: []})
+  w = {
+    c:,
+    target:,
+    trait:,
+    constant:,
+    types: empty(),
+    defs: empty(),
+    attrs: empty()
+  }
+  target_id = def_id(w, target)
+  trait_id = def_id(w, trait)
+  use_ids = map(
+    fn(u)
+      handle(
+        "Def",
+        def_id(
+          w,
+          value_or(any_name(c, get(tables(c, :traits), trait).ns, u), u)
+        )
+      )
+    end,
+    uses
+  )
+  ns = get(tables(c, :types), target).ns
+  have = filter(
+    (i) -> has_it?(w, ns, trait, cell_get(w.types).rows[i]),
+    range(length(cell_get(w.types).rows))
+  )
+  struct_of(
+    "std.meta.Schema",
+    [
+      ["target", handle("Def", target_id)],
+      ["trait_def", handle("Def", trait_id)],
+      ["defs", cell_get(w.defs).rows],
+      ["types", cell_get(w.types).rows],
+      ["implemented", map((i) -> handle("Ty", i), have)],
+      ["uses", use_ids],
+      ["layouts", []],
+      ["def_attrs", map((x) -> value_or(x, []), cell_get(w.attrs).rows)]
+    ]
+  )
+end
+
+def any_name(c, ns, name)
+  find(
+    map((k) -> kept_at(c, k, ns, name), %i[types traits fns layers consts]),
+    (x) -> x != nil
+  )
+end
+
+def has_it?(w, _ns, trait, row)
+  if row.v == "Named"
+    name = field_of(cell_get(w.defs).rows[field_of(row, "def").p[0]], "path")
+    derived?(w.c, name, trait) or holds_trait?(w.c, ty(name, []), trait)
+  elsif row.v == "Scalar"
+    holds_trait?(w.c, ty(downcase(row.p[0].v), []), trait)
+  elsif row.v == "Bool" or row.v == "Str"
+    holds_trait?(w.c, ty(downcase(row.v), []), trait)
+  elsif row.v == "SelfType"
+    true
+  else
+    false
+  end
+end
+
+@doc """
+derive: the functions a derive writes for one type, each as the parser would have read it, by name.
+"""
+def derive(c, target, trait, run, constant)
+  t = get(tables(c, :traits), trait)
+  d = get(tables(c, :types), target)
+  at = find(t.attrs, (a) -> a.name == "deriver")
+  f = kept_at(c, :fns, t.ns, path_text(first(at.args)))
+  uses = find(at.args, (a) -> a.k == :label and a.name == "uses")
+  sc = schema(
+    c,
+    target,
+    trait,
+    if uses.nil?
+      []
+    else
+      map(path_text, uses.e.xs)
+    end,
+    constant
+  )
+  plan = run(f, [sc])
+  if plan.s == "std.meta.DerivePlan"
+    planned(c, d, target, t, sc, plan)
+  else
+    raise(:unabsorbed, "a derive refused: #{join(map(to_s, plan.p), ": ")}")
+  end
+end
+
+def planned(_c, d, target, t, sc, plan)
+  if plan.v == "Refuse"
+    raise(
+      :unabsorbed,
+      "a derive refused: #{field_of(plan, "field")}: #{field_of(plan, "reason")}"
+    )
+  end
+  w = {
+    exprs: field_of(plan, "exprs"),
+    pats: field_of(plan, "pats"),
+    types: field_of(plan, "types"),
+    defs: field_of(sc, "defs"),
+    tparams: value_or(d[:params], []),
+    params: []
+  }
+  if plan.v == "Emit"
+    map((f) -> written(w, d, target, t, f), field_of(plan, "fns"))
+  elsif plan.v == "Items"
+    flat_map(
+      field_of(plan, "items"),
+      fn(i)
+        if i.v == "Impl"
+          map((f) -> written(w, d, target, t, f), field_of(i, "fns"))
+        elsif i.v == "Fn"
+          [written_fn(w, d, i)]
+        else
+          []
+        end
+      end
+    )
+  else
+    raise(:unabsorbed, "a derive on a function")
+  end
+end
+
+def written(w, d, target, t, f)
+  name = field_of(f, "name")
+  m = find(t.members, (x) -> x.name == name)
+  if m.nil?
+    raise(:unabsorbed, "a derive of `#{name}`, which its trait does not have")
+  end
+  known = assoc(w, :params, map((p) -> p.name, m.params))
+  body = expr_node(known, w.exprs[field_of(f, "body").p[0]])
+  [
+    "#{target}.#{name}",
+    routine(m, t.ns, target, value_or(d[:params], []), braced(body))
+  ]
+end
+
+def written_fn(w, d, i)
+  sigs = field_of(i, "params")
+  params = map(
+    fn(p)
+      {
+        name: field_of(p, "name"),
+        type: type_at(w, field_of(p, "ty")),
+        mode: if field_of(p, "convention").v == "Inout"
+          "mut"
+        end,
+        default: nil
+      }
+    end,
+    sigs
+  )
+  known = assoc(w, :params, map((p) -> p.name, params))
+  m = {
+    k: :fn,
+    name: field_of(i, "name"),
+    tparams: [],
+    params:,
+    ret: type_at(w, field_of(i, "return_type")),
+    checks: [{kind: "fails"}],
+    body: nil
+  }
+  [
+    field_of(i, "name"),
+    routine(
+      m,
+      d.ns,
+      nil,
+      [],
+      braced(expr_node(known, w.exprs[field_of(i, "body").p[0]]))
+    )
+  ]
+end
+
+test "a hole takes the value it names"
+  tree = {k: :field, o: {k: :hole, i: 0}, n: {k: :hole, i: 1}}
+  out = filled(
+    tree,
+    [[made("std.meta.Expr", nil, 0, ["id"], [3]), ""], %w[at str]]
+  )
+  assert out == {k: :field, o: {k: :tree, id: 3}, n: "at"}
+end
+
+test "a run of values is spread into the list"
+  tree = [{k: :spread, e: {k: :hole, i: 0}}]
+  assert filled(tree, [[%w[a b], ""]]) ==
+    [{k: :str, parts: ["a"]}, {k: :str, parts: ["b"]}]
+  assert filled(tree, [[[], ""]]) == []
+end
