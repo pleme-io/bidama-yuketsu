@@ -656,7 +656,7 @@ quoted_tree: a quote, as one more node of the builder in reach. The tree itself 
 """
 def quoted_tree(c, env, e)
   holes = cell([])
-  tree = numbered(e.body, holes)
+  tree = numbered(sole(e.body), holes)
   id = length(cell_get(c.quotes))
   cell_put(c.quotes, append(cell_get(c.quotes), [tree]))
   vs = map((h) -> low(c, env, h, nil), cell_get(holes))
@@ -686,6 +686,17 @@ def quoted_tree(c, env, e)
     },
     nil
   )
+end
+
+def sole(b)
+  if map?(b) and
+      b[:k] == :block and
+      length(b.body) == 1 and
+      not member?(first(b.body)[:k], %i[let defer spread])
+    first(b.body)
+  else
+    b
+  end
 end
 
 def numbered(x, holes)
@@ -1741,10 +1752,19 @@ def call(c, env, e, want)
     end
     if o != nil
       perform(c, env, e, o)
+    elsif tf.nil? and f.nil? and output_fn(c, env, p) != nil
+      user_call(c, env, output_fn(c, env, p), e.args, [], want)
     elsif tf != nil and tf.word.nil?
       default_of(c, env, tf.type)
     elsif tf != nil
-      user_call(c, env, tf.word, e.args, targs_types(c, env, e), want)
+      user_call(
+        c,
+        env,
+        tf.word,
+        e.args,
+        self_types(c, tf, targs_types(c, env, e)),
+        want
+      )
     elsif f.nil? and e.f.k == :field and value_path?(c, env, e.f.o)
       method(c, env, e, want)
     elsif f.nil? or answered?(f)
@@ -1789,6 +1809,26 @@ def call(c, env, e, want)
 end
 
 @doc """
+self_types: the type arguments of a method called through its trait, read from the type that has it.
+"""
+def self_types(c, tf, given)
+  d = get(tables(c, :fns), tf.word)
+  v = if d[:self] != nil and length(d.tparams) > 0
+    unify(d.tparams, d.self, tf.type, {})
+  end
+  bound = if v.nil?
+    []
+  else
+    filter(known?, map((q) -> get(v, q), d.tparams))
+  end
+  if length(bound) > 0 and length(bound) == length(d.tparams)
+    bound
+  else
+    given
+  end
+end
+
+@doc """
 static_fn: the function a call through a type variable, a type or a trait means, once the type is known: `T.default()`, `Point.of(1)`, `std.Default.default()`.
 """
 def static_fn(c, env, e, p, want)
@@ -1809,7 +1849,7 @@ def static_fn(c, env, e, p, want)
     elsif m.nil? and length(e.args) > 0
       low(c, env, bare(first(e.args)), nil)[1]
     else
-      want
+      either(want, e[:asked])
     end
   elsif not starts_with?(p, "std.") and
       resolve(c, :types, ns_of(env), owner) != nil
@@ -2283,6 +2323,24 @@ def trait_fn(c, t, name)
   elsif sought(c, "m:#{last(split(t.n, "."))}.#{name}", key)
     key
   elsif derived_fn?(c, t.n, name)
+    key
+  end
+end
+
+@doc """
+output_fn: the full name of a function a derive writes beside a type, or nil.
+"""
+def output_fn(c, env, p)
+  owner = butlast_name(p)
+  t = if owner != ""
+    resolve(c, :types, ns_of(env), owner)
+  end
+  key = "#{to_s(t)}.#{last(split(p, "."))}"
+  if t != nil and
+      (
+        get(tables(c, :fns), key) != nil or
+        derived_fn?(c, t, last(split(p, ".")))
+      )
     key
   end
 end
@@ -3751,7 +3809,16 @@ end
 
 def ask(c, env, e, want)
   cell_put(c.fallible, false)
-  v = low(c, env, e.e, nil)
+  v = low(
+    c,
+    env,
+    if e.e.k == :call
+      assoc(e.e, :asked, want)
+    else
+      e.e
+    end,
+    nil
+  )
   if cell_get(c.fallible)
     v
   elsif optional?(v[1])
