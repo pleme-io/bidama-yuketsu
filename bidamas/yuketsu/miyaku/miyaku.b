@@ -1,0 +1,1681 @@
+@moduledoc """
+miyaku: what a lowered Blood program calls. Blood's numbers, failures, control flow and standard words, each answered by blue. An unsigned 64-bit number is held as the Int with the same bits, so the words that read its size say so in their name.
+
+    show_u64(-1) #=> "18446744073709551615"
+"""
+
+use("junjo", [:sort_with])
+use("kazu", %i[abs max min])
+use("moji", %i[after_first before_first lines trim])
+use("retsu", %i[first last])
+
+MASK = 4_294_967_295
+
+SMALLEST = shift_left(1, 63)
+
+LARGEST = bit_not(SMALLEST)
+
+# ── failures and control ──
+
+@doc """
+trap: stop the program as Blood does on a fault; no Blood handler sees it.
+"""
+def trap(why)
+  raise(:blood_trap, why)
+end
+
+def missing(what)
+  raise(:blood_missing, what)
+end
+
+def fail_with(v)
+  raise(:blood_fail, tag_of(v), {data: v})
+end
+
+def leave(v)
+  raise(:blood_return, "return", {data: v})
+end
+
+def stop(v)
+  raise(:blood_break, "break", {data: v})
+end
+
+def again()
+  raise(:blood_continue, "continue")
+end
+
+def returning(body)
+  body()
+rescue :blood_return as e
+  e.data
+end
+
+def guarded(body, handler)
+  body()
+rescue :blood_fail as e
+  handler(e.data)
+end
+
+@doc """
+turn: one turn of a loop: `[true, value]` when it left by `break` or by its end, `[false, nil]` when it goes on.
+"""
+def turn(body, ends)
+  v = body()
+  [ends, v]
+rescue :blood_break as e
+  [true, e.data]
+rescue :blood_continue
+  [false, nil]
+end
+
+def looped(body, stateful)
+  t = turn(body, stateful)
+  if t[0]
+    t[1]
+  else
+    looped(body, stateful)
+  end
+end
+
+def while_loop(holds, body)
+  if holds()
+    t = turn(body, false)
+    if t[0]
+      t[1]
+    else
+      while_loop(holds, body)
+    end
+  end
+end
+
+def for_loop(xs, body, other)
+  walked(xs, 0, length(xs), body, other)
+end
+
+def walked(xs, i, n, body, other)
+  if i >= n
+    other()
+  else
+    x = xs[i]
+    t = turn(() -> body(x), false)
+    if t[0]
+      t[1]
+    else
+      walked(xs, i + 1, n, body, other)
+    end
+  end
+end
+
+def each_of(xs, body)
+  map(body, xs)
+  nil
+end
+
+@doc """
+edited: the list after `body` edited each element through a cell.
+"""
+def edited(xs, body)
+  map(
+    fn(x)
+      c = cell(x)
+      body(c)
+      cell_get(c)
+    end,
+    xs
+  )
+end
+
+@doc """
+after: Deliver a copy of msg to pid (this process when omitted) ms from now on the node clock; returns the timer's number. Timers fire in the order of their times, and timers with one time in the order they were set.
+"""
+def after(body, last_step)
+  body()
+ensure
+  last_step()
+end
+
+@doc """
+deferred: run `body` with a cell that collects cleanups, then the cleanups, newest first: all of them when it ends or fails, and none on a trap.
+"""
+def deferred(body)
+  steps = cell([])
+  begin
+    v = body(steps)
+    unwind(steps, false)
+    v
+  rescue :blood_fail as e
+    unwind(steps, true)
+    raise(e)
+  rescue :blood_return, :blood_break, :blood_continue as e
+    unwind(steps, false)
+    raise(e)
+  end
+end
+
+def unwind(steps, failed)
+  map(
+    fn(s)
+      if s[0] or failed
+        f = s[1]
+        f()
+      end
+    end,
+    cell_get(steps)
+  )
+end
+
+def defer_step(steps, always, f)
+  cell_put(steps, cons([always, f], cell_get(steps)))
+end
+
+def assert_true(ok, what)
+  if not ok
+    raise(:blood_assert, what)
+  end
+end
+
+@doc """
+or_else: the value of `body`, or `other` when it fails or answers None or Err.
+"""
+def or_else(body, other, unwraps)
+  v = body()
+  if unwraps and value?(v) and member?(v.v, %w[None Err])
+    other()
+  elsif unwraps and value?(v) and member?(v.v, %w[Some Ok])
+    first(v.p)
+  else
+    v
+  end
+rescue :blood_fail
+  other()
+end
+
+# ── values ──
+
+@doc """
+made: a struct or enum value: its type `s`, its variant `v` or nil, the variant's place `o`, its field names `n` and their values `p`.
+"""
+def made(s, v, o, n, p)
+  {s:, v:, o:, n:, p:}
+end
+
+def value?(x)
+  map?(x) and has_shape?(x)
+end
+
+def has_shape?(x)
+  x[:n] != nil and x[:p] != nil
+end
+
+NONE = made("std.Option", "None", 0, [], [])
+
+def some_of(x)
+  made("std.Option", "Some", 1, ["value"], [x])
+end
+
+def failure(name)
+  made("std.#{name}", nil, 0, [], [])
+end
+
+ORDER = %w[Less Equal Greater]
+
+def ordering(n)
+  i = if n < 0
+    0
+  elsif n > 0
+    2
+  else
+    1
+  end
+  made("std.Ordering", ORDER[i], i, [], [])
+end
+
+def tag_of(v)
+  if value?(v)
+    show(v)
+  else
+    to_s(v)
+  end
+end
+
+def is_a(x, s, v)
+  value?(x) and x.s == s and x.v == v
+end
+
+def field_of(x, name)
+  if list?(x)
+    x[to_int(name)]
+  else
+    i = position(name, x.n)
+    if i.nil?
+      missing("the field `#{name}` of `#{x.s}`")
+    else
+      x.p[i]
+    end
+  end
+end
+
+def field_at(x, i)
+  x.p[i]
+end
+
+def with_field(x, name, v)
+  if list?(x)
+    with_index(x, to_int(name), v)
+  else
+    i = position(name, x.n)
+    {s: x.s, v: x.v, o: x.o, n: x.n, p: with_index(x.p, i, v)}
+  end
+end
+
+def with_index(xs, i, v)
+  if i < 0 or i >= length(xs)
+    trap("index #{show_u64(i)} is outside a list of #{length(xs)}")
+  end
+  append(take(i, xs), cons(v, drop(i + 1, xs)))
+end
+
+def item_at(xs, i)
+  if i < 0 or i >= length(xs)
+    trap("index #{show_u64(i)} is outside a list of #{length(xs)}")
+  end
+  xs[i]
+end
+
+def cut(xs, from, to)
+  ys = if string?(xs)
+    text_bytes(xs)
+  else
+    xs
+  end
+  stop = if to.nil?
+    length(ys)
+  else
+    to
+  end
+  if from < 0 or stop < from or stop > length(ys)
+    trap("the range #{from}..#{stop} is outside a list of #{length(ys)}")
+  end
+  part = drop(from, take(stop, ys))
+  if string?(xs)
+    bytes_text(part)
+  else
+    part
+  end
+end
+
+def span(from, to, closed)
+  if closed
+    range(from, to + 1)
+  elsif to < 0 and from >= 0
+    trap("a range to #{show_u64(to)} is too long to walk")
+  else
+    range(from, max(from, to))
+  end
+end
+
+def filled(x, n)
+  map((_) -> x, range(n))
+end
+
+# ── numbers ──
+
+def negative_bits?(n)
+  n < 0
+end
+
+@doc """
+wrap_add: the low 64 bits of a sum.
+
+    wrap_add(9_223_372_036_854_775_807, 1) == shift_left(1, 63) #=> true
+"""
+def wrap_add(a, b)
+  a + b
+rescue _e
+  add_halves(a, b)
+end
+
+def add_halves(a, b)
+  low = bit_and(a, MASK) + bit_and(b, MASK)
+  high = shift_right_logical(a, 32) +
+    shift_right_logical(b, 32) +
+    shift_right_logical(low, 32)
+  bit_or(shift_left(high, 32), bit_and(low, MASK))
+end
+
+def wrap_neg(a)
+  wrap_add(bit_not(a), 1)
+end
+
+def wrap_sub(a, b)
+  wrap_add(a, wrap_neg(b))
+end
+
+def wrap_mul(a, b)
+  a * b
+rescue _e
+  mul_halves(a, b)
+end
+
+def mul_halves(a, b)
+  al = bit_and(a, MASK)
+  ah = shift_right_logical(a, 32)
+  bl = bit_and(b, MASK)
+  bh = shift_right_logical(b, 32)
+  cross = wrap_add(half_mul(al, bh), half_mul(ah, bl))
+  wrap_add(half_mul(al, bl), shift_left(bit_and(cross, MASK), 32))
+end
+
+@doc """
+half_mul: the low 64 bits of a product of two numbers below 2^32.
+
+    half_mul(3, 4) #=> 12
+"""
+def half_mul(a, b)
+  low = a * bit_and(b, 65535)
+  high = a * shift_right_logical(b, 16)
+  wrap_add(low, shift_left(high, 16))
+end
+
+@doc """
+below: whether `a` is less than `b`, both unsigned.
+
+    below(1, -1) #=> true
+"""
+def below(a, b)
+  if a < 0 == (b < 0)
+    a < b
+  else
+    b < 0
+  end
+end
+
+def add_u64(a, b)
+  r = wrap_add(a, b)
+  if below(r, a)
+    trap("add overflow")
+  end
+  r
+end
+
+def sub_u64(a, b)
+  if below(a, b)
+    trap("sub overflow")
+  end
+  wrap_sub(a, b)
+end
+
+def mul_u64(a, b)
+  if mul_overflows?(a, b)
+    trap("mul overflow")
+  end
+  wrap_mul(a, b)
+end
+
+def mul_overflows?(a, b)
+  if a == 0 or b == 0
+    false
+  elsif a > 0 and b > 0 and a < MASK and b < MASK
+    false
+  else
+    below(div_u64(-1, b), a)
+  end
+end
+
+@doc """
+div_u64: the quotient of two unsigned numbers.
+
+    show_u64(div_u64(-1, 10)) #=> "1844674407370955161"
+"""
+def div_u64(a, b)
+  if b == 0
+    trap("division by zero")
+  elsif b < 0
+    if below(a, b)
+      0
+    else
+      1
+    end
+  elsif a >= 0
+    (a - a % b) / b
+  else
+    half = shift_right_logical(a, 1)
+    q = shift_left((half - half % b) / b, 1)
+    if below(wrap_sub(a, wrap_mul(q, b)), b)
+      q
+    else
+      q + 1
+    end
+  end
+end
+
+def rem_u64(a, b)
+  wrap_sub(a, wrap_mul(div_u64(a, b), b))
+end
+
+def held(low, high, n, what)
+  if n < low or n > high
+    trap("#{what} overflow")
+  end
+  n
+end
+
+def add_in(low, high, a, b)
+  held(low, high, a + b, "add")
+rescue _e
+  trap("add overflow")
+end
+
+def sub_in(low, high, a, b)
+  held(low, high, a - b, "sub")
+rescue _e
+  trap("sub overflow")
+end
+
+def mul_in(low, high, a, b)
+  held(low, high, a * b, "mul")
+rescue _e
+  trap("mul overflow")
+end
+
+@doc """
+rem_in: the remainder of a division that truncates, with the sign of `a`.
+
+    rem_in(-7, 2) #=> -1
+"""
+def rem_in(a, b)
+  if b == 0
+    trap("division by zero")
+  end
+  r = a % b
+  if a < 0 and r != 0
+    r - abs(b)
+  else
+    r
+  end
+end
+
+@doc """
+div_in: the quotient of a division that truncates.
+
+    div_in(-128, 127, -7, 2) #=> -3
+"""
+def div_in(low, high, a, b)
+  r = rem_in(a, b)
+  if a == low and b == -1
+    trap("div overflow")
+  end
+  held(low, high, (a - r) / b, "div")
+end
+
+def neg_in(low, high, a)
+  if a == low
+    trap("neg overflow")
+  end
+  held(low, high, -a, "neg")
+end
+
+def shifted(bits, n)
+  if n < 0 or n >= bits
+    trap("shift by #{n} in #{bits} bits")
+  end
+  n
+end
+
+def shl(bits, signed, a, n)
+  fit(bits, signed, shift_left(a, shifted(bits, n)))
+end
+
+def shr(bits, signed, a, n)
+  k = shifted(bits, n)
+  if signed
+    shift_right(a, k)
+  else
+    shift_right_logical(a, k)
+  end
+end
+
+def flip_bits(bits, signed, a)
+  fit(bits, signed, bit_not(a))
+end
+
+@doc """
+fit: the low `bits` bits of a number, read as signed or not.
+
+    [fit(8, true, 255), fit(8, false, -1)] #=> [-1, 255]
+"""
+def fit(bits, signed, a)
+  if bits == 64
+    a
+  else
+    low = bit_and(a, shift_left(1, bits) - 1)
+    if signed and low >= shift_left(1, bits - 1)
+      low - shift_left(1, bits)
+    else
+      low
+    end
+  end
+end
+
+@doc """
+show_u64: an unsigned number in decimal.
+
+    show_u64(shift_left(1, 63)) #=> "9223372036854775808"
+"""
+def show_u64(n)
+  if n >= 0
+    to_s(n)
+  else
+    "#{div_u64(n, 10)}#{rem_u64(n, 10)}"
+  end
+end
+
+INTS = {
+  "u8" => [8, false],
+  "u16" => [16, false],
+  "u32" => [32, false],
+  "u64" => [64, false],
+  "i8" => [8, true],
+  "i16" => [16, true],
+  "i32" => [32, true],
+  "i64" => [64, true]
+}
+
+@doc """
+limits: the smallest and the largest number of an integer type, a u64 by its bits.
+
+    limits("i8") #=> [-128, 127]
+"""
+def limits(t)
+  spec = get(INTS, t)
+  bits = spec[0]
+  if t == "u64"
+    [0, -1]
+  elsif t == "i64"
+    [SMALLEST, LARGEST]
+  elsif spec[1]
+    [-shift_left(1, bits - 1), shift_left(1, bits - 1) - 1]
+  else
+    [0, shift_left(1, bits) - 1]
+  end
+end
+
+def exact(t, op, a, b)
+  l = limits(t)
+  if t == "u64"
+    if op == "add"
+      add_u64(a, b)
+    elsif op == "sub"
+      sub_u64(a, b)
+    elsif op == "mul"
+      mul_u64(a, b)
+    elsif op == "div"
+      div_u64(a, b)
+    elsif op == "rem"
+      rem_u64(a, b)
+    elsif a == 0
+      0
+    else
+      trap("neg overflow")
+    end
+  elsif op == "add"
+    add_in(l[0], l[1], a, b)
+  elsif op == "sub"
+    sub_in(l[0], l[1], a, b)
+  elsif op == "mul"
+    mul_in(l[0], l[1], a, b)
+  elsif op == "div"
+    div_in(l[0], l[1], a, b)
+  elsif op == "rem"
+    if a == l[0] and b == -1
+      trap("rem overflow")
+    end
+    rem_in(a, b)
+  else
+    neg_in(l[0], l[1], a)
+  end
+end
+
+def checked(t, op, a, b)
+  if (op == "div" or op == "rem") and b == 0
+    fail_with(failure("DivByZero"))
+  end
+  begin
+    exact(t, op, a, b)
+  rescue :blood_trap
+    fail_with(failure("Overflow"))
+  end
+end
+
+def wrapping(t, op, a, b)
+  spec = get(INTS, t)
+  r = if op == "add"
+    wrap_add(a, b)
+  elsif op == "sub"
+    wrap_sub(a, b)
+  elsif op == "mul"
+    wrap_mul(a, b)
+  elsif op == "neg"
+    wrap_neg(a)
+  elsif op == "shl"
+    shift_left(a, bit_and(b, spec[0] - 1))
+  else
+    missing("wrapping_#{op}")
+  end
+  fit(spec[0], spec[1], r)
+end
+
+def saturating(t, op, a, b)
+  exact(t, op, a, b)
+rescue :blood_trap
+  nearest(t, op, a, b)
+end
+
+def nearest(t, op, a, b)
+  l = limits(t)
+  low = if t == "u64"
+    op == "sub"
+  elsif op == "add"
+    b < 0
+  elsif op == "sub"
+    b > 0
+  else
+    a < 0 != (b < 0)
+  end
+  if low
+    l[0]
+  else
+    l[1]
+  end
+end
+
+@doc """
+converted: a number of type `from` as one of type `to`.
+
+    converted("i64", "u8", 300) #=> 44
+"""
+def converted(from, to, x)
+  if member?(to, %w[f16 f32 f64])
+    if from == "u64" and x < 0
+      to_float(shift_right_logical(x, 1)) * 2.0
+    else
+      to_float(x)
+    end
+  else
+    n = if x == true
+      1
+    elsif x == false
+      0
+    elsif float?(x)
+      to_int(
+        if x < 0
+          ceiling(x)
+        else
+          floor(x)
+        end
+      )
+    else
+      x
+    end
+    spec = get(INTS, to)
+    fit(spec[0], spec[1], n)
+  end
+end
+
+def bit_count(n, i, acc)
+  if i == 64
+    acc
+  else
+    bit_count(n, i + 1, acc + bit_and(shift_right_logical(n, i), 1))
+  end
+end
+
+def trailing(n, bits, i)
+  if i == bits or bit_and(shift_right_logical(n, i), 1) == 1
+    i
+  else
+    trailing(n, bits, i + 1)
+  end
+end
+
+def leading(n, bits, i)
+  if i == bits or bit_and(shift_right_logical(n, bits - 1 - i), 1) == 1
+    i
+  else
+    leading(n, bits, i + 1)
+  end
+end
+
+@doc """
+number_word: a method of an integer of type `t`.
+
+    number_word("i64", "abs", -4, []) #=> 4
+"""
+def number_word(t, name, a, args)
+  b = first(args)
+  spec = get(INTS, t)
+  op = after_first(name, "_")
+  if starts_with?(name, "checked_")
+    checked(t, op, a, b)
+  elsif starts_with?(name, "wrapping_")
+    wrapping(t, op, a, b)
+  elsif starts_with?(name, "saturating_")
+    saturating(t, op, a, b)
+  elsif starts_with?(name, "to_") and
+      (get(INTS, op) != nil or member?(op, %w[f16 f32 f64]))
+    converted(t, op, a)
+  elsif name == "abs"
+    if a < 0
+      neg_in(limits(t)[0], limits(t)[1], a)
+    else
+      a
+    end
+  elsif name == "min" or name == "max"
+    less = less_num(t, a, b)
+    if less == (name == "min")
+      a
+    else
+      b
+    end
+  elsif name == "cmp"
+    if a == b
+      ordering(0)
+    elsif less_num(t, a, b)
+      ordering(-1)
+    else
+      ordering(1)
+    end
+  elsif name == "eq"
+    a == b
+  elsif name == "clone"
+    a
+  elsif name == "count_ones"
+    bit_count(fit(spec[0], false, a), 0, 0)
+  elsif name == "trailing_zeros"
+    trailing(a, spec[0], 0)
+  elsif name == "leading_zeros"
+    leading(a, spec[0], 0)
+  else
+    missing("the method `#{name}` of #{t}")
+  end
+end
+
+def less_num(t, a, b)
+  if t == "u64"
+    below(a, b)
+  else
+    a < b
+  end
+end
+
+def float_word(name, a, args)
+  b = first(args)
+  if name == "abs"
+    abs(a)
+  elsif name == "sqrt"
+    sqrt(a)
+  elsif name == "floor"
+    to_float(floor(a))
+  elsif name == "ceil"
+    to_float(ceiling(a))
+  elsif name == "min"
+    min(a, b)
+  elsif name == "max"
+    max(a, b)
+  elsif name == "clone"
+    a
+  elsif name == "cmp"
+    ordering(compare(a, b))
+  elsif starts_with?(name, "to_")
+    converted("f64", after_first(name, "_"), a)
+  else
+    missing("the method `#{name}` of a float")
+  end
+end
+
+def float_rem(a, b)
+  a - b * to_float(converted("f64", "i64", a / b))
+end
+
+# ── order and text ──
+
+@doc """
+order_of: below, at or above 0 as `a` comes before, with or after `b`: numbers, text by its bytes, lists by element, values by variant and then by field.
+
+    order_of([1, 2], [1, 3]) #=> -1
+"""
+def order_of(a, b)
+  if string?(a)
+    order_lists(text_bytes(a), text_bytes(b), 0)
+  elsif list?(a)
+    order_lists(a, b, 0)
+  elsif value?(a)
+    if a.o == b.o
+      order_lists(a.p, b.p, 0)
+    else
+      compare(a.o, b.o)
+    end
+  elsif boolean?(a)
+    compare(converted("bool", "u8", a), converted("bool", "u8", b))
+  else
+    compare(a, b)
+  end
+end
+
+def order_lists(a, b, i)
+  if i >= length(a) or i >= length(b)
+    compare(length(a), length(b))
+  else
+    o = order_of(a[i], b[i])
+    if o == 0
+      order_lists(a, b, i + 1)
+    else
+      o
+    end
+  end
+end
+
+def ordered(a, b)
+  ordering(order_of(a, b))
+end
+
+@doc """
+show: a value as Blood's `Show` writes it.
+
+    show(made("a.Door", "Open", 0, [], [])) #=> "Door.Open"
+"""
+def show(x)
+  if x.nil?
+    "()"
+  elsif value?(x)
+    head = if x.v.nil?
+      last(split(x.s, "."))
+    else
+      "#{last(split(x.s, "."))}.#{x.v}"
+    end
+    if length(x.p) == 0
+      head
+    elsif first(x.n) == "0"
+      "#{head}(#{join(map(show, x.p), ", ")})"
+    else
+      "#{head} { #{join(map((i) -> "#{x.n[i]}: #{show(x.p[i])}", range(length(x.p))), ", ")} }"
+    end
+  elsif list?(x)
+    "[#{join(map(show, x), ", ")}]"
+  else
+    to_s(x)
+  end
+end
+
+def text_of(t, x)
+  if t == "u64" and integer?(x)
+    show_u64(x)
+  else
+    show(x)
+  end
+end
+
+def text_join(xs)
+  join(xs, "")
+end
+
+def as_bytes(x)
+  if string?(x)
+    text_bytes(x)
+  else
+    x
+  end
+end
+
+def as_text(xs)
+  t = if string?(xs)
+    xs
+  else
+    bytes_text(xs)
+  end
+  if t.nil?
+    fail_with(made("std.Malformed", nil, 0, ["at"], [0]))
+  end
+  t
+end
+
+def parsed_int(t, text)
+  neg = starts_with?(text, "-")
+  digits = if neg
+    after_first(text, "-")
+  else
+    text
+  end
+  codes = text_bytes(digits)
+  if length(codes) == 0 or
+      any?((c) -> c < 48 or c > 57, codes) or
+      neg and t == "u64"
+    fail_with(made("std.Malformed", nil, 0, ["at"], [0]))
+  end
+  reduce(
+    fn(acc, c)
+      d = if neg
+        48 - c
+      else
+        c - 48
+      end
+      checked(t, "add", checked(t, "mul", acc, 10), d)
+    end,
+    0,
+    codes
+  )
+end
+
+@doc """
+text_word: a method of a text that leaves it as it is.
+
+    text_word("trim", " a ", []) #=> "a"
+"""
+def text_word(name, s, args)
+  a = first(args)
+  if name == "len"
+    length(text_bytes(s))
+  elsif name == "is_empty"
+    s == ""
+  elsif name == "trim"
+    trim(s)
+  elsif name == "lines"
+    lines(s)
+  elsif name == "split"
+    split(s, a)
+  elsif name == "split_once"
+    if contains?(s, a)
+      made(
+        "std.text.Cut",
+        nil,
+        0,
+        %w[before after],
+        [before_first(s, a), after_first(s, a)]
+      )
+    else
+      fail_with(failure("NotFound"))
+    end
+  elsif name == "contains"
+    contains?(s, a)
+  elsif name == "starts_with"
+    starts_with?(s, a)
+  elsif name == "ends_with"
+    ends_with?(s, a)
+  elsif name == "eq"
+    s == a
+  elsif name == "cmp"
+    ordered(s, a)
+  elsif name == "chars"
+    chars(s)
+  elsif name == "bytes" or name == "as_bytes" or name == "to_vec"
+    text_bytes(s)
+  elsif name == "replace"
+    replace(s, a, args[1])
+  elsif name == "to_upper"
+    upcase(s)
+  elsif name == "to_lower"
+    downcase(s)
+  elsif member?(name, %w[clone to_str as_str view_of])
+    s
+  else
+    missing("the method `#{name}` of a text")
+  end
+end
+
+def text_edit(name, s, args)
+  a = first(args)
+  if name == "clear"
+    ["", nil]
+  elsif name == "push_byte"
+    ["#{s}#{bytes_text([a])}", nil]
+  elsif member?(name, %w[push push_str push_char])
+    ["#{s}#{a}", nil]
+  elsif name == "push_u64"
+    ["#{s}#{show_u64(a)}", nil]
+  elsif name == "push_i64"
+    ["#{s}#{a}", nil]
+  else
+    missing("the method `#{name}` of a text")
+  end
+end
+
+# ── lists and maps ──
+
+def got(xs, i)
+  if i < 0 or i >= length(xs)
+    fail_with(failure("NotFound"))
+  end
+  xs[i]
+end
+
+def list_word(name, xs, args)
+  a = first(args)
+  if name == "len" or name == "count"
+    length(xs)
+  elsif name == "is_empty"
+    length(xs) == 0
+  elsif name == "get"
+    got(xs, a)
+  elsif name == "first"
+    got(xs, 0)
+  elsif name == "last"
+    got(xs, length(xs) - 1)
+  elsif name == "get_cloned" or name == "get_opt"
+    if a < 0 or a >= length(xs)
+      NONE
+    else
+      some_of(xs[a])
+    end
+  elsif member?(
+    name,
+    %w[clone to_vec view_of as_slice iter items items_view keys_view]
+  )
+    xs
+  elsif name == "contains"
+    member?(a, xs)
+  elsif name == "map"
+    map(a, xs)
+  elsif name == "filter"
+    filter(a, xs)
+  elsif name == "any"
+    any?(a, xs)
+  elsif name == "all"
+    every?(a, xs)
+  elsif name == "for_each"
+    each_of(xs, a)
+  elsif name == "fold"
+    reduce(args[1], a, xs)
+  elsif name == "cmp"
+    ordered(xs, a)
+  elsif name == "eq"
+    xs == a
+  elsif name == "to_str"
+    as_text(xs)
+  else
+    missing("the method `#{name}` of a list")
+  end
+end
+
+def removed(xs, i)
+  append(take(i, xs), drop(i + 1, xs))
+end
+
+def list_edit(name, xs, args)
+  a = first(args)
+  n = length(xs)
+  if name == "push" or name == "push_byte"
+    [append(xs, [a]), nil]
+  elsif name == "push_bytes" or
+      name == "push_str" or
+      name == "extend" or
+      name == "append"
+    [append(xs, as_bytes(a)), nil]
+  elsif name == "push_u64"
+    [append(xs, text_bytes(show_u64(a))), nil]
+  elsif name == "pop"
+    v = got(xs, n - 1)
+    [take(n - 1, xs), v]
+  elsif name == "remove"
+    v = got(xs, a)
+    [removed(xs, a), v]
+  elsif name == "swap_remove"
+    v = got(xs, a)
+    if a == n - 1
+      [take(n - 1, xs), v]
+    else
+      [take(n - 1, with_index(xs, a, xs[n - 1])), v]
+    end
+  elsif name == "insert"
+    if a < 0 or a > n
+      trap("insert at #{a} in a list of #{n}")
+    end
+    [append(take(a, xs), cons(args[1], drop(a, xs))), nil]
+  elsif name == "clear"
+    [[], nil]
+  elsif name == "truncate"
+    [take(min(a, n), xs), nil]
+  elsif name == "reverse"
+    [reverse(xs), nil]
+  elsif name == "retain"
+    [filter(a, xs), nil]
+  elsif name == "sort"
+    [sort_with(order_of, xs), nil]
+  elsif name == "sort_by"
+    [sort_with((x, y) -> a(x, y).o - 1, xs), nil]
+  elsif name == "reserve"
+    [xs, nil]
+  elsif name == "swap"
+    b = args[1]
+    x = item_at(xs, a)
+    y = item_at(xs, b)
+    [with_index(with_index(xs, a, y), b, x), nil]
+  else
+    missing("the method `#{name}` of a list")
+  end
+end
+
+@doc """
+place_of: where a key stands in a map, which is a list of key and value pairs in the order they came; nil when it is not there.
+
+    place_of([["a", 1]], "a") #=> 0
+"""
+def place_of(m, k)
+  position(k, map(first, m))
+end
+
+def map_word(name, m, args)
+  a = first(args)
+  i = if length(args) > 0
+    place_of(m, a)
+  end
+  if name == "len"
+    length(m)
+  elsif name == "is_empty"
+    length(m) == 0
+  elsif name == "lookup" or name == "get_cloned"
+    if i.nil?
+      NONE
+    else
+      some_of(m[i][1])
+    end
+  elsif name == "get"
+    if i.nil?
+      fail_with(failure("NotFound"))
+    end
+    m[i][1]
+  elsif member?(name, %w[contains contains_key has])
+    i != nil
+  elsif name == "index_of_slice_opt"
+    if i.nil?
+      NONE
+    else
+      some_of(i)
+    end
+  elsif name == "keys" or name == "keys_view"
+    map(first, m)
+  elsif name == "values" or name == "values_view"
+    map(last, m)
+  elsif name == "entries" or name == "clone"
+    m
+  elsif name == "for_each"
+    each_of(m, (e) -> a(e[0], e[1]))
+  else
+    missing("the method `#{name}` of a map")
+  end
+end
+
+def map_edit(name, m, args)
+  a = first(args)
+  if name == "insert"
+    i = place_of(m, a)
+    if i.nil?
+      [append(m, [[a, args[1]]]), nil]
+    else
+      [with_index(m, i, [a, args[1]]), nil]
+    end
+  elsif name == "remove"
+    i = place_of(m, a)
+    if i.nil?
+      fail_with(failure("NotFound"))
+    end
+    [removed(m, i), m[i][1]]
+  elsif name == "clear"
+    [[], nil]
+  elsif name == "with_value_mut"
+    c = cell(m[a][1])
+    f = args[1]
+    v = f(c)
+    [with_index(m, a, [m[a][0], cell_get(c)]), v]
+  else
+    missing("the method `#{name}` of a map")
+  end
+end
+
+def option_word(name, x, args)
+  full = x.v == "Some" or x.v == "Ok"
+  if name == "is_some" or name == "is_ok"
+    full
+  elsif name == "is_none" or name == "is_err"
+    not full
+  elsif name == "map"
+    if full
+      f = first(args)
+      made(x.s, x.v, x.o, x.n, [f(first(x.p))])
+    else
+      x
+    end
+  elsif name == "clone"
+    x
+  elsif name == "eq"
+    x == first(args)
+  elsif name == "cmp"
+    ordered(x, first(args))
+  else
+    missing("the method `#{name}` of #{x.s}")
+  end
+end
+
+@doc """
+word: a method chosen by what the value is, for a receiver whose type the lowering could not say.
+
+    word("len", [1, 2], []) #=> 2
+"""
+def word(name, x, args)
+  if string?(x)
+    text_word(name, x, args)
+  elsif list?(x)
+    list_word(name, x, args)
+  elsif integer?(x)
+    number_word("i64", name, x, args)
+  elsif float?(x)
+    float_word(name, x, args)
+  elsif value?(x)
+    option_word(name, x, args)
+  elsif boolean?(x) and name == "clone"
+    x
+  else
+    missing("the method `#{name}`")
+  end
+end
+
+def edit(name, x, args)
+  if string?(x)
+    text_edit(name, x, args)
+  elsif list?(x)
+    list_edit(name, x, args)
+  else
+    missing("the method `#{name}`")
+  end
+end
+
+def find_byte(xs, from, to, b)
+  if from >= to or xs[from] == b
+    min(from, to)
+  else
+    find_byte(xs, from + 1, to, b)
+  end
+end
+
+def byte_lines(xs)
+  text_lines = (acc, at) -> [acc, at]
+  first(text_lines(byte_rows(xs, 0, []), 0))
+end
+
+def byte_rows(xs, at, acc)
+  n = length(xs)
+  if at >= n
+    reverse(acc)
+  else
+    e = find_byte(xs, at, n, 10)
+    stop = if e > at and xs[e - 1] == 13
+      e - 1
+    else
+      e
+    end
+    byte_rows(xs, e + 1, cons(drop(at, take(stop, xs)), acc))
+  end
+end
+
+def filter_text(text, f)
+  out = cell([])
+  f(text_bytes(text), out)
+  as_text(cell_get(out))
+end
+
+def each_line(xs, out, f)
+  each_of(byte_rows(as_bytes(xs), 0, []), (l) -> f(l, out))
+end
+
+def cell_of(v)
+  cell(v)
+end
+
+# ── properties ──
+
+def drawn(state, t)
+  s = wrap_add(
+    wrap_mul(cell_get(state), 6_364_136_223_846_793_005),
+    1_442_695_040_888_963_407
+  )
+  cell_put(state, s)
+  x = bit_xor(s, shift_right_logical(s, 29))
+  if t == "bool"
+    bit_and(x, 1) == 1
+  else
+    spec = get(INTS, t)
+    fit(spec[0], spec[1], x)
+  end
+end
+
+def property(seed, trials, f)
+  state = cell(seed)
+  bad = find(range(trials), (_) -> f(state) == false)
+  assert_true(bad.nil?, "property failed on trial #{bad}")
+end
+
+# ── layers ──
+
+LAYERS = cell([])
+
+PURE = %w[Arena RtSys]
+
+@doc """
+provided: run `body` with these layers answering before the ones outside, each starting fresh.
+"""
+def provided(names, body)
+  held = cell_get(LAYERS)
+  cell_put(
+    LAYERS,
+    append(map((n) -> {name: n, state: cell(fresh(n))}, names), held)
+  )
+  after(body, () -> cell_put(LAYERS, held))
+end
+
+def fresh(name)
+  if name == "MemFs"
+    {files: [], fds: []}
+  elsif name == "Stdio.Capture"
+    {out: "", err: "", in: ""}
+  elsif name == "Env.Test"
+    []
+  else
+    0
+  end
+end
+
+def layer(prefix)
+  find(
+    cell_get(LAYERS),
+    (l) -> l.name == prefix or starts_with?(l.name, "#{prefix}.")
+  )
+end
+
+def fs_layer()
+  layer("MemFs")
+end
+
+def io_error(kind, path)
+  fail_with(
+    made(
+      "std.sys.IoError",
+      nil,
+      0,
+      %w[path kind],
+      [path, made("std.sys.IoKind", kind, 0, [], [])]
+    )
+  )
+end
+
+def read_whole(path)
+  l = fs_layer
+  if l.nil?
+    read_bytes(path) rescue io_error("NotFound", path)
+  else
+    files = cell_get(l.state).files
+    i = place_of(files, path)
+    if i.nil?
+      io_error("NotFound", path)
+    else
+      files[i][1]
+    end
+  end
+end
+
+def write_whole(path, bytes)
+  l = fs_layer
+  if l.nil?
+    write_bytes(path, bytes) rescue io_error("Other", path)
+  else
+    s = cell_get(l.state)
+    cell_put(
+      l.state,
+      {files: map_edit("insert", s.files, [path, bytes])[0], fds: s.fds}
+    )
+  end
+  nil
+end
+
+def there?(path)
+  l = fs_layer
+  if l.nil?
+    path_exists(path)
+  else
+    place_of(cell_get(l.state).files, path) != nil
+  end
+end
+
+def opened(path, how)
+  if member?(how.v, %w[Truncate Create]) or
+      how.v == "Append" and not there?(path)
+    write_whole(path, [])
+  elsif not there?(path)
+    io_error("NotFound", path)
+  end
+  made("std.os.Fd", nil, 0, %w[path how], [path, how.v])
+end
+
+def fd_write(fd, data)
+  if starts_with?(fd.p[1], "Read")
+    io_error("Invalid", fd.p[0])
+  end
+  write_whole(fd.p[0], append(read_whole(fd.p[0]), as_bytes(data)))
+end
+
+@doc """
+service: a word of a host service: Blood's `std.sys` answered by the layer in force, or by the host.
+"""
+def service(name, args)
+  a = first(args)
+  if name == "Stdio.write_out" or
+      name == "Stdio.println" or
+      name == "Stdio.eprintln" or
+      name == "Stdio.write_err"
+    line = if ends_with?(name, "ln")
+      "#{a}#{line_break}"
+    else
+      a
+    end
+    say(line, contains?(name, "err") or contains?(name, "eprint"))
+  elsif starts_with?(name, "Stdio.Capture.")
+    captured(last(split(name, ".")), a)
+  elsif name == "Clock.now" or name == "Clock.Test.reading"
+    l = layer("Clock")
+    if l.nil?
+      now_ns
+    else
+      cell_get(l.state)
+    end
+  elsif name == "Clock.Test.advance"
+    l = layer("Clock")
+    cell_put(l.state, cell_get(l.state) + a)
+    nil
+  elsif name == "Env.var"
+    v = env_of(a)
+    if v.nil?
+      NONE
+    else
+      some_of(v)
+    end
+  elsif name == "Env.Test.set"
+    l = layer("Env")
+    cell_put(l.state, map_edit("insert", cell_get(l.state), args)[0])
+    nil
+  elsif name == "Env.Test.var_count"
+    length(cell_get(layer("Env").state))
+  elsif member?(name, %w[Fs.write write_text Fs.write_text])
+    write_whole(a, as_bytes(args[1]))
+  elsif member?(name, %w[Fs.read_text read_text])
+    as_text(read_whole(a))
+  elsif name == "Fs.read"
+    read_whole(a)
+  elsif name == "Fs.exists"
+    there?(a)
+  elsif name == "Fs.open"
+    opened(a, args[1])
+  elsif name == "Fs.write_all"
+    fd_write(a, args[1])
+  elsif name == "Fs.close_quiet" or name == "Fs.close"
+    nil
+  else
+    missing("the word `std.sys.#{name}`")
+  end
+end
+
+def env_of(name)
+  l = layer("Env")
+  if l.nil?
+    getenv(name)
+  else
+    i = place_of(cell_get(l.state), name)
+    if i != nil
+      cell_get(l.state)[i][1]
+    end
+  end
+end
+
+def say(text, err)
+  l = layer("Stdio")
+  if l.nil?
+    if err
+      write_stderr(as_text(text))
+    else
+      write_stdout(as_text(text))
+    end
+  elsif l.name == "Stdio.Capture"
+    s = cell_get(l.state)
+    cell_put(
+      l.state,
+      if err
+        {out: s.out, err: "#{s.err}#{as_text(text)}", in: s.in}
+      else
+        {out: "#{s.out}#{as_text(text)}", err: s.err, in: s.in}
+      end
+    )
+  elsif l.name != "Stdio.Null"
+    missing("the layer `std.sys.#{l.name}`")
+  end
+  nil
+end
+
+def captured(name, a)
+  l = layer("Stdio")
+  s = cell_get(l.state)
+  if name == "stdout_text"
+    s.out
+  elsif name == "stderr_text"
+    s.err
+  elsif name == "stdin_left"
+    length(text_bytes(s.in))
+  elsif name == "feed_text"
+    cell_put(l.state, {out: s.out, err: s.err, in: "#{s.in}#{a}"})
+    nil
+  else
+    missing("the word `std.sys.Stdio.Capture.#{name}`")
+  end
+end
+
+@doc """
+words: every runtime word by the name lowered code calls it.
+"""
+def words()
+  {
+    "trap" => trap,
+    "missing" => missing,
+    "fail" => fail_with,
+    "leave" => leave,
+    "stop" => stop,
+    "again" => again,
+    "returning" => returning,
+    "guarded" => guarded,
+    "looped" => looped,
+    "while-loop" => while_loop,
+    "for-loop" => for_loop,
+    "each-of" => each_of,
+    "edited" => edited,
+    "after" => after,
+    "deferred" => deferred,
+    "defer-step" => defer_step,
+    "assert-true" => assert_true,
+    "or-else" => or_else,
+    "made" => made,
+    "is-a" => is_a,
+    "field-of" => field_of,
+    "field-at" => field_at,
+    "with-field" => with_field,
+    "with-index" => with_index,
+    "item-at" => item_at,
+    "cut" => cut,
+    "span" => span,
+    "filled" => filled,
+    "below" => below,
+    "add-u64" => add_u64,
+    "sub-u64" => sub_u64,
+    "mul-u64" => mul_u64,
+    "div-u64" => div_u64,
+    "rem-u64" => rem_u64,
+    "add-in" => add_in,
+    "sub-in" => sub_in,
+    "mul-in" => mul_in,
+    "div-in" => div_in,
+    "rem-in" => rem_in,
+    "neg-in" => neg_in,
+    "shl" => shl,
+    "shr" => shr,
+    "flip-bits" => flip_bits,
+    "float-rem" => float_rem,
+    "number-word" => number_word,
+    "float-word" => float_word,
+    "text-word" => text_word,
+    "text-edit" => text_edit,
+    "list-word" => list_word,
+    "list-edit" => list_edit,
+    "map-word" => map_word,
+    "map-edit" => map_edit,
+    "word" => word,
+    "edit" => edit,
+    "option-word" => option_word,
+    "ordered" => ordered,
+    "order-of" => order_of,
+    "text-of" => text_of,
+    "text-join" => text_join,
+    "as-text" => as_text,
+    "parsed-int" => parsed_int,
+    "find-byte" => find_byte,
+    "filter-text" => filter_text,
+    "each-line" => each_line,
+    "cell-of" => cell_of,
+    "drawn" => drawn,
+    "property" => property,
+    "provided" => provided,
+    "service" => service,
+    "some-of" => some_of
+  }
+end
+
+test "unsigned words hold past the signed range"
+  top = shift_left(1, 63)
+  assert show_u64(top) == "9223372036854775808"
+  assert show_u64(wrap_mul(-1, -1)) == "1"
+  assert add_u64(top, 5) == wrap_add(top, 5)
+  assert below(5, top)
+  assert div_u64(-1, -1) == 1
+  assert rem_u64(-1, 10) == 5
+end
+
+test "an overflow is a trap"
+  trapped = (f) -> f() rescue :trapped
+  assert trapped(() -> add_u64(-1, 1)) == :trapped
+  assert trapped(() -> sub_u64(1, 2)) == :trapped
+  assert trapped(() -> mul_u64(shift_left(1, 33), shift_left(1, 33))) ==
+    :trapped
+  assert trapped(() -> mul_in(SMALLEST, LARGEST, LARGEST, 2)) == :trapped
+  assert trapped(() -> div_in(SMALLEST, LARGEST, SMALLEST, -1)) == :trapped
+end
+
+test "a division truncates and its remainder keeps the sign"
+  assert div_in(SMALLEST, LARGEST, -7, 2) == -3
+  assert div_in(SMALLEST, LARGEST, 7, -2) == -3
+  assert rem_in(-7, 2) == -1
+  assert rem_in(7, -2) == 1
+  assert div_in(SMALLEST, LARGEST, SMALLEST, 1) == SMALLEST
+end

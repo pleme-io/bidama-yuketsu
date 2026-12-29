@@ -1,0 +1,5 @@
+# yuketsu's build facts. After an edit, `blue lock .` rewrites Bluefile.lock.
+package("yuketsu", "0.1.0")
+
+packages("bidamas")
+app("yuketsu", "main.b")
