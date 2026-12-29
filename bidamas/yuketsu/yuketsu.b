@@ -4,19 +4,96 @@ yuketsu: Blood programs run by blue. A Blood file is read, lowered to the tatara
     passed(ran("test \"one\" { assert(1 + 1 == 2) }", {})) #=> 1
 """
 
-use("moji", [:trim])
-use("retsu", %i[first flat_map last rest])
+use("moji", %i[after_first trim])
+use("retsu", %i[first flat_map rest])
 use("yuketsu/hon", %i[index shelf value_or_none])
 use("yuketsu/kumu", [:items])
 use("yuketsu/miyaku", [:words])
-use("yuketsu/utsusu", [:whole])
+use("yuketsu/utsusu", %i[definition program test_form tests])
 
 @doc """
-tree: the one form a Blood program lowers to: a function of the runtime words that answers its tests and its definitions.
+symbols: the names a form reads, each once.
 """
-def tree(w)
-  names = map((kv) -> first(read_forms("rt-#{kv[0]}")), map_entries(words))
-  [first(read_forms("lambda")), names, w.form]
+def symbols(form)
+  map(first, map_entries(noted({}, form)))
+end
+
+def noted(acc, form)
+  if symbol?(form)
+    n = to_s(form)
+    if starts_with?(n, "rt-") or starts_with?(n, "g_")
+      assoc(acc, n, true)
+    else
+      acc
+    end
+  elsif list?(form)
+    reduce(noted, acc, form)
+  else
+    acc
+  end
+end
+
+@doc """
+live: a form of a program as a value blue calls, given the runtime and the definitions it names.
+"""
+def live(p, form)
+  names = symbols(form)
+  f = eval(
+    [first(read_forms("lambda")), map((n) -> first(read_forms(n)), names), form]
+  )
+  f(
+    *map(
+      fn(n)
+        if starts_with?(n, "rt-")
+          get(words, after_first(n, "rt-"))
+        else
+          known(p, n)
+        end
+      end,
+      names
+    )
+  )
+end
+
+@doc """
+known: a definition by its symbol. It is lowered at its first call, so a program pays only for what it runs, and a constant is worked out once.
+"""
+def known(p, n)
+  kept = get(cell_get(p.made), n)
+  if kept != nil
+    kept
+  else
+    held = cell(nil)
+    f = (*xs) -> apply(ready(p, n, held), xs)
+    cell_put(p.made, assoc(cell_get(p.made), n, f))
+    f
+  end
+end
+
+def ready(p, n, held)
+  if cell_get(held).nil?
+    d = definition(p.c, get(cell_get(p.c.asked), n))
+    f = live(p, d.form)
+    cell_put(
+      held,
+      if d.fixed
+        kept(f)
+      else
+        f
+      end
+    )
+  end
+  cell_get(held)
+end
+
+def kept(f)
+  value = cell(nil)
+  fn()
+    if cell_get(value).nil?
+      cell_put(value, [f()])
+    end
+    first(cell_get(value))
+  end
 end
 
 @doc """
@@ -40,33 +117,47 @@ def finder(books)
 end
 
 @doc """
-loaded: a Blood program ready to run: what was lowered, with its live tests and its entry.
+loaded: a Blood program ready to run: nothing of it is lowered yet.
 """
-def loaded(its, books, entry)
-  w = whole(its, finder(books), entry)
-  f = eval(tree(w))
-  live = f(*map(last, map_entries(words)))
-  {whole: w, tests: live[0], entry: live[1]}
+def loaded(its, books)
+  {c: program(its, finder(books)), made: cell({}), tests: tests(its)}
 end
 
-def outcome(name, f, params)
-  f(*map((_) -> cell(1), params))
-  {name:, state: :pass, why: ""}
+def outcome(p, t)
+  if t.left != nil
+    {name: t.name, state: :skip, why: t.left}
+  else
+    f = live(p, test_form(p.c, t.d))
+    map(
+      fn(seed)
+        f(
+          *if t.seeded
+            [seed]
+          else
+            []
+          end
+        )
+      end,
+      if t.seeded
+        range(8)
+      else
+        [0]
+      end
+    )
+    {name: t.name, state: :pass, why: ""}
+  end
 rescue :blood_missing as e
-  {name:, state: :missing, why: e.message}
+  {name: t.name, state: :missing, why: e.message}
 rescue e
-  {name:, state: :fail, why: "#{e.kind}: #{e.message}"}
+  {name: t.name, state: :fail, why: "#{e.kind}: #{e.message}"}
 end
 
 @doc """
-ran: each test of a Blood text with its outcome: `:pass`, `:fail`, or `:missing` when it reaches a form not lowered yet.
+ran: each test of a Blood text with its outcome: `:pass`, `:fail`, `:skip` when Blood leaves it out here, or `:missing` when it reaches a form not lowered yet. A seeded test runs on seeds 0 to 7, as Blood runs it.
 """
 def ran(text, books)
-  p = loaded(items(text), books, nil)
-  map(
-    (i) -> outcome(p.whole.tests[i].name, p.tests[i], p.whole.tests[i].params),
-    range(length(p.tests))
-  )
+  p = loaded(items(text), books)
+  map((t) -> outcome(p, t), p.tests)
 end
 
 @doc """

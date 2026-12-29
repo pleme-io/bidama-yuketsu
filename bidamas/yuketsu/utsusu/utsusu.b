@@ -308,7 +308,7 @@ def program(its, finder)
     count: cell(0),
     guesses: cell(0),
     wraps: cell(false),
-    asked: cell([]),
+    asked: cell({}),
     seen: cell({}),
     finder:
   }
@@ -419,7 +419,9 @@ def wanted_at(c, full, vars)
     cell_put(c.seen, assoc(cell_get(c.seen), key, s))
     cell_put(
       c.asked,
-      cons(
+      assoc(
+        cell_get(c.asked),
+        to_s(s),
         {
           full:,
           s:,
@@ -428,8 +430,7 @@ def wanted_at(c, full, vars)
           else
             vars
           end
-        },
-        cell_get(c.asked)
+        }
       )
     )
     s
@@ -496,9 +497,21 @@ end
 low: an expression as `[form, type]`; `want` is the type its place asks for, or nil.
 """
 def low(c, env, e, want)
+  r = low_plain(c, env, e, want)
+  if want != nil and want.n == "Vec" and r[1] != nil and r[1].n == "str"
+    [call_rt("as-bytes", [r[0]]), want]
+  else
+    r
+  end
+end
+
+def low_plain(c, env, e, want)
   k = e.k
   if k == :low
     e.r
+  elsif k == :window
+    o = low(c, e.env, e.o, nil)
+    [call_rt("cut", [o[0], e.from, e.to]), o[1]]
   elsif k == :paren
     low(c, env, e.e, want)
   elsif k == :num
@@ -514,7 +527,12 @@ def low(c, env, e, want)
   elsif k == :id or k == :field
     read_path(c, env, e, want)
   elsif k == :call
-    call(c, env, e, want)
+    w = window_of(c, env, e)
+    if w.nil?
+      call(c, env, e, want)
+    else
+      low(c, env, w, want)
+    end
   elsif k == :bin
     binary(c, env, e, want)
   elsif k == :un
@@ -742,7 +760,9 @@ def read_path(c, env, e, want)
     static(c, env, e, p, want)
   elsif e.k == :id
     v = get(env, e.n)
-    if v.box
+    if v[:window] != nil
+      low(c, env, v.window, want)
+    elsif v.box
       [[sym("cell_get"), v.s], v.t]
     else
       [v.s, v.t]
@@ -1106,23 +1126,29 @@ def tuple(c, env, e, want)
   end
 end
 
-def index(c, env, e)
-  o = low(c, env, e.o, nil)
-  if e.i.k == :range
-    from = if e.i.l.nil?
-      0
-    else
-      low(c, env, e.i.l, U64)[0]
-    end
-    to = if e.i.r != nil
-      low(c, env, e.i.r, U64)[0]
-    end
-    stop = if e.i.closed
+def bounds(c, env, r)
+  from = if r.l.nil?
+    0
+  else
+    low(c, env, r.l, U64)[0]
+  end
+  to = if r.r != nil
+    low(c, env, r.r, U64)[0]
+  end
+  [
+    from,
+    if r.closed
       [sym("+"), to, 1]
     else
       to
     end
-    [call_rt("cut", [o[0], from, stop]), o[1]]
+  ]
+end
+
+def index(c, env, e)
+  o = low(c, env, e.o, nil)
+  if e.i.k == :range
+    [call_rt("cut", cons(o[0], bounds(c, env, e.i))), o[1]]
   else
     [call_rt("item-at", [o[0], low(c, env, e.i, U64)[0]]), arg(o[1], 0)]
   end
@@ -1381,7 +1407,16 @@ end
 put_place: the form that stores `v` where `e` names: a local, a field of one, or an element of one.
 """
 def put_place(c, env, e, v)
-  if e.k == :low
+  if e.k == :window
+    put_place(
+      c,
+      e.env,
+      e.o,
+      call_rt("splice", [low(c, e.env, e.o, nil)[0], e.from, e.to, v])
+    )
+  elsif e.k == :call and window_of(c, env, e) != nil
+    put_place(c, env, window_of(c, env, e), v)
+  elsif e.k == :low
     put_place(c, env, e.of, v)
   elsif e.k == :paren or e.k == :mut
     put_place(c, env, e.e, v)
@@ -1390,7 +1425,9 @@ def put_place(c, env, e, v)
     if x.nil?
       refuse("a store to `#{e.n}`")
     end
-    if x.box
+    if x[:window] != nil
+      put_place(c, env, x.window, v)
+    elsif x.box
       [sym("cell_put"), x.s, v]
     else
       [sym("set!"), x.s, v]
@@ -1412,6 +1449,14 @@ def put_place(c, env, e, v)
         [low(c, env, e.o, nil)[0], low(c, env, e.i, U64)[0], v]
       )
     )
+  elsif e.k == :index
+    o = low(c, env, e.o, nil)
+    put_place(
+      c,
+      env,
+      e.o,
+      call_rt("splice", append([o[0]], append(bounds(c, env, e.i), [v])))
+    )
   else
     refuse("a store to that place")
   end
@@ -1422,6 +1467,10 @@ def place?(env, e)
     e[:of] != nil and place?(env, e.of)
   elsif e.k == :paren or e.k == :mut
     place?(env, e.e)
+  elsif e.k == :window
+    true
+  elsif e.k == :call
+    window_parts(e) != nil and place?(env, first(window_parts(e)))
   elsif e.k == :id
     get(env, e.n) != nil
   elsif e.k == :field or e.k == :index
@@ -1777,15 +1826,7 @@ def answered?(p)
     )
 end
 
-def intrinsic?(c, f)
-  d = get(tables(c, :fns), f)
-  d.body != nil and d.body.k == :intrinsic
-end
-
 def user_call(c, env, f, args, targs, want)
-  if starts_with?(f, "std.rt.") and not intrinsic?(c, f)
-    refuse("the machine word `#{f}`")
-  end
   d = get(tables(c, :fns), f)
   plain = filter((a) -> a.k != :label, args)
   labels = filter((a) -> a.k == :label, args)
@@ -1895,6 +1936,14 @@ EDITS = {
     set
     consume
     drop_front
+    copy_within
+    copy_from_slice
+    copy_from_str
+    append_copy
+    remove_copy
+    insert_copy
+    replace
+    try_remove
     resize
     try_pop
     sort_by_key
@@ -2261,11 +2310,34 @@ def arg_types(t, name)
   elsif t.n == "Vec" or t.n == "Set"
     if member?(
       name,
-      %w[get remove swap_remove get_cloned get_opt truncate reserve swap]
+      %w[
+        copy_within
+        try_remove
+        remove_copy
+        get
+        remove
+        swap_remove
+        get_cloned
+        get_opt
+        truncate
+        reserve
+        swap
+      ]
     )
-      [U64, U64]
-    elsif member?(name, %w[insert set]) and t.n == "Vec"
+      [U64, U64, U64]
+    elsif member?(name, %w[insert set replace insert_copy]) and t.n == "Vec"
       [U64, x]
+    elsif member?(name, %w[copy_from_slice copy_from_str])
+      [
+        U64,
+        if name == "copy_from_str"
+          STR
+        else
+          t
+        end,
+        U64,
+        U64
+      ]
     elsif name == "resize"
       [U64, x]
     elsif member?(
@@ -2283,7 +2355,7 @@ def arg_types(t, name)
       [fn_type([x], nil)]
     elsif name == "push_u64"
       [U64]
-    elsif member?(name, %w[extend append push_bytes cmp eq])
+    elsif member?(name, %w[extend append append_copy push_bytes cmp eq])
       [t]
     else
       [x]
@@ -2300,7 +2372,7 @@ def arg_types(t, name)
 end
 
 def edit_type(t, name)
-  if t != nil and t.n == "Vec" and name == "try_pop"
+  if t != nil and t.n == "Vec" and member?(name, %w[try_pop try_remove])
     option_type(arg(t, 0))
   else
     edit_answer(t, name)
@@ -2308,7 +2380,9 @@ def edit_type(t, name)
 end
 
 def edit_answer(t, name)
-  if t != nil and t.n == "Vec" and member?(name, %w[pop remove swap_remove])
+  if t != nil and
+      t.n == "Vec" and
+      member?(name, %w[pop remove swap_remove remove_copy replace])
     arg(t, 0)
   elsif t != nil and t.n == "Map" and name == "remove"
     option_type(arg(t, 1))
@@ -2440,7 +2514,9 @@ def known_call(c, env, e, p, want)
       args: rest(e.args)
     }
     built_method(c, env, m, low(c, env, o, nil), parts[1], want)
-  elsif length(parts) == 2 and get(INTS, parts[0]) != nil
+  elsif length(parts) == 2 and
+      get(INTS, parts[0]) != nil and
+      knows?("int", parts[1])
     t = ty(parts[0], [])
     xs = lower_all([t, t])
     [
@@ -2525,7 +2601,12 @@ def known_call(c, env, e, p, want)
         c,
         env,
         e.args,
-        [],
+        if given == "same"
+          t = low(c, env, bare(first(e.args)), nil)[1]
+          [t, t]
+        else
+          []
+        end,
         [],
         (xs) -> call_rt("machine", [w, list_of(xs)])
       ),
@@ -2770,7 +2851,81 @@ def statements(c, env, body, want)
   end
 end
 
+WINDOWS = %w[slice_mut slice_u8_mut as_slice_mut]
+
+@doc """
+window_parts: the owner and the bounds a call for a writable slice names, or nil when a call is anything else.
+"""
+def window_parts(e)
+  if e.f.k == :field and member?(e.f.n, WINDOWS)
+    path = plain_path(e.f.o)
+    if member?(path, %w[std.buf std.slice std.Vec])
+      e.args
+    else
+      cons(e.f.o, e.args)
+    end
+  end
+end
+
+def plain_path(e)
+  if e.k == :id
+    e.n
+  elsif e.k == :field
+    p = plain_path(e.o)
+    if p != nil
+      "#{p}.#{e.n}"
+    end
+  end
+end
+
+@doc """
+window_of: a writable slice as a window on its owner. Blood lets one writer hold a value at a time, so a read cuts the owner and a write puts the part back, and no address is needed.
+"""
+def window_of(c, env, e)
+  parts = window_parts(e)
+  if parts != nil and place?(env, bare(first(parts)))
+    {
+      k: :window,
+      env:,
+      o: bare(first(parts)),
+      from: if length(parts) > 1
+        low(c, env, bare(parts[1]), U64)[0]
+      else
+        0
+      end,
+      to: if length(parts) > 2
+        low(c, env, bare(parts[2]), U64)[0]
+      end
+    }
+  end
+end
+
+def let_window(c, env, s, w, more, want)
+  from = fresh(c, "from")
+  to = fresh(c, "to")
+  fixed = assoc(assoc(w, :from, from), :to, to)
+  seen = low(c, env, fixed, nil)
+  env2 = assoc(
+    env,
+    s.pattern.n,
+    {s: from, t: seen[1], box: false, window: fixed}
+  )
+  r = statements(c, env2, more, want)
+  [let_in(from, w.from, let_in(to, w.to, begin_of([seen[0], r[0]]))), r[1]]
+end
+
 def let_statement(c, env, s, more, want)
+  w = if s.value.k == :call and s.pattern.k == :id
+    window_of(c, env, s.value)
+  end
+  if w.nil?
+    let_value(c, env, s, more, want)
+  else
+    let_window(c, env, s, w, more, want)
+  end
+end
+
+def let_value(c, env, s, more, want)
   t = typed(c, env, s.type)
   v = low(c, env, s.value, t)
   vt = either(t, v[1])
@@ -2842,6 +2997,8 @@ def use_of(c, env, name, node)
         not member?(node.op, %w[&& || ?? << >>]) and
         names?(node.r, name)
       guess_type(c, env, node.l)
+    elsif node.k == :index and names?(node.i, name)
+      U64
     elsif node.k == :for
       s = begin
         iterated(c, env, node.source)
@@ -3336,7 +3493,12 @@ end
 def for_expr(c, env, e, want)
   s = iterated(c, env, e.source)
   x = fresh(c, "x")
-  elem = either(typed(c, env, e.type), s[1])
+  seen = either(typed(c, env, e.type), s[1])
+  elem = if e.pattern.k == :id and not known?(seen)
+    later(c, env, e.pattern.n, x, seen, e.body)
+  else
+    seen
+  end
   env2 = in_loop(env, want, [])
   if e.edits
     refuse_unless(e.pattern.k == :id, "a pattern over elements it edits")
@@ -3721,19 +3883,6 @@ def names_for(n)
   map((i) -> sym("skip-#{i}"), range(n))
 end
 
-@doc """
-drained: every definition asked for, lowered, with what those ask for in turn.
-"""
-def drained(c, acc)
-  now = cell_get(c.asked)
-  if length(now) == 0
-    acc
-  else
-    cell_put(c.asked, [])
-    drained(c, append(acc, map((w) -> definition(c, w), now)))
-  end
-end
-
 def definition(c, w)
   name = w.full
   d = get(tables(c, :fns), name)
@@ -3749,7 +3898,7 @@ def definition(c, w)
       names_for(length(d.params))
     )
   end
-  {name:, s: w.s, form: r.form, why: r.why}
+  {name:, form: r.form, why: r.why, fixed: r[:fixed] == true}
 end
 
 def constant(c, d)
@@ -3760,59 +3909,102 @@ def constant(c, d)
     "#states" => [],
     "#leaves" => cell(false)
   }
-  lowered(
+  r = lowered(
     c,
     () -> thunk(low(c, env, d.value, settle(c, d.ns, d.type, {}))[0]),
     []
   )
+  {form: r.form, why: r.why, fixed: true}
+end
+
+def seeds_of(d)
+  filter((p) -> p.name == "seed", d.params)
 end
 
 @doc """
-whole: a Blood program as one form: each test as a function, the entry when `entry` names one, and every definition those reach bound together. With it, what was lowered and what was not, by name.
+test_body: a test's body with its layers around it and its tape, which Blood fills from the seed, made before it.
 """
-def whole(its, finder, entry)
-  c = program(its, finder)
-  tests = map(
-    fn(d)
-      r = lowered(
-        c,
-        fn()
-          refuse_unless(d.kind == "test", "a property test")
-          function(
-            c,
-            {
-              ns: d.ns,
-              tparams: [],
-              params: d.params,
-              checks: [],
-              body: if length(d.layers) == 0
-                d.body
-              else
-                {k: :provide, layers: d.layers, body: d.body}
-              end,
-              ret: UNIT
-            }
-          )
-        end,
-        names_for(length(d.params))
-      )
+def test_body(d)
+  extra = filter((p) -> p.name != "seed", d.params)
+  bad = find(extra, (p) -> last(split(p.type.n, ".")) != "Tape")
+  if bad != nil
+    refuse("a test that draws `#{bad.name}`")
+  end
+  fresh_tape = {
+    k: :call,
+    f: {
+      k: :field,
+      o: {k: :field, o: {k: :id, n: "std"}, n: "tape"},
+      n: "fresh"
+    },
+    targs: [],
+    args: [{k: :id, n: "seed"}]
+  }
+  tapes = map(
+    fn(p)
       {
-        name: d.name,
-        form: r.form,
-        why: r.why,
-        params: map((p) -> p.type.n, d.params)
+        k: :let,
+        pattern: {k: :id, n: p.name},
+        type: nil,
+        value: fresh_tape,
+        other: nil
       }
+    end,
+    extra
+  )
+  body = {k: :block, body: append(tapes, d.body.body)}
+  if length(d.layers) == 0
+    body
+  else
+    {k: :provide, layers: d.layers, body:}
+  end
+end
+
+@doc """
+left_out: why Blood itself leaves a test out on this machine, or nil when it runs it.
+"""
+def left_out(d)
+  skip = find(value_or(d[:attrs], []), (a) -> a.name == "skip")
+  target = find(value_or(d[:attrs], []), (a) -> a.name == "target")
+  if skip != nil
+    "skipped by its own attribute"
+  elsif target != nil and not contains?(to_s(target.args), "macos")
+    "for another system"
+  end
+end
+
+@doc """
+tests: the tests of a program, each with why Blood leaves it out here, if it does.
+"""
+def tests(its)
+  map(
+    fn(d)
+      {name: d.name, seeded: length(seeds_of(d)) > 0, left: left_out(d), d:}
     end,
     filter((i) -> i.k == :test, its)
   )
-  head = if entry != nil and holds?(c, :fns, entry)
-    wanted(c, entry)
-  end
-  defs = drained(c, [])
-  form = [
-    sym("letrec"),
-    map((f) -> [f.s, f.form], defs),
-    list_of([list_of(map((t) -> t.form, tests)), head])
-  ]
-  {form:, tests:, defs:, guesses: cell_get(c.guesses)}
+end
+
+@doc """
+test_form: one test as a function of its seed.
+"""
+def test_form(c, d)
+  lowered(
+    c,
+    fn()
+      refuse_unless(d.kind == "test", "a property test")
+      function(
+        c,
+        {
+          ns: d.ns,
+          tparams: [],
+          params: seeds_of(d),
+          checks: [],
+          body: test_body(d),
+          ret: UNIT
+        }
+      )
+    end,
+    names_for(length(seeds_of(d)))
+  ).form
 end

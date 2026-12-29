@@ -312,6 +312,28 @@ def with_field(x, name, v)
   end
 end
 
+@doc """
+splice: a list with the part from `from` replaced by `part`, which has the length it was cut with.
+
+    splice([1, 2, 3], 1, 2, [9])  # => [1, 9, 3]
+"""
+def splice(xs, from, to, part)
+  stop = if to.nil?
+    length(xs)
+  else
+    to
+  end
+  append(take(from, xs), append(part, drop(stop, xs)))
+end
+
+@doc """
+copied: a list with `count` items of another written over it from `at`, which may run past its end into room the list has.
+"""
+def copied(xs, at, from_list, from, count)
+  part = cut(as_bytes(from_list), from, from + count)
+  splice(xs, at, min(length(xs), at + count), part)
+end
+
 def with_index(xs, i, v)
   if i < 0 or i >= length(xs)
     trap("index #{show_u64(i)} is outside a list of #{length(xs)}")
@@ -1211,14 +1233,15 @@ def list_edit(name, xs, args)
   elsif name == "push_bytes" or
       name == "push_str" or
       name == "extend" or
-      name == "append"
+      name == "append" or
+      name == "append_copy"
     [append(xs, as_bytes(a)), nil]
   elsif name == "push_u64"
     [append(xs, text_bytes(show_u64(a))), nil]
   elsif name == "pop"
     v = got(xs, n - 1)
     [take(n - 1, xs), v]
-  elsif name == "remove"
+  elsif name == "remove" or name == "remove_copy"
     v = got(xs, a)
     [removed(xs, a), v]
   elsif name == "swap_remove"
@@ -1228,7 +1251,7 @@ def list_edit(name, xs, args)
     else
       [take(n - 1, with_index(xs, a, xs[n - 1])), v]
     end
-  elsif name == "insert"
+  elsif name == "insert" or name == "insert_copy"
     if a < 0 or a > n
       fail_with(failure("NotFound"))
     end
@@ -1264,6 +1287,19 @@ def list_edit(name, xs, args)
     [sort_with((x, y) -> order_of(a(x), a(y)), xs), nil]
   elsif name == "push_i64"
     [append(xs, text_bytes(to_s(a))), nil]
+  elsif name == "replace"
+    old = got(xs, a)
+    [with_index(xs, a, args[1]), old]
+  elsif name == "try_remove"
+    if a < 0 or a >= n
+      [xs, NONE]
+    else
+      [removed(xs, a), some_of(xs[a])]
+    end
+  elsif name == "copy_within"
+    [copied(xs, a, xs, args[1], args[2]), nil]
+  elsif name == "copy_from_slice" or name == "copy_from_str"
+    [copied(xs, a, args[1], args[2], args[3]), nil]
   elsif name == "swap"
     b = args[1]
     x = item_at(xs, a)
@@ -1549,6 +1585,14 @@ KNOWN = {
     set
     consume
     drop_front
+    copy_within
+    copy_from_slice
+    copy_from_str
+    append_copy
+    remove_copy
+    insert_copy
+    replace
+    try_remove
     resize
     try_pop
     sort_by_key
@@ -1713,6 +1757,16 @@ def intrinsic(name, ts, xs)
     cut(a, b, xs[2])
   elsif name == "buf_set"
     cell_put(a, with_index(cell_get(a), b, xs[2]))
+    nil
+  elsif name == "buf_copy_bytes"
+    cell_put(
+      a,
+      if length(xs) == 4
+        copied(cell_get(a), b, cell_get(a), xs[2], xs[3])
+      else
+        copied(cell_get(a), b, xs[2], xs[3], xs[4])
+      end
+    )
     nil
   elsif name == "buf_truncate"
     cell_put(a, take(min(b, length(cell_get(a))), cell_get(a)))
@@ -2313,6 +2367,8 @@ def words()
     "wrap-sub" => wrap_sub,
     "wrap-mul" => wrap_mul,
     "length-of" => length_of,
+    "as-bytes" => as_bytes,
+    "splice" => splice,
     "quiet" => quiet,
     "provider" => provider,
     "perform" => perform,
