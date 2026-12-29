@@ -2200,7 +2200,9 @@ ALIASES = {
     "lines_views" => "lines",
     "split_views" => "split",
     "push_ascii" => "push",
-    "upper" => "to_upper_all",
+    "upper" => "to_upper",
+    "to_upper_all" => "to_upper",
+    "to_lower_all" => "to_lower",
     "into_bytes" => "to_vec"
   }
 }

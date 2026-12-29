@@ -10,6 +10,7 @@ use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index shelf value_or_none])
 use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
 use("yuketsu/kumu", [:items])
+use("yuketsu/kura", [:stored])
 use("yuketsu/miyaku", %i[as_result made words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
 use("yuketsu/utsusu", %i[definition program test_form tests wanted])
@@ -167,7 +168,7 @@ def finder(books)
       take(1, paths),
       fn(p)
         cell_put(seen, assoc(cell_get(seen), p, true))
-        items(read_file(p)) rescue []
+        stored(getenv("YUKETSU_STORE"), p) rescue []
       end
     )
   end
@@ -288,7 +289,10 @@ def opened(path)
   assoc(
     books,
     "#layers",
-    flat_map(value_or_none(books["#layers"]), (p) -> items(read_file(p)))
+    flat_map(
+      value_or_none(books["#layers"]),
+      (p) -> stored(getenv("YUKETSU_STORE"), p)
+    )
   )
 end
 
