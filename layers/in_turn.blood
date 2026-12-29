@@ -1,0 +1,293 @@
+namespace std.sync
+
+pub struct Atomic<T> { cell: T }
+pub fn Atomic.new<T>(move v: T) -> Atomic<T> = @intrinsic("atomic_new")
+pub fn Atomic.load<T>(a: Atomic<T>, order: Ordering) -> T = @intrinsic("atomic_load")
+pub fn Atomic.store<T>(a: Atomic<T>, val: T, order: Ordering) = @intrinsic("atomic_store")
+pub fn Atomic.swap<T>(a: Atomic<T>, val: T, order: Ordering) -> T = @intrinsic("atomic_swap")
+pub fn Atomic.into_inner<T>(move a: Atomic<T>) -> T = @intrinsic("atomic_into_inner")
+pub fn Atomic.fetch_add<T>(a: Atomic<T>, val: T, order: Ordering) -> T = @intrinsic("atomic_fetch_add")
+pub fn Atomic.fetch_sub<T>(a: Atomic<T>, val: T, order: Ordering) -> T = @intrinsic("atomic_fetch_sub")
+pub fn Atomic.fetch_and<T>(a: Atomic<T>, val: T, order: Ordering) -> T = @intrinsic("atomic_fetch_and")
+pub fn Atomic.fetch_or<T>(a: Atomic<T>, val: T, order: Ordering) -> T = @intrinsic("atomic_fetch_or")
+pub fn Atomic.compare_exchange<T>(a: Atomic<T>, expected: T, desired: T, ok: Ordering, fail_order: Ordering) -> (T, bool) = @intrinsic("atomic_compare_exchange")
+pub fn fence(order: Ordering) = @intrinsic("atomic_fence")
+
+fn wait_until(ready: || -> bool, limit: u64) -> bool = @intrinsic("turn_until")
+fn wait_ever(ready: || -> bool) -> bool = @intrinsic("turn_ever")
+
+pub linear struct Mutex<T> { slot: Atomic<T>, held: Atomic<bool>, dead: Atomic<bool> }
+pub fn Mutex.new<T>(move value: T) -> Mutex<T> {
+    Mutex<T> { slot: Atomic.new<T>(move value), held: Atomic.new<bool>(false), dead: Atomic.new<bool>(false) }
+}
+pub fn Mutex.into_inner<T>(move m: Mutex<T>) -> T { Atomic.load(m.slot, .Acquire) }
+pub fn Mutex.is_locked<T>(m: Mutex<T>) -> bool { Atomic.load(m.held, .Acquire) }
+pub fn Mutex.is_poisoned<T>(m: Mutex<T>) -> bool { Atomic.load(m.dead, .Acquire) }
+pub fn Mutex.is_held_by_current_task<T>(m: Mutex<T>) -> bool { Atomic.load(m.held, .Acquire) }
+pub fn Mutex.with<T, R>(m: view Mutex<T>, body: (mut T) -> R fails E) -> R fails E = @intrinsic("turn_with")
+pub fn Mutex.try_with<T, R>(m: view Mutex<T>, body: (mut T) -> R fails E) -> Option<R> fails E {
+    if Mutex.is_locked(m) { return .None }
+    .Some(Mutex.with<T, R>(m, body)?)
+}
+
+pub linear struct Shared<T> { slot: Atomic<T>, count: Atomic<u64> }
+pub fn Shared.new<T>(move value: T) -> Shared<T> {
+    Shared<T> { slot: Atomic.new<T>(move value), count: Atomic.new<u64>(1) }
+}
+pub fn Shared.new_mutex<T>(move value: T) -> Shared<Mutex<T>> { Shared.new<Mutex<T>>(Mutex.new<T>(move value)) }
+pub fn Shared.new_atomic<T>(init: T) -> Shared<Atomic<T>> { Shared.new<Atomic<T>>(Atomic.new<T>(init)) }
+pub fn Shared.share<T>(s: Shared<T>) -> Shared<T> {
+    let _ = Atomic.fetch_add<u64>(s.count, 1, .Relaxed)
+    s
+}
+pub fn Shared.strong_count<T>(s: Shared<T>) -> u64 { Atomic.load<u64>(s.count, .Relaxed) }
+pub fn Shared.with<T, R>(s: Shared<T>, f: |T| -> R) -> R { f(Atomic.load<T>(s.slot, .Acquire)) }
+pub fn Shared.with_mutex<T, R>(s: view Shared<Mutex<T>>, f: |mut T| -> R fails E) -> R fails E {
+    Mutex.with<T, R>(Atomic.load<Mutex<T>>(s.slot, .Acquire), f)?
+}
+pub fn Shared.try_with_mutex<T, R>(s: view Shared<Mutex<T>>, f: |mut T| -> R fails E) -> Option<R> fails E {
+    Mutex.try_with<T, R>(Atomic.load<Mutex<T>>(s.slot, .Acquire), f)?
+}
+pub fn Shared.release<T>(move s: Shared<T>) { let _ = Atomic.fetch_sub<u64>(s.count, 1, .AcqRel) }
+pub fn Shared.release_atomic<T>(move s: Shared<Atomic<T>>) { let _ = Atomic.fetch_sub<u64>(s.count, 1, .AcqRel) }
+pub fn Shared.release_mutex<T>(move s: Shared<Mutex<T>>) { let _ = Atomic.fetch_sub<u64>(s.count, 1, .AcqRel) }
+pub fn Shared.release_with<T>(move s: Shared<T>, drop_value: |move T| -> ()) {
+    if Atomic.fetch_sub<u64>(s.count, 1, .AcqRel) == 1 { drop_value(Atomic.load<T>(s.slot, .Acquire)) }
+}
+pub fn Shared.release_mutex_with<T>(move s: Shared<Mutex<T>>, drop_value: |move T| -> ()) {
+    if Atomic.fetch_sub<u64>(s.count, 1, .AcqRel) == 1 {
+        drop_value(Mutex.into_inner<T>(Atomic.load<Mutex<T>>(s.slot, .Acquire)))
+    }
+}
+pub fn Shared.try_unwrap<T>(move s: Shared<T>) -> Result<T, Shared<T>> {
+    if Shared.strong_count<T>(s) == 1 { .Ok(Atomic.load<T>(s.slot, .Acquire)) } else { .Err(s) }
+}
+pub fn Shared.try_unwrap_atomic<T>(move s: Shared<Atomic<T>>) -> Result<T, Shared<Atomic<T>>> {
+    if Shared.strong_count<Atomic<T>>(s) == 1 { .Ok(Atomic.load<T>(Atomic.load<Atomic<T>>(s.slot, .Acquire), .Acquire)) } else { .Err(s) }
+}
+pub fn Shared.try_unwrap_mutex<T>(move s: Shared<Mutex<T>>) -> Result<T, Shared<Mutex<T>>> {
+    if Shared.strong_count<Mutex<T>>(s) == 1 { .Ok(Mutex.into_inner<T>(Atomic.load<Mutex<T>>(s.slot, .Acquire))) } else { .Err(s) }
+}
+
+pub struct WaitFlag { state: Atomic<u32> }
+pub fn WaitFlag.new() -> WaitFlag { WaitFlag { state: Atomic.new<u32>(0) } }
+pub fn WaitFlag.close(move f: WaitFlag) {}
+pub fn WaitFlag.notify_all(f: WaitFlag) { Atomic.store<u32>(f.state, 1, .Release) }
+pub fn WaitFlag.is_set(f: WaitFlag) -> bool { Atomic.load<u32>(f.state, .Acquire) != 0 }
+pub fn WaitFlag.wait_timeout(f: WaitFlag, timeout_ns: u64) -> bool { wait_until(|| WaitFlag.is_set(f), timeout_ns) }
+pub fn WaitFlag.wait_cancel(f: WaitFlag, timeout_ns: Option<u64>) -> bool {
+    match timeout_ns { .Some(n) => wait_until(|| WaitFlag.is_set(f), n), .None => wait_ever(|| WaitFlag.is_set(f)) }
+}
+
+pub struct Latch { remaining: Atomic<u64> }
+pub fn Latch.new(count: u64) -> Latch { Latch { remaining: Atomic.new<u64>(count) } }
+pub fn Latch.count(l: Latch) -> u64 { Atomic.load<u64>(l.remaining, .Acquire) }
+pub fn Latch.try_wait(l: Latch) -> bool { Latch.count(l) == 0 }
+pub fn Latch.count_down(l: Latch) { Latch.count_down_by(l, 1) }
+pub fn Latch.count_down_by(l: Latch, n: u64) {
+    let left = Latch.count(l)
+    assert n <= left
+    Atomic.store<u64>(l.remaining, left - n, .Release)
+}
+pub fn Latch.wait(l: Latch) { let _ = wait_ever(|| Latch.try_wait(l)) }
+pub fn Latch.wait_timeout(l: Latch, timeout: std.time.Duration) -> bool {
+    if timeout.ns <= 0 { return Latch.try_wait(l) }
+    wait_until(|| Latch.try_wait(l), timeout.ns.to_u64())
+}
+pub fn Latch.arrive_and_wait(l: Latch) { Latch.count_down(l); Latch.wait(l) }
+
+pub struct Semaphore { permits: Atomic<u64> }
+pub fn Semaphore.new(permits: u64) -> Semaphore { Semaphore { permits: Atomic.new<u64>(permits) } }
+pub fn Semaphore.available_permits(s: Semaphore) -> u64 { Atomic.load<u64>(s.permits, .Acquire) }
+pub fn Semaphore.try_acquire_one(s: Semaphore) -> bool { Semaphore.try_acquire(s, 1) }
+pub fn Semaphore.try_acquire(s: Semaphore, n: u64) -> bool {
+    let left = Semaphore.available_permits(s)
+    if left < n { return false }
+    Atomic.store<u64>(s.permits, left - n, .Release)
+    true
+}
+pub fn Semaphore.acquire(s: Semaphore, n: u64) { let _ = wait_ever(|| Semaphore.try_acquire(s, n)) }
+pub fn Semaphore.acquire_timeout(s: Semaphore, n: u64, timeout: std.time.Duration) -> bool {
+    if timeout.ns <= 0 { return Semaphore.try_acquire(s, n) }
+    wait_until(|| Semaphore.try_acquire(s, n), timeout.ns.to_u64())
+}
+pub fn Semaphore.release(s: Semaphore, n: u64) {
+    Atomic.store<u64>(s.permits, Semaphore.available_permits(s) + n, .Release)
+}
+pub fn Semaphore.with_permit<R>(s: view Semaphore, n: u64, body: || -> R fails E) -> R fails E {
+    Semaphore.acquire(s, n)
+    defer { Semaphore.release(s, n) }
+    body()?
+}
+pub fn Semaphore.try_with_permit<R>(s: view Semaphore, n: u64, body: || -> R fails E) -> Option<R> fails E {
+    if !Semaphore.try_acquire(s, n) { return .None }
+    defer { Semaphore.release(s, n) }
+    .Some(body()?)
+}
+
+pub struct Barrier { size: u64, arrived: Atomic<u64>, round: Atomic<u64> }
+pub fn Barrier.new(parties: u64) -> Barrier requires parties > 0u64 {
+    Barrier { size: parties, arrived: Atomic.new<u64>(0), round: Atomic.new<u64>(0) }
+}
+pub fn Barrier.parties(b: Barrier) -> u64 { b.size }
+pub fn Barrier.wait(b: Barrier) -> bool {
+    let mine = Atomic.load<u64>(b.round, .Acquire)
+    let before = Atomic.fetch_add<u64>(b.arrived, 1, .AcqRel)
+    if before + 1 == b.size {
+        Atomic.store<u64>(b.arrived, 0, .Release)
+        Atomic.store<u64>(b.round, mine + 1, .Release)
+        return true
+    }
+    let _ = wait_ever(|| Atomic.load<u64>(b.round, .Acquire) != mine)
+    false
+}
+
+pub enum SendError<T> { Full { item: T }, Closed { item: T } }
+pub enum TryRecvError { Empty, Closed }
+pub enum RecvTimeoutError { Timeout, Closed }
+pub struct ChannelClosed {}
+
+struct ChanState<T> { items: Atomic<Vec<T>>, room: u64, shut: Atomic<bool>, wakes: Atomic<u32>, sinks: Atomic<u64>, takers: Atomic<u64> }
+pub linear struct Channel<T> { at: ChanState<T> }
+pub linear struct Sink<T> { at: ChanState<T> }
+pub linear struct Receiver<T> { at: ChanState<T> }
+
+fn chan_try_send<T>(c: ChanState<T>, move item: T) -> Result<(), SendError<T>> {
+    if Atomic.load<bool>(c.shut, .Acquire) { return .Err(.Closed { item }) }
+    let mut xs = Atomic.load<Vec<T>>(c.items, .Acquire)
+    if c.room != 0 && xs.len() >= c.room { return .Err(.Full { item }) }
+    xs.push(move item)
+    Atomic.store<Vec<T>>(c.items, xs, .Release)
+    .Ok(())
+}
+fn chan_send<T>(c: ChanState<T>, move item: T) -> Result<(), SendError<T>> {
+    let _ = wait_ever(|| Atomic.load<bool>(c.shut, .Acquire) || c.room == 0 || Atomic.load<Vec<T>>(c.items, .Acquire).len() < c.room)
+    chan_try_send<T>(c, move item)
+}
+fn chan_ready<T>(c: ChanState<T>) -> bool {
+    Atomic.load<Vec<T>>(c.items, .Acquire).len() > 0 || Atomic.load<bool>(c.shut, .Acquire)
+}
+fn chan_try_recv<T>(c: ChanState<T>) -> Result<T, TryRecvError> {
+    let mut xs = Atomic.load<Vec<T>>(c.items, .Acquire)
+    if xs.len() == 0 {
+        return if Atomic.load<bool>(c.shut, .Acquire) { .Err(.Closed) } else { .Err(.Empty) }
+    }
+    let x = xs.remove(0)
+    Atomic.store<Vec<T>>(c.items, xs, .Release)
+    .Ok(x)
+}
+fn chan_recv<T>(c: ChanState<T>) -> T fails { ChannelClosed } {
+    let _ = wait_ever(|| chan_ready<T>(c))
+    match chan_try_recv<T>(c) { .Ok(value) => value, .Err(e) => fail ChannelClosed {} }
+}
+fn chan_recv_for<T>(c: ChanState<T>, timeout_ns: u64) -> Result<T, RecvTimeoutError> {
+    let _ = wait_until(|| chan_ready<T>(c), timeout_ns)
+    match chan_try_recv<T>(c) { .Ok(value) => .Ok(value), .Err(.Closed) => .Err(.Closed), .Err(.Empty) => .Err(.Timeout) }
+}
+fn chan_shut<T>(c: ChanState<T>) { Atomic.store<bool>(c.shut, true, .Release) }
+
+pub fn Channel.new<T>(cap: u64) -> Channel<T> {
+    Channel<T> { at: ChanState<T> { items: Atomic.new<Vec<T>>([]), room: cap, shut: Atomic.new<bool>(false), wakes: Atomic.new<u32>(0), sinks: Atomic.new<u64>(0), takers: Atomic.new<u64>(0) } }
+}
+pub fn Channel.unbounded<T>() -> Channel<T> { Channel.new<T>(0) }
+pub fn Channel.len<T>(ch: Channel<T>) -> u64 { Atomic.load<Vec<T>>(ch.at.items, .Acquire).len() }
+pub fn Channel.is_closed<T>(ch: Channel<T>) -> bool { Atomic.load<bool>(ch.at.shut, .Acquire) }
+pub fn Channel.close<T>(ch: Channel<T>) { chan_shut<T>(ch.at) }
+pub fn Channel.release<T>(move ch: Channel<T>) { chan_shut<T>(ch.at) }
+pub fn Channel.into_vec<T>(move ch: Channel<T>) -> Vec<T> { chan_shut<T>(ch.at); Atomic.load<Vec<T>>(ch.at.items, .Acquire) }
+pub fn Channel.close_drain<T>(move ch: Channel<T>, drop_item: |move T| -> ()) {
+    chan_shut<T>(ch.at)
+    for x in Atomic.load<Vec<T>>(ch.at.items, .Acquire) { drop_item(x) }
+}
+pub fn Channel.drain<T>(ch: Channel<T>, mut out: Vec<T>) -> u64 {
+    let xs = Atomic.swap<Vec<T>>(ch.at.items, [], .AcqRel)
+    for x in xs { out.push(x) }
+    xs.len()
+}
+pub fn Channel.send<T>(ch: Channel<T>, move item: T) -> Result<(), SendError<T>> { chan_send<T>(ch.at, move item) }
+pub fn Channel.try_send<T>(ch: Channel<T>, move item: T) -> Result<(), SendError<T>> { chan_try_send<T>(ch.at, move item) }
+pub fn Channel.recv<T>(ch: Channel<T>) -> T fails { ChannelClosed } { chan_recv<T>(ch.at)? }
+pub fn Channel.try_recv<T>(ch: Channel<T>) -> Result<T, TryRecvError> { chan_try_recv<T>(ch.at) }
+pub fn Channel.recv_timeout<T>(ch: Channel<T>, timeout_ns: u64) -> Result<T, RecvTimeoutError> { chan_recv_for<T>(ch.at, timeout_ns) }
+pub fn Channel.sink<T>(ch: Channel<T>) -> Sink<T> {
+    let _ = Atomic.fetch_add<u64>(ch.at.sinks, 1, .Relaxed)
+    Sink<T> { at: ch.at }
+}
+pub fn Channel.with_receiver<T, R>(ch: Channel<T>, body: |Receiver<T>| -> R) -> R { body(Receiver<T> { at: ch.at }) }
+
+pub fn Sink.send<T>(s: Sink<T>, move item: T) -> Result<(), SendError<T>> { chan_send<T>(s.at, move item) }
+pub fn Sink.try_send<T>(s: Sink<T>, move item: T) -> Result<(), SendError<T>> { chan_try_send<T>(s.at, move item) }
+pub fn Sink.close<T>(s: Sink<T>) { chan_shut<T>(s.at) }
+pub fn Sink.share<T>(s: Sink<T>) -> Sink<T> {
+    let _ = Atomic.fetch_add<u64>(s.at.sinks, 1, .Relaxed)
+    s
+}
+pub fn Sink.release<T>(move s: Sink<T>) {
+    if Atomic.fetch_sub<u64>(s.at.sinks, 1, .AcqRel) == 1 { chan_shut<T>(s.at) }
+}
+pub fn Receiver.recv<T>(r: Receiver<T>) -> T fails { ChannelClosed } { chan_recv<T>(r.at)? }
+pub fn Receiver.try_recv<T>(r: Receiver<T>) -> Result<T, TryRecvError> { chan_try_recv<T>(r.at) }
+pub fn Receiver.recv_timeout<T>(r: Receiver<T>, timeout_ns: u64) -> Result<T, RecvTimeoutError> { chan_recv_for<T>(r.at, timeout_ns) }
+pub fn Receiver.len<T>(r: Receiver<T>) -> u64 { Atomic.load<Vec<T>>(r.at.items, .Acquire).len() }
+pub fn Receiver.is_closed<T>(r: Receiver<T>) -> bool { Atomic.load<bool>(r.at.shut, .Acquire) }
+pub fn Receiver.share<T>(r: Receiver<T>) -> Receiver<T> { r }
+pub fn Receiver.release<T>(move r: Receiver<T>) {}
+
+namespace std.tasks
+
+struct Scope {}
+pub struct Cancelled {}
+pub struct Timeout {}
+pub struct CancelToken { scope: Scope }
+pub struct CancelSource { scope: Scope }
+pub linear struct Task<T, E> {}
+
+fn turn_scope() -> Scope = @intrinsic("turn_scope")
+fn turn_source() -> Scope = @intrinsic("turn_source")
+fn turn_cancel(s: Scope) = @intrinsic("turn_cancel")
+fn turn_cancelled(s: Scope) -> bool = @intrinsic("turn_cancelled")
+fn turn_until(ready: || -> bool, limit: u64) -> bool = @intrinsic("turn_until")
+fn turn_ever(ready: || -> bool) -> bool = @intrinsic("turn_ever")
+fn turn_sleep(ns: i64) -> bool = @intrinsic("turn_sleep")
+fn turn_yield() = @intrinsic("turn_yield")
+
+pub fn Task.join<T, E>(move t: Task<T, E>) -> Result<T, E> = @intrinsic("turn_join")
+pub fn Task.join_ok<T, E>(move t: Task<T, E>) -> T { Task.join<T, E>(move t).unwrap() }
+pub fn Task.is_finished<T, E>(t: Task<T, E>) -> bool = @intrinsic("turn_done")
+pub fn Task.cancel<T, E>(move t: Task<T, E>) = @intrinsic("turn_cancel_task")
+pub fn scope_token() -> CancelToken { CancelToken { scope: turn_scope() } }
+pub fn scope_cancelled() -> bool { turn_cancelled(turn_scope()) }
+pub fn CancelToken.cancel(tok: CancelToken) { turn_cancel(tok.scope) }
+pub fn CancelToken.is_cancelled(tok: CancelToken) -> bool { turn_cancelled(tok.scope) }
+pub fn CancelToken.wait(tok: CancelToken) { let _ = turn_ever(|| turn_cancelled(tok.scope)) }
+pub fn CancelToken.wait_timeout(tok: CancelToken, timeout_ns: u64) -> bool { turn_until(|| turn_cancelled(tok.scope), timeout_ns) }
+pub fn CancelSource.new() -> CancelSource { CancelSource { scope: turn_source() } }
+pub fn CancelSource.token(s: CancelSource) -> CancelToken { CancelToken { scope: s.scope } }
+pub fn CancelSource.share(s: CancelSource) -> CancelSource { s }
+pub fn CancelSource.cancel(s: CancelSource) { turn_cancel(s.scope) }
+pub fn CancelSource.is_cancelled(s: CancelSource) -> bool { turn_cancelled(s.scope) }
+pub fn CancelSource.close(move s: CancelSource) {}
+pub fn sleep(d: std.time.Duration) fails { Cancelled } { if turn_sleep(d.ns) { fail Cancelled {} } }
+pub fn fiber_sleep(ns: u64) { let _ = turn_sleep(ns.to_i64()) }
+pub fn fiber_yield() { turn_yield() }
+pub fn fiber_now() -> u64 = @intrinsic("turn_now")
+pub fn fiber_seed(seed: u64) {}
+pub fn fiber_spawn(job: || -> ()) -> u64 { job(); 0u64 }
+pub fn fiber_join(id: u64) {}
+pub fn job_id() -> u64 = @intrinsic("turn_id")
+
+pub fn parallel_for(workers: u64, f: |u64| -> ()) { for i in 0..workers { f(i) } }
+pub fn run_workers<T>(workers: u64, run_one: |u64| -> T) -> Vec<T> { for_n_bounded<T>(workers, 1, run_one) }
+pub fn for_n_bounded<T>(n: u64, max_concurrency: u64, f: |u64| -> T) -> Vec<T> requires max_concurrency > 0u64 {
+    let mut out: Vec<T> = []
+    for i in 0..n { out.push(f(i)) }
+    out
+}
+pub fn for_n_unordered(n: u64, max_concurrency: u64, f: |u64| -> ()) requires max_concurrency > 0u64 { for i in 0..n { f(i) } }
+pub fn all_n<T, E>(n: u64, max_concurrency: u64, f: |u64| -> Result<T, E>) -> Result<Vec<T>, E> requires max_concurrency > 0u64 {
+    let mut out: Vec<T> = []
+    for i in 0..n {
+        match f(i) { .Ok(value) => { out.push(value) }, .Err(error) => { return .Err(error) } }
+    }
+    .Ok(out)
+}

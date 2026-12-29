@@ -7,6 +7,7 @@ yuketsu: Blood programs run by blue. A Blood file is read, lowered to the tatara
 use("moji", %i[after_first trim])
 use("retsu", %i[first flat_map rest])
 use("yuketsu/hon", %i[index shelf value_or_none])
+use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
 use("yuketsu/kumu", [:items])
 use("yuketsu/miyaku", [:words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
@@ -56,10 +57,20 @@ def live(p, form)
   )
 end
 
-ALL = assoc(
-  assoc(assoc(words, "lanes", lanes), "flipped", flipped),
-  "vector-word",
-  vector_word
+ALL = reduce(
+  (m, kv) -> assoc(m, kv[0], kv[1]),
+  words,
+  [
+    ["atomic-word", atomic_word],
+    ["flipped", flipped],
+    ["fork", fork],
+    ["lanes", lanes],
+    ["perform", performed],
+    ["scoped", scoped],
+    ["timed", timed],
+    ["turn-word", turn_word],
+    ["vector-word", vector_word]
+  ]
 )
 
 def word_of(p, n)
@@ -153,8 +164,9 @@ end
 loaded: a Blood program ready to run: nothing of it is lowered yet.
 """
 def loaded(its, books)
+  over = value_or_none(books["#layers"])
   {
-    c: program(its, finder(books)),
+    c: program(append(over, its), finder(books)),
     made: cell({}),
     tests: tests(its),
     traced: getenv("YUKETSU_TRACE") == "on"
@@ -234,11 +246,26 @@ def plain(text)
   replace(replace(text, "\t", " "), line_break, " ")
 end
 
+@doc """
+opened: a shelf read from its file, with the items of the layers it names, which win over the library's own.
+"""
+def opened(path)
+  books = shelf(read_file(path))
+  assoc(
+    books,
+    "#layers",
+    flat_map(value_or_none(books["#layers"]), (p) -> items(read_file(p)))
+  )
+end
+
 def main(args)
   if first(args) == "index"
-    write_stdout(index(split(trim(read_file(args[1])), line_break)))
+    layers = map((p) -> "#layers\t#{p}#{line_break}", drop(2, args))
+    write_stdout(
+      "#{join(layers, "")}#{index(split(trim(read_file(args[1])), line_break))}"
+    )
   elsif first(args) == "tally"
-    books = shelf(read_file(args[1]))
+    books = opened(args[1])
     write_stdout(
       unlines(
         par_map(
@@ -248,7 +275,7 @@ def main(args)
       )
     )
   else
-    books = shelf(read_file(first(args)))
+    books = opened(first(args))
     map((p) -> write_stdout("#{report(p, books)}#{line_break}"), rest(args))
   end
 end

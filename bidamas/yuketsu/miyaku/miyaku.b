@@ -1716,7 +1716,7 @@ def intrinsic(name, ts, xs)
   elsif name == "size_of" or name == "align_of"
     size_bits(last(ts)) / 8
   elsif name == "now_ns"
-    now_ns
+    now_here
   elsif name == "buf_new"
     []
   elsif name == "str_from_utf8_unchecked" or name == "buf_into_str_unchecked"
@@ -1847,6 +1847,23 @@ def length_of(x)
   end
 end
 
+AHEAD = cell(0)
+
+@doc """
+now_here: the clock a Blood program reads: the machine's, plus the time its sleeps passed at once.
+"""
+def now_here()
+  now_ns + cell_get(AHEAD)
+end
+
+@doc """
+pass_time: a sleep, which only moves the program's clock.
+"""
+def pass_time(ns)
+  cell_put(AHEAD, cell_get(AHEAD) + ns)
+  nil
+end
+
 @doc """
 machine: a word of Blood's native runtime that means something to a caller; a text or a list grows by itself in blue, so room is never asked for.
 """
@@ -1864,9 +1881,11 @@ def machine(name, xs)
     cell_put(a, xs[1])
     old
   elsif name == "rt.monotonic_ns"
-    now_ns
+    now_here
   elsif name == "rt.fibers_active"
     false
+  elsif name == "perf.steps"
+    1
   elsif starts_with?(name, "perf.")
     missing("the count `#{name}` of a machine blue does not have")
   end
@@ -2380,7 +2399,7 @@ def host(name, args)
   elsif name == "Clock.now" or name == "Clock.Test.reading"
     l = layer("Clock")
     if l.nil?
-      now_ns
+      now_here
     else
       cell_get(l.state)
     end

@@ -1,0 +1,392 @@
+@moduledoc """
+junban: Blood's tasks, scopes, locks and channels run in turn. A fork waits in a queue; it runs when somebody joins it, when a wait needs it, or when its scope ends. Time in a sleep passes at once. A wait that nothing left can end is a trap, never a hang.
+
+    turn_word("turn_now", []) >= 0 #=> true
+"""
+
+use("kazu", [:max])
+use("retsu", [:first])
+
+use(
+  "yuketsu/miyaku",
+  %i[after as_result fail_with made now_here pass_time perform trap wrapping]
+)
+
+ROOT = {
+  cancelled: cell(false),
+  deadline: nil,
+  late: cell(false),
+  parent: nil,
+  tasks: cell([])
+}
+
+HERE = cell(ROOT)
+QUEUE = cell([])
+
+@doc """
+within: a body run in a scope, whose tasks all end before the scope does. A failure cancels the ones still waiting.
+"""
+def within(scope, body)
+  held = cell_get(HERE)
+  cell_put(HERE, scope)
+  after(
+    fn()
+      r = body()
+      drain(scope)
+      r
+    end,
+    fn()
+      cell_put(scope.cancelled, true)
+      cell_put(HERE, held)
+      cell_put(
+        QUEUE,
+        filter((t) -> cell_get(t.state) == :waiting, cell_get(QUEUE))
+      )
+    end
+  )
+end
+
+def opened(deadline)
+  {
+    cancelled: cell(false),
+    deadline:,
+    late: cell(false),
+    parent: cell_get(HERE),
+    tasks: cell([])
+  }
+end
+
+def drain(scope)
+  t = find(cell_get(scope.tasks), (t) -> cell_get(t.state) == :waiting)
+  if t != nil
+    take_turn(t)
+    drain(scope)
+  end
+end
+
+def cancelled?(scope)
+  if scope.nil?
+    false
+  elsif cell_get(scope.cancelled)
+    true
+  else
+    cancelled?(scope.parent)
+  end
+end
+
+@doc """
+scoped: Blood's `scope { … }`.
+"""
+def scoped(body)
+  within(opened(nil), body)
+end
+
+@doc """
+timed: Blood's `with_timeout(d) { … }`: the body in a scope that ends at a time, and `late` as the failure when it did.
+"""
+def timed(ns, body, late)
+  if ns <= 0
+    fail_with(late)
+  end
+  scope = opened(now_here + ns)
+  out = begin
+    [within(scope, body)]
+  rescue :blood_fail as e
+    if not cell_get(scope.late)
+      raise(e)
+    end
+    []
+  end
+  if length(out) == 0 or cell_get(scope.late)
+    fail_with(late)
+  else
+    first(out)
+  end
+end
+
+@doc """
+fork: a task put in the queue of the scope it is written in.
+"""
+def fork(body)
+  scope = cell_get(HERE)
+  t = {body:, out: cell(nil), scope:, state: cell(:waiting)}
+  cell_put(scope.tasks, append(cell_get(scope.tasks), [t]))
+  cell_put(QUEUE, append(cell_get(QUEUE), [t]))
+  t
+end
+
+def take_turn(t)
+  cell_put(t.state, :running)
+  cell_put(QUEUE, filter((q) -> cell_get(q.state) == :waiting, cell_get(QUEUE)))
+  held = cell_get(HERE)
+  cell_put(HERE, t.scope)
+  after(
+    () -> cell_put(t.out, as_result(t.body)),
+    fn()
+      cell_put(HERE, held)
+      cell_put(t.state, :done)
+    end
+  )
+end
+
+@doc """
+pump: one waiting task run, and whether there was one.
+
+    pump #=> false
+"""
+def pump()
+  q = cell_get(QUEUE)
+  if length(q) == 0
+    false
+  else
+    take_turn(first(q))
+    true
+  end
+end
+
+@doc """
+waited: whether `ready` came true, running the other tasks in turn until it does. With no task left it waits for `ns` or the scope's end, whichever comes first, and with neither it is a trap.
+"""
+def waited(ready, ns)
+  if ready()
+    true
+  elsif pump
+    waited(ready, ns)
+  else
+    slept(ns)
+    ready()
+  end
+end
+
+@doc """
+slept: time passed at once, up to the nearest end of a scope around, whose tasks it then cancels. Answers whether the wait was cancelled.
+"""
+def slept(ns)
+  end_scope = nearest_end(cell_get(HERE), nil)
+  now = now_here
+  if end_scope != nil and (ns.nil? or now + ns >= end_scope.deadline)
+    pass_time(max(0, end_scope.deadline - now))
+    cell_put(end_scope.cancelled, true)
+    cell_put(end_scope.late, true)
+    true
+  elsif ns.nil?
+    trap("deadlock: every task waits, and none is left to run")
+  else
+    pass_time(ns)
+    false
+  end
+end
+
+def nearest_end(scope, best)
+  if scope.nil?
+    best
+  elsif scope.deadline != nil and (best.nil? or scope.deadline < best.deadline)
+    nearest_end(scope.parent, scope)
+  else
+    nearest_end(scope.parent, best)
+  end
+end
+
+@doc """
+sleep: Blood's `std.tasks.sleep`: whether it was cancelled.
+"""
+def sleep_here(ns)
+  scope = cell_get(HERE)
+  if cancelled?(scope)
+    true
+  else
+    pump_all
+    if cancelled?(scope)
+      true
+    elsif ns <= 0
+      false
+    else
+      slept(ns)
+    end
+  end
+end
+
+def pump_all()
+  if pump
+    pump_all
+  end
+end
+
+def joined(t)
+  if cell_get(t.state) == :waiting
+    take_turn(t)
+  elsif cell_get(t.state) == :running
+    trap("deadlock: a task joins itself")
+  end
+  cell_get(t.out)
+end
+
+@doc """
+locked: a body run on the value a lock holds, written back in place.
+"""
+def locked(m, body)
+  slot = m.p[0]
+  if cell_get(m.p[2])
+    trap("mutex poisoned")
+  end
+  if cell_get(m.p[1])
+    trap("mutex re-entered")
+  end
+  cell_put(m.p[1], true)
+  begin
+    r = body(slot)
+    cell_put(m.p[1], false)
+    r
+  rescue :blood_trap as e
+    cell_put(m.p[2], true)
+    raise(e)
+  rescue e
+    cell_put(m.p[1], false)
+    raise(e)
+  end
+end
+
+@doc """
+turn_word: one word of the tasks layer.
+"""
+def turn_word(name, xs)
+  a = first(xs)
+  if name == "turn_now"
+    now_here
+  elsif name == "turn_join"
+    joined(a)
+  elsif name == "turn_done"
+    if cell_get(a.state) == :waiting
+      take_turn(a)
+    end
+    cell_get(a.state) == :done
+  elsif name == "turn_cancel"
+    cell_put(a.cancelled, true)
+    nil
+  elsif name == "turn_cancel_task"
+    cell_put(a.scope.cancelled, true)
+    nil
+  elsif name == "turn_scope"
+    cell_get(HERE)
+  elsif name == "turn_source"
+    opened(nil)
+  elsif name == "turn_cancelled"
+    cancelled?(a)
+  elsif name == "turn_sleep"
+    sleep_here(a)
+  elsif name == "turn_until"
+    waited(a, xs[1])
+  elsif name == "turn_ever"
+    waited(a, nil)
+  elsif name == "turn_with"
+    locked(a, xs[1])
+  elsif name == "turn_yield"
+    pump
+    nil
+  elsif name == "turn_id"
+    0
+  end
+end
+
+@doc """
+atomic_word: a word on a cell that tasks share. Tasks run in turn, so each is one step already.
+
+    atomic_word("atomic_load", ["u64"], [cell(3)]) #=> 3
+"""
+def atomic_word(name, ts, xs)
+  a = first(xs)
+  if name == "atomic_new"
+    cell(a)
+  elsif name == "atomic_fence"
+    nil
+  elsif name == "atomic_load" or name == "atomic_into_inner"
+    cell_get(a)
+  elsif name == "atomic_store"
+    cell_put(a, xs[1])
+    nil
+  elsif name == "atomic_compare_exchange"
+    old = cell_get(a)
+    if old == xs[1]
+      cell_put(a, xs[2])
+    end
+    [old, old == xs[1]]
+  else
+    old = cell_get(a)
+    b = xs[1]
+    t = ts[0]
+    cell_put(
+      a,
+      if name == "atomic_swap"
+        b
+      elsif name == "atomic_fetch_add"
+        wrapping(t, "add", old, b)
+      elsif name == "atomic_fetch_sub"
+        wrapping(t, "sub", old, b)
+      elsif name == "atomic_fetch_and"
+        bit_and(old, b)
+      else
+        bit_or(old, b)
+      end
+    )
+    old
+  end
+end
+
+@doc """
+performed: an operation of a service, with the tasks service answered here.
+"""
+def performed(service, op, args, spare)
+  if service == "std.tasks.Tasks" and op == "width"
+    1
+  elsif service == "std.tasks.Tasks" and op == "carrier_limit"
+    64
+  elsif service == "std.tasks.Tasks" and op == "is_cancelled"
+    cancelled?(first(first(args).p))
+  elsif service == "std.tasks.Tasks" and op == "cancel"
+    cell_put(first(first(args).p).cancelled, true)
+    nil
+  elsif service == "std.tasks.Tasks" and op == "scope_context"
+    made("std.tasks.CancelToken", "", 0, ["scope"], [cell_get(HERE)])
+  else
+    perform(service, op, args, spare)
+  end
+end
+
+test "a join runs the task, and a scope runs the rest"
+  seen = cell([])
+  add = (x) -> cell_put(seen, append(cell_get(seen), [x]))
+  scoped(
+    fn()
+      fork(() -> add(1))
+      t = fork(() -> add(2))
+      joined(t)
+    end
+  )
+  assert cell_get(seen) == [2, 1]
+end
+
+test "a wait runs the task that ends it, and none is a trap"
+  door = cell(false)
+  scoped(
+    fn()
+      fork(() -> cell_put(door, true))
+      assert waited(() -> cell_get(door), nil)
+    end
+  )
+  out = waited(() -> false, nil) rescue :stuck
+  assert out == :stuck
+end
+
+test "a scope with an end is late"
+  out = begin
+    timed(5, () -> slept(10), :late)
+  rescue :blood_fail as e
+    e.data
+  end
+  assert out == :late
+end
+
+test "no task is an answer too"
+  assert pump == false
+  assert scoped(() -> 4) == 4
+end

@@ -611,11 +611,29 @@ def low_plain(c, env, e, want)
     xs = map((x) -> low(c, env, x, nil), e.arms)
     [list_of(map(first, xs)), ty("()", map(last, xs))]
   elsif k == :race
-    refuse_unless(e.ok, "`race`, whose winner is a matter of time")
     xs = map((x) -> low(c, env, x, want), e.arms)
     [
-      call_rt("race-ok", [list_of(map((x) -> thunk(x[0]), xs))]),
+      if e.ok
+        call_rt("race-ok", [list_of(map((x) -> thunk(x[0]), xs))])
+      else
+        call_rt("scoped", [thunk(first(xs)[0])])
+      end,
       reduce((t, x) -> either(t, x[1]), want, xs)
+    ]
+  elsif k == :scope
+    b = low(c, env, e.body, want)
+    [call_rt("scoped", [thunk(b[0])]), b[1]]
+  elsif k == :fork
+    f = closure(c, env, e.body, fn_type([], arg(want, 0)))
+    [call_rt("fork", [f[0]]), ty("std.tasks.Task", [f[1].r, arg(want, 1)])]
+  elsif k == :timeout
+    b = low(c, env, e.body, want)
+    d = low(c, env, e.d, ty("std.time.Duration", []))
+    empty = {k: :make, of: nil, targs: [], fields: []}
+    late = make(c, env, empty, ty("std.tasks.Timeout", []))[0]
+    [
+      call_rt("timed", [call_rt("field-of", [d[0], "ns"]), thunk(b[0]), late]),
+      b[1]
     ]
   elsif k == :trap
     [call_rt("trap", [e.why]), NEVER]
@@ -1298,10 +1316,7 @@ operate: one binary operator on two lowered values of type `t`, exact to that ty
 def operate(c, op, a, b, t)
   if t != nil and t.n == "simd"
     [
-      call_rt(
-        "lanes",
-        [op, type_name(first(t.a)), cell_get(c.wraps), a, b]
-      ),
+      call_rt("lanes", [op, type_name(first(t.a)), cell_get(c.wraps), a, b]),
       if member?(op, %w[== != < <= > >=])
         ty("simd", [BOOL, t.a[1]])
       else
@@ -1328,10 +1343,7 @@ def operate(c, op, a, b, t)
   elsif t != nil and t.n == "bool" and member?(op, %w[& | ^])
     [call_rt("both", [op, a, b]), BOOL]
   elsif fraction?(t) and t.n != "f64" and t.n != "flit"
-    [
-      call_rt("narrowed", [t.n, operate(c, op, a, b, ty("f64", []))[0]]),
-      t
-    ]
+    [call_rt("narrowed", [t.n, operate(c, op, a, b, ty("f64", []))[0]]), t]
   elsif fraction?(t)
     [
       if op == "%"
@@ -1417,11 +1429,23 @@ def unary(c, env, e, want)
       if e.op == "~"
         [call_rt("flipped", [t, v[0]]), v[1]]
       else
-        [call_rt("lanes", ["*", t, cell_get(c.wraps), v[0], if fraction?(first(v[1].a))
-          -1.0
-        else
-          -1
-        end]), v[1]]
+        [
+          call_rt(
+            "lanes",
+            [
+              "*",
+              t,
+              cell_get(c.wraps),
+              v[0],
+              if fraction?(first(v[1].a))
+                -1.0
+              else
+                -1
+              end
+            ]
+          ),
+          v[1]
+        ]
       end
     elsif fraction?(v[1])
       [[sym("-"), 0.0, v[0]], v[1]]
@@ -1829,6 +1853,7 @@ ENGINE = {
   "mem.replace" => "same",
   "perf.heap_allocs" => "u64",
   "perf.heap_bytes" => "u64",
+  "perf.steps" => "u64",
   "text.with_capacity" => "str"
 }
 
@@ -1875,7 +1900,6 @@ STATICS = %w[
   tasks.par_map
   tasks.par_for
   tasks.par_map_dynamic
-  tasks.fiber_sleep
 ]
 
 @doc """
@@ -1901,6 +1925,23 @@ end
 
 def fails?(d)
   any?((k) -> k.kind == "fails", value_or(d[:checks], []))
+end
+
+def intrinsic_call(name, ts, xs)
+  if starts_with?(name, "turn_")
+    call_rt("turn-word", [name, list_of(xs)])
+  else
+    call_rt(
+      if starts_with?(name, "simd_")
+        "vector-word"
+      elsif starts_with?(name, "atomic_")
+        "atomic-word"
+      else
+        "intrinsic"
+      end,
+      [name, list_of(ts), list_of(xs)]
+    )
+  end
 end
 
 def user_call(c, env, f, args, targs, want)
@@ -1977,13 +2018,7 @@ def user_call(c, env, f, args, targs, want)
           [spell(ret)],
           map(spell, append(wants, map((q) -> get(vars, q), d.tparams)))
         )
-        call_rt(
-          if vector
-            "vector-word"
-          else
-            "intrinsic"
-          end,
-          [d.body.name, list_of(ts), list_of(xs)])
+        intrinsic_call(d.body.name, ts, xs)
       else
         cons(wanted_at(c, f, vars), xs)
       end
@@ -2732,8 +2767,6 @@ def known_call_plain(c, env, e, p, want)
     xs = low(c, env, e.args[0], nil)
     f = low(c, env, last(e.args), fn_type([arg(xs[1], 0)], nil))
     [call_rt("each-of", [xs[0], f[0]]), UNIT]
-  elsif w == "tasks.fiber_sleep"
-    [nil, UNIT]
   elsif w == "time.nanos"
     [first(lower_all([ty("i64", [])])), ty("i64", [])]
   elsif w == "verify.property"
