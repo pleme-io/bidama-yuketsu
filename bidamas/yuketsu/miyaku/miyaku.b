@@ -1117,6 +1117,8 @@ def text_edit(name, s, args)
     [s, nil]
   elsif name == "push_byte"
     ["#{s}#{bytes_text([a])}", nil]
+  elsif integer?(a) and member?(name, %w[push push_char])
+    ["#{s}#{code_text(a)}", nil]
   elsif member?(name, %w[push push_str push_char])
     ["#{s}#{a}", nil]
   elsif name == "push_u64"
@@ -1667,6 +1669,92 @@ def intrinsic(name, ts, xs)
   elsif name == "str_push"
     cell_put(a, "#{cell_get(a)}#{b}")
     nil
+  elsif name == "carrying_add"
+    sum = wrapping(
+      t,
+      "add",
+      wrapping(t, "add", a, b),
+      if xs[2]
+        1
+      else
+        0
+      end
+    )
+    [sum, less_num(t, sum, a) or xs[2] and sum == a]
+  elsif name == "borrowing_sub"
+    gone = wrapping(
+      t,
+      "sub",
+      wrapping(t, "sub", a, b),
+      if xs[2]
+        1
+      else
+        0
+      end
+    )
+    [gone, less_num(t, a, b) or xs[2] and a == b]
+  elsif name == "clmul_u64"
+    reduce(
+      fn(acc, i)
+        if bit_and(shift_right_logical(b, i), 1) == 1
+          bit_xor(acc, shift_left(a, i))
+        else
+          acc
+        end
+      end,
+      0,
+      range(64)
+    )
+  elsif name == "reverse_bits"
+    missing("reverse_bits")
+  elsif name == "buf_filled"
+    filled(b, a)
+  elsif name == "buf_slice"
+    cut(a, b, xs[2])
+  elsif name == "buf_set"
+    cell_put(a, with_index(cell_get(a), b, xs[2]))
+    nil
+  elsif name == "buf_truncate"
+    cell_put(a, take(min(b, length(cell_get(a))), cell_get(a)))
+    nil
+  elsif name == "buf_pop"
+    held_items = cell_get(a)
+    cell_put(a, take(length(held_items) - 1, held_items))
+    last(held_items)
+  elsif name == "buf_grow_u8"
+    nil
+  elsif name == "str_from_char"
+    code_text(a)
+  elsif name == "target_linux"
+    false
+  elsif name == "target_os_enum"
+    made("std.os.Os", "MacOs", 1, [], [])
+  elsif name == "target_os"
+    1
+  elsif starts_with?(name, "load_u") and ends_with?(name, "_le")
+    n = to_int(before_first(after_first(name, "load_u"), "_")) / 8
+    reduce(
+      (acc, i) -> bit_or(acc, shift_left(item_at(a, b + i), 8 * i)),
+      0,
+      range(n)
+    )
+  elsif starts_with?(name, "store_u") and ends_with?(name, "_le")
+    n = to_int(before_first(after_first(name, "store_u"), "_")) / 8
+    cell_put(
+      a,
+      reduce(
+        fn(acc, i)
+          with_index(
+            acc,
+            b + i,
+            bit_and(shift_right_logical(xs[2], 8 * i), 255)
+          )
+        end,
+        cell_get(a),
+        range(n)
+      )
+    )
+    nil
   elsif name == "test_check"
     assert_true(a, "check")
   elsif name == "rt_trap"
@@ -1674,6 +1762,47 @@ def intrinsic(name, ts, xs)
   else
     missing("the intrinsic `#{name}`")
   end
+end
+
+def length_of(x)
+  if string?(x)
+    length(text_bytes(x))
+  elsif list?(x)
+    length(x)
+  else
+    field_of(x, "len")
+  end
+end
+
+@doc """
+machine: a word of Blood's native runtime that means something to a caller; a text or a list grows by itself in blue, so room is never asked for.
+"""
+def machine(name, xs)
+  a = first(xs)
+  if name == "rt.str_with_capacity" or name == "text.with_capacity"
+    ""
+  elsif name == "rt.str_clear" or name == "rt.str_zeroize"
+    cell_put(a, "")
+    nil
+  elsif name == "rt.str_cap"
+    length_of(a)
+  elsif name == "rt.mem_replace" or name == "mem.replace"
+    old = cell_get(a)
+    cell_put(a, xs[1])
+    old
+  elsif name == "rt.monotonic_ns"
+    now_ns
+  elsif name == "rt.fibers_active"
+    false
+  elsif starts_with?(name, "perf.")
+    missing("the count `#{name}` of a machine blue does not have")
+  end
+end
+
+def as_result(body)
+  made("std.Result", "Ok", 0, ["value"], [body()])
+rescue :blood_fail as e
+  made("std.Result", "Err", 1, ["error"], [e.data])
 end
 
 def rotated(n, a, k)
@@ -1843,7 +1972,14 @@ def perform(service, op, args, spare)
     f = row[1]
     after(() -> f(*args), () -> cell_put(LAYERS, held))
   else
-    host(replace("#{service}.#{op}", "std.sys.", ""), args)
+    host(
+      if starts_with?(service, "std.sys.")
+        "#{after_first(service, "std.sys.")}.#{op}"
+      else
+        "#{service}.#{op}"
+      end,
+      args
+    )
   end
 end
 
@@ -1993,7 +2129,7 @@ def host(name, args)
   elsif name == "Fs.close_quiet" or name == "Fs.close"
     nil
   else
-    missing("the word `std.sys.#{name}`")
+    missing("the machine word `#{name}`")
   end
 end
 
@@ -2170,6 +2306,13 @@ def words()
     "property" => property,
     "provided" => provided,
     "service" => host,
+    "machine" => machine,
+    "as-result" => as_result,
+    "wrapping" => wrapping,
+    "wrap-add" => wrap_add,
+    "wrap-sub" => wrap_sub,
+    "wrap-mul" => wrap_mul,
+    "length-of" => length_of,
     "quiet" => quiet,
     "provider" => provider,
     "perform" => perform,
