@@ -236,8 +236,26 @@ def outcome(p, t)
   end
 rescue :blood_missing as e
   {name: t.name, state: :missing, why: e.message}
+rescue :blood_fail as e
+  {
+    name: t.name,
+    state: :fail,
+    why: "blood_fail: #{e.message}: #{spoken(e.data)}"
+  }
 rescue e
   {name: t.name, state: :fail, why: "#{e.kind}: #{e.message}"}
+end
+
+def spoken(v)
+  if map?(v) and v[:s] != nil
+    "#{v.s}#{if v.v.nil? or v.v == ""
+  ""
+else
+  ".#{v.v}"
+end}(#{join(map(spoken, v.p), ", ")})"
+  else
+    to_s(v)
+  end
 end
 
 @doc """

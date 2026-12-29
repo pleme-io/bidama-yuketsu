@@ -97,6 +97,8 @@ LIT = {n: "lit", a: []}
 
 CHAR = {n: "u32", a: [], char: true}
 
+BYTES = {n: "Vec", a: [{n: "u8", a: []}], bytes: true}
+
 FLOATS = %w[f16 f32 f64 flit]
 
 def int?(t)
@@ -238,7 +240,7 @@ def settle_name(c, ns, t, vars)
   elsif built == "Box"
     first(a)
   elsif built == "Bytes"
-    vec(ty("u8", []))
+    BYTES
   elsif built != nil
     ty(built, a)
   elsif get(INTS, t.n) != nil or member?(t.n, FLOATS)
@@ -375,7 +377,7 @@ def impl_fns(c, i)
     map(
       fn(m)
         [
-          "#{t.n}.#{m.name}",
+          "#{own_name(t)}.#{m.name}",
           assoc(
             assoc(assoc(m, :ns, i.ns), :self, i.target),
             :tparams,
@@ -441,6 +443,8 @@ end
 def type_text(t)
   if t.nil?
     "_"
+  elsif t[:bytes] == true
+    "bytes"
   elsif t.a.nil? or length(t.a) == 0
     if t[:char] == true
       "char"
@@ -2293,12 +2297,37 @@ end
 trait_fn: the function a trait gives a type under `name`, looked for through the files that write one for that type.
 """
 def trait_fn(c, t, name)
-  key = "#{t.n}.#{name}"
+  own = own_name(t)
+  f = trait_fn_of(c, own, name)
+  if f.nil? and own != t.n
+    trait_fn_of(c, t.n, name)
+  else
+    f
+  end
+end
+
+@doc """
+own_name: the name a type's trait methods are filed under: its own, where two of Blood's types are one of blue's.
+
+    own_name({n: "u8", a: []}) #=> "u8"
+"""
+def own_name(t)
+  if t[:bytes] == true
+    "std.bytes.Bytes"
+  elsif t[:char] == true
+    "std.text.Char"
+  else
+    t.n
+  end
+end
+
+def trait_fn_of(c, own, name)
+  key = "#{own}.#{name}"
   if get(tables(c, :fns), key) != nil
     key
-  elsif sought(c, "m:#{last(split(t.n, "."))}.#{name}", key)
+  elsif sought(c, "m:#{last(split(own, "."))}.#{name}", key)
     key
-  elsif derived_fn?(c, t.n, name)
+  elsif derived_fn?(c, own, name)
     key
   end
 end
@@ -2413,9 +2442,9 @@ def holds_trait?(c, t, trait)
   own = filter((m) -> m.k == :fn, get(tables(c, :traits), trait).members)
   any?(
     fn(m)
-      key = "#{t.n}.#{m.name}"
+      key = "#{own_name(t)}.#{m.name}"
       get(tables(c, :fns), key) != nil or
-        sought(c, "m:#{last(split(t.n, "."))}.#{m.name}", key)
+        sought(c, "m:#{last(split(own_name(t), "."))}.#{m.name}", key)
     end,
     take(1, own)
   )
