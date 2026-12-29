@@ -7,7 +7,7 @@ miyaku: what a lowered Blood program calls. Blood's numbers, failures, control f
 use("junjo", [:sort_with])
 use("kazu", %i[abs max min])
 use("moji", %i[after_first before_first lines trim])
-use("retsu", %i[first last])
+use("retsu", %i[first last rest])
 
 MASK = 4_294_967_295
 
@@ -190,6 +190,18 @@ rescue :blood_fail
   other()
 end
 
+@doc """
+seat: where `x` stands in a list, or nil when it is not there.
+
+    [seat(2, [1, 2]), seat(9, [1, 2])] #=> [1, nil]
+"""
+def seat(x, xs)
+  i = position(x, xs)
+  if i >= 0
+    i
+  end
+end
+
 # ── values ──
 
 @doc """
@@ -246,7 +258,7 @@ def field_of(x, name)
   if list?(x)
     x[to_int(name)]
   else
-    i = position(name, x.n)
+    i = seat(name, x.n)
     if i.nil?
       missing("the field `#{name}` of `#{x.s}`")
     else
@@ -263,7 +275,7 @@ def with_field(x, name, v)
   if list?(x)
     with_index(x, to_int(name), v)
   else
-    i = position(name, x.n)
+    i = seat(name, x.n)
     {s: x.s, v: x.v, o: x.o, n: x.n, p: with_index(x.p, i, v)}
   end
 end
@@ -1160,7 +1172,7 @@ place_of: where a key stands in a map, which is a list of key and value pairs in
     place_of([["a", 1]], "a") #=> 0
 """
 def place_of(m, k)
-  position(k, map(first, m))
+  seat(k, map(first, m))
 end
 
 def map_word(name, m, args)
@@ -1575,6 +1587,52 @@ def captured(name, a)
 end
 
 @doc """
+number_bits: the 64 bits a written number stands for, in base ten, sixteen, eight or two.
+
+    [number_bits("0xff"), number_bits("18446744073709551615")] #=> [255, -1]
+"""
+def number_bits(text)
+  base = find(
+    [["0x", 16], ["0o", 8], ["0b", 2]],
+    (b) -> starts_with?(downcase(text), b[0])
+  )
+  if base.nil?
+    digits_in(10, chars(text))
+  else
+    digits_in(base[1], drop(2, chars(downcase(text))))
+  end
+end
+
+DIGITS = chars("0123456789abcdef")
+
+def digits_in(base, cs)
+  reduce(
+    (acc, ch) -> wrap_add(wrap_mul(acc, base), position(ch, DIGITS)),
+    0,
+    cs
+  )
+end
+
+@doc """
+code_of_bytes: the code point a UTF-8 character holds.
+
+    code_of_bytes([195, 169]) #=> 233
+"""
+def code_of_bytes(bs)
+  head = first(bs)
+  start = if head < 128
+    head
+  elsif head < 224
+    head - 192
+  elsif head < 240
+    head - 224
+  else
+    head - 240
+  end
+  reduce((acc, b) -> acc * 64 + b - 128, start, rest(bs))
+end
+
+@doc """
 words: every runtime word by the name lowered code calls it.
 """
 def words()
@@ -1584,7 +1642,7 @@ def words()
     "fail" => fail_with,
     "leave" => leave,
     "stop" => stop,
-    "again" => again,
+    "again" => () -> again,
     "returning" => returning,
     "guarded" => guarded,
     "looped" => looped,

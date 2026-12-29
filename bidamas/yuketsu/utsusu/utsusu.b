@@ -1,0 +1,2896 @@
+@moduledoc """
+utsusu: a Blood tree lowered to tatara-lisp forms, the tree blue itself runs. A form that Blood has and this does not yet lower is refused by name for the one definition that holds it, and its siblings still run.
+
+    int?(ty("u64", [])) #=> true
+"""
+
+use("moji", [:after_first])
+use("retsu", %i[first last rest])
+use("yuketsu/kumu", [:items])
+use("yuketsu/miyaku", %i[INTS code_of_bytes limits number_bits seat wrap_neg])
+
+PRELUDE = unlines(
+  [
+    "namespace std",
+    "pub enum Option<T> { None, Some { value: T } }",
+    "pub enum Result<T, E> { Ok { value: T }, Err { error: E } }",
+    "pub enum Ordering { Less, Equal, Greater }",
+    "pub struct Overflow { }",
+    "pub struct DivByZero { }",
+    "pub struct NotFound { }",
+    "pub struct Malformed { at: u64 = 0 }",
+    "namespace std.text",
+    "pub struct Cut { before: str, after: str }",
+    "namespace std.sys",
+    "pub struct IoError { path: str, kind: IoKind }",
+    "pub enum IoKind { NotFound, Invalid, IsDir, Other }",
+    "pub enum OpenHow { Read, ReadNonBlock, ReadCreate, Truncate, Create, Append }",
+    "namespace std.os",
+    "pub struct Errno { code: i64 }",
+    "pub struct Fd { path: str, how: str }"
+  ]
+)
+
+# ── forms ──
+
+def sym(name)
+  first(read_forms(name))
+end
+
+def call_rt(name, args)
+  cons(sym("rt-#{name}"), args)
+end
+
+def fun_of(params, body)
+  [sym("lambda"), params, body]
+end
+
+def thunk(body)
+  fun_of([], body)
+end
+
+def let_in(s, value, body)
+  [sym("let"), [[s, value]], body]
+end
+
+def begin_of(forms)
+  if length(forms) == 1
+    first(forms)
+  else
+    cons(sym("begin"), forms)
+  end
+end
+
+def if_of(c, yes, no)
+  [sym("if"), c, yes, no]
+end
+
+def list_of(forms)
+  cons(sym("list"), forms)
+end
+
+def fresh(c, base)
+  n = cell_get(c.count) + 1
+  cell_put(c.count, n)
+  sym("#{base}-#{n}")
+end
+
+def refuse(what)
+  raise(:unabsorbed, what)
+end
+
+# ── types ──
+
+def ty(n, a)
+  {n:, a:}
+end
+
+UNIT = {n: "()", a: []}
+
+NEVER = {n: "!", a: []}
+
+BOOL = {n: "bool", a: []}
+
+U64 = {n: "u64", a: []}
+
+STR = {n: "str", a: []}
+
+LIT = {n: "lit", a: []}
+
+FLOATS = %w[f16 f32 f64 flit]
+
+def int?(t)
+  t != nil and get(INTS, t.n) != nil
+end
+
+def fraction?(t)
+  t != nil and member?(t.n, FLOATS)
+end
+
+def known?(t)
+  t != nil and t.n != "lit" and t.n != "!" and t.n != "flit"
+end
+
+def optional?(t)
+  t != nil and (t.n == "std.Option" or t.n == "std.Result")
+end
+
+def arg(t, i)
+  if t != nil and t.a != nil and i < length(t.a)
+    t.a[i]
+  end
+end
+
+def option_type(t)
+  ty("std.Option", [t])
+end
+
+def vec(t)
+  ty("Vec", [t])
+end
+
+@doc """
+either: the first of two types that says something.
+"""
+def either(a, b)
+  if known?(a)
+    a
+  elsif known?(b)
+    b
+  elsif a.nil?
+    b
+  else
+    a
+  end
+end
+
+BUILT = {
+  "Vec" => "Vec",
+  "std.Vec" => "Vec",
+  "std.bytes.Bytes" => "Bytes",
+  "Bytes" => "Bytes",
+  "Map" => "Map",
+  "std.Map" => "Map",
+  "std.Set" => "Set",
+  "Set" => "Set",
+  "Box" => "Box",
+  "std.Box" => "Box",
+  "str" => "str",
+  "bool" => "bool",
+  "()" => "()"
+}
+
+def parents(ns)
+  if ns == ""
+    []
+  else
+    up = join(butlast(split(ns, ".")), ".")
+    cons(ns, parents(up))
+  end
+end
+
+@doc """
+resolve: the full name `name` has in `table` as seen from `ns`: its own namespace, then each one above, then the whole program, then Blood's prelude; nil when no entry holds it.
+"""
+def resolve(table, ns, name)
+  tries = append(map((p) -> "#{p}.#{name}", parents(ns)), [name, "std.#{name}"])
+  find(tries, (n) -> get(table, n) != nil)
+end
+
+@doc """
+settle: a written type with each name in full, aliases followed and type variables replaced by what `vars` holds.
+"""
+def settle(c, ns, t, vars)
+  if t.nil?
+    nil
+  elsif get(vars, t.n) != nil
+    get(vars, t.n)
+  elsif vars["#open"] != nil and member?(t.n, vars["#open"])
+    nil
+  else
+    settle_name(c, ns, t, vars)
+  end
+end
+
+def settle_name(c, ns, t, vars)
+  a = map((x) -> settle(c, ns, x, vars), t.a)
+  built = get(BUILT, t.n)
+  if t.n == "fn"
+    {n: "fn", a:, r: settle(c, ns, t.r, vars)}
+  elsif built == "Box"
+    first(a)
+  elsif built == "Bytes"
+    vec(ty("u8", []))
+  elsif built != nil
+    ty(built, a)
+  elsif get(INTS, t.n) != nil or member?(t.n, FLOATS)
+    ty(t.n, [])
+  else
+    full = resolve(c.types, ns, t.n)
+    if full.nil?
+      nil
+    else
+      d = get(c.types, full)
+      if d.k == :type
+        settle(c, d.ns, d.type, {})
+      else
+        ty(full, a)
+      end
+    end
+  end
+end
+
+@doc """
+unify: what each type variable must be for a written type to match a known one.
+"""
+def unify(open, written, t, vars)
+  if written.nil? or t.nil?
+    vars
+  elsif member?(written.n, open)
+    if known?(t) and get(vars, written.n).nil?
+      assoc(vars, written.n, t)
+    else
+      vars
+    end
+  elsif t.a.nil? or length(written.a) != length(t.a)
+    vars
+  else
+    reduce(
+      (v, i) -> unify(open, written.a[i], t.a[i], v),
+      vars,
+      range(length(t.a))
+    )
+  end
+end
+
+# ── the program's tables ──
+
+def table(xs)
+  reduce((m, kv) -> assoc(m, kv[0], kv[1]), {}, xs)
+end
+
+def full_name(it)
+  if it.ns == ""
+    it.name
+  else
+    "#{it.ns}.#{it.name}"
+  end
+end
+
+@doc """
+program: the tables of a Blood program: its types, functions, constants, and where each variant name stands.
+"""
+def program(its)
+  all = append(items(PRELUDE), its)
+  types = table(
+    map(
+      (i) -> [full_name(i), i],
+      filter((i) -> member?(i.k, %i[struct enum type]), all)
+    )
+  )
+  fns = table(map((i) -> [full_name(i), i], filter((i) -> i.k == :fn, all)))
+  consts = table(
+    map((i) -> [full_name(i), i], filter((i) -> i.k == :const, all))
+  )
+  traits = table(
+    map((i) -> [full_name(i), i], filter((i) -> i.k == :trait, all))
+  )
+  base = {types:, consts:, traits:, fns: {}, count: cell(0), guesses: cell(0)}
+  added = retsu::flat_map(
+    filter((i) -> i.k == :impl, all),
+    (i) -> impl_fns(base, i)
+  )
+  {
+    types:,
+    consts:,
+    traits:,
+    fns: reduce((m, kv) -> assoc(m, kv[0], kv[1]), fns, added),
+    count: cell(0),
+    guesses: cell(0)
+  }
+end
+
+def impl_fns(c, i)
+  t = settle(c, i.ns, i.target, {})
+  if t.nil?
+    []
+  else
+    trait = resolve(c.traits, i.ns, i.trait.n)
+    own = filter((m) -> m.k == :fn and m.body != nil, i.members)
+    names = map((m) -> m.name, own)
+    given = if trait.nil?
+      []
+    else
+      filter(
+        (m) -> m.k == :fn and m.body != nil and not member?(m.name, names),
+        get(c.traits, trait).members
+      )
+    end
+    map(
+      fn(m)
+        [
+          "#{t.n}.#{m.name}",
+          assoc(
+            assoc(assoc(m, :ns, i.ns), :self, i.target),
+            :tparams,
+            append(m.tparams, i.params)
+          )
+        ]
+      end,
+      append(own, given)
+    )
+  end
+end
+
+def global(full)
+  sym("g_#{replace(full, ".", "-")}")
+end
+
+# ── names in scope ──
+
+def bind(env, name, s, t, box)
+  assoc(env, name, {s:, t:, box:})
+end
+
+def ns_of(env)
+  env["#ns"]
+end
+
+def vars_of(env)
+  env["#vars"]
+end
+
+def typed(c, env, t)
+  settle(c, ns_of(env), t, vars_of(env))
+end
+
+@doc """
+path_of: the dotted name an expression spells, or nil when it is not one or starts at a local.
+"""
+def path_of(env, e)
+  if e.k == :id
+    if get(env, e.n).nil?
+      e.n
+    end
+  elsif e.k == :field
+    p = path_of(env, e.o)
+    if p != nil
+      "#{p}.#{e.n}"
+    end
+  end
+end
+
+def targs_of(e)
+  e[:targs]
+end
+
+# ── expressions ──
+
+@doc """
+low: an expression as `[form, type]`; `want` is the type its place asks for, or nil.
+"""
+def low(c, env, e, want)
+  k = e.k
+  if k == :paren
+    low(c, env, e.e, want)
+  elsif k == :num
+    number(e.s, want, false)
+  elsif k == :str
+    text(c, env, e)
+  elsif k == :bool
+    [e.v, BOOL]
+  elsif k == :char
+    char(e, want)
+  elsif k == :bytes
+    [list_of(retsu::flat_map(e.bytes, raw_bytes)), vec(ty("u8", []))]
+  elsif k == :id or k == :field
+    read_path(c, env, e, want)
+  elsif k == :call
+    call(c, env, e, want)
+  elsif k == :bin
+    binary(c, env, e, want)
+  elsif k == :un
+    unary(c, env, e, want)
+  elsif k == :mut
+    low(c, env, e.e, want)
+  elsif k == :variant
+    built = construct(c, env, e.n, want, [], nil)
+    if built.nil?
+      refuse("the variant `.#{e.n}`")
+    end
+    built
+  elsif k == :make
+    make(c, env, e, want)
+  elsif k == :block
+    block(c, env, e.body, want)
+  elsif k == :if
+    if_expr(c, env, e, want)
+  elsif k == :is
+    [holding(c, env, e, (_) -> true, false), BOOL]
+  elsif k == :match
+    v = fresh(c, "m")
+    s = low(c, env, e.e, nil)
+    r = arms(c, env, v, s[1], e.arms, call_rt("trap", ["no arm matched"]), want)
+    [let_in(v, s[0], r[0]), r[1]]
+  elsif k == :ask
+    ask(c, env, e, want)
+  elsif k == :try
+    try_expr(c, env, e, want)
+  elsif k == :set
+    [assign(c, env, e), UNIT]
+  elsif k == :index
+    index(c, env, e)
+  elsif k == :list
+    list_literal(c, env, e, want)
+  elsif k == :fill
+    x = low(c, env, e.x, arg(want, 0))
+    [call_rt("filled", [x[0], low(c, env, e.count, U64)[0]]), vec(x[1])]
+  elsif k == :comprehension
+    comprehension(c, env, e, want)
+  elsif k == :tuple
+    tuple(c, env, e, want)
+  elsif k == :closure
+    closure(c, env, e, want)
+  elsif k == :while
+    while_expr(c, env, e)
+  elsif k == :for
+    for_expr(c, env, e, want)
+  elsif k == :loop
+    loop_expr(c, env, e, want)
+  elsif k == :break
+    cell_put(env["#hops"], true)
+    v = value_or_unit(c, env, e.e, env["#breaks"])
+    [call_rt("stop", [v[0]]), NEVER]
+  elsif k == :continue
+    continue_expr(c, env, e)
+  elsif k == :return
+    cell_put(env["#leaves"], true)
+    [call_rt("leave", [value_or_unit(c, env, e.e, env["#ret"])[0]]), NEVER]
+  elsif k == :fail
+    [call_rt("fail", [low(c, env, e.e, env["#fails"])[0]]), NEVER]
+  elsif k == :assert
+    [call_rt("assert-true", [low(c, env, e.e, BOOL)[0], "assert"]), UNIT]
+  elsif k == :provide
+    supply(c, env, e, want)
+  elsif k == :trap
+    [call_rt("trap", [e.why]), NEVER]
+  elsif k == :unit or k == :rest
+    [nil, UNIT]
+  elsif k == :unabsorbed
+    refuse(e.what)
+  else
+    refuse("`#{k}`")
+  end
+end
+
+def value_or_unit(c, env, e, want)
+  if e.nil?
+    [nil, UNIT]
+  else
+    low(c, env, e, want)
+  end
+end
+
+SUFFIXES = %w[u8 u16 u32 u64 i8 i16 i32 i64 f16 f32 f64]
+
+def number(s, want, negative)
+  suffix = find(
+    SUFFIXES,
+    fn(x)
+      ends_with?(s, x) and not (starts_with?(s, "0x") and starts_with?(x, "f"))
+    end
+  )
+  digits = replace(
+    if suffix.nil?
+      s
+    else
+      replace_end(s, suffix)
+    end,
+    "_",
+    ""
+  )
+  t = if suffix != nil
+    ty(suffix, [])
+  elsif (contains?(digits, ".") or contains?(digits, "e")) and
+      not starts_with?(digits, "0x")
+    if fraction?(want)
+      want
+    else
+      ty("flit", [])
+    end
+  elsif int?(want) or fraction?(want)
+    want
+  else
+    LIT
+  end
+  if fraction?(t)
+    x = to_float(digits)
+    [
+      if negative
+        0.0 - x
+      else
+        x
+      end,
+      t
+    ]
+  else
+    n = number_bits(digits)
+    v = if negative
+      wrap_neg(n)
+    else
+      n
+    end
+    if known?(t) and t.n != "u64" and not (negative and v == limits("i64")[0])
+      l = limits(t.n)
+      if v < l[0] or v > l[1]
+        refuse("the number #{s} in #{t.n}")
+      end
+    end
+    [v, t]
+  end
+end
+
+def replace_end(s, suffix)
+  join(take(length(chars(s)) - length(chars(suffix)), chars(s)), "")
+end
+
+def raw_bytes(x)
+  if string?(x)
+    text_bytes(x)
+  else
+    [x]
+  end
+end
+
+def char(e, want)
+  t = if int?(want)
+    want
+  else
+    LIT
+  end
+  [code_of_bytes(retsu::flat_map(e.bytes, raw_bytes)), t]
+end
+
+def text(c, env, e)
+  parts = map(
+    fn(p)
+      if string?(p)
+        p
+      elsif p.k == :byte
+        refuse("a byte in a text")
+      else
+        v = low(c, env, p, nil)
+        if v[1] != nil and v[1].n == "str"
+          v[0]
+        else
+          call_rt("text-of", [type_name(v[1]), v[0]])
+        end
+      end
+    end,
+    e.parts
+  )
+  if length(parts) == 0
+    ["", STR]
+  elsif length(parts) == 1
+    [first(parts), STR]
+  else
+    [call_rt("text-join", [list_of(parts)]), STR]
+  end
+end
+
+def type_name(t)
+  if t.nil?
+    "?"
+  elsif t.n == "lit"
+    "i64"
+  else
+    t.n
+  end
+end
+
+# ── names and fields ──
+
+def read_path(c, env, e, want)
+  p = path_of(env, e)
+  if p != nil
+    static(c, env, e, p, want)
+  elsif e.k == :id
+    v = get(env, e.n)
+    if v.box
+      [[sym("cell_get"), v.s], v.t]
+    else
+      [v.s, v.t]
+    end
+  else
+    o = low(c, env, e.o, nil)
+    if e.n == "len" and (o[1].nil? or o[1].n == "Vec")
+      refuse("a field `len`")
+    end
+    [call_rt("field-of", [o[0], e.n]), field_type(c, o[1], e.n)]
+  end
+end
+
+def field_type(c, t, name)
+  if t.nil?
+    nil
+  elsif t.n == "()"
+    arg(t, to_int(name))
+  else
+    d = get(c.types, t.n)
+    if d != nil and d.k == :struct
+      f = find(d.fields, (x) -> x.name == name)
+      if f.nil?
+        refuse("the field `#{name}` of `#{t.n}`")
+      end
+      settle(c, d.ns, f.type, zip_vars(d.params, t.a))
+    end
+  end
+end
+
+def zip_vars(names, ts)
+  base = {"#open" => names}
+  reduce(
+    fn(m, i)
+      if i < length(ts) and ts[i] != nil
+        assoc(m, names[i], ts[i])
+      else
+        m
+      end
+    end,
+    base,
+    range(length(names))
+  )
+end
+
+def static(c, env, e, p, _want)
+  ns = ns_of(env)
+  const = resolve(c.consts, ns, p)
+  f = resolve(c.fns, ns, p)
+  parts = split(replace(p, "std.", ""), ".")
+  if const != nil
+    [
+      [global(const)],
+      settle(c, get(c.consts, const).ns, get(c.consts, const).type, {})
+    ]
+  elsif f != nil
+    d = get(c.fns, f)
+    [
+      global(f),
+      {
+        n: "fn",
+        a: map(
+          (x) -> settle(c, d.ns, x.type, {"#open" => d.tparams}),
+          d.params
+        ),
+        r: settle(c, d.ns, d.ret, {"#open" => d.tparams})
+      }
+    ]
+  elsif length(parts) == 2 and
+      get(INTS, parts[0]) != nil and
+      member?(parts[1], %w[MIN MAX])
+    l = limits(parts[0])
+    [
+      if parts[1] == "MIN"
+        l[0]
+      else
+        l[1]
+      end,
+      ty(parts[0], [])
+    ]
+  elsif e.k == :field
+    owner = resolve(c.types, ns, butlast_name(p))
+    built = if owner != nil
+      construct(
+        c,
+        env,
+        last(split(p, ".")),
+        ty(owner, given_types(c, env, e.o)),
+        [],
+        nil
+      )
+    end
+    if built.nil?
+      refuse("the word `#{p}`")
+    end
+    built
+  else
+    refuse("the name `#{p}`")
+  end
+end
+
+def given_types(c, env, e)
+  ts = targs_of(e)
+  if ts.nil?
+    []
+  else
+    map((t) -> typed(c, env, t), ts)
+  end
+end
+
+def butlast_name(p)
+  join(butlast(split(p, ".")), ".")
+end
+
+# ── building values ──
+
+@doc """
+construct: a value of the enum `want` names, by its variant: `args` by place, or `fields` by name; nil when the enum has no such variant. With no type to go by, the variant's name must stand in one enum only.
+"""
+def construct(c, env, name, want, args, fields)
+  known = if want != nil
+    get(c.types, want.n)
+  end
+  owner = if known != nil and known.k == :enum
+    want.n
+  else
+    holders = filter(
+      (k) -> variant_of(get(c.types, k), name) != nil,
+      map(first, map_entries(c.types))
+    )
+    near = filter((k) -> starts_with?(k, "#{ns_of(env)}."), holders)
+    if length(holders) == 1
+      first(holders)
+    elsif length(near) == 1
+      first(near)
+    end
+  end
+  if owner.nil?
+    nil
+  else
+    d = get(c.types, owner)
+    i = variant_of(d, name)
+    if i != nil
+      v = d.variants[i]
+      vars = zip_vars(
+        d.params,
+        if want != nil and want.n == owner
+          want.a
+        else
+          []
+        end
+      )
+      built = filled_fields(
+        c,
+        env,
+        d,
+        v.fields,
+        vars,
+        args,
+        fields,
+        "#{owner}.#{name}",
+        nil
+      )
+      [
+        call_rt(
+          "made",
+          [
+            owner,
+            name,
+            i,
+            list_of(map((f) -> f.name, v.fields)),
+            list_of(built[0])
+          ]
+        ),
+        ty(owner, map((p) -> get(built[1], p), d.params))
+      ]
+    end
+  end
+end
+
+def variant_of(d, name)
+  if d.k == :enum
+    seat(name, map((v) -> v.name, d.variants))
+  end
+end
+
+@doc """
+filled_fields: the forms for a value's fields in the order they are declared, with the type variables they settle.
+"""
+def filled_fields(c, env, d, declared, vars, args, fields, what, base)
+  if fields.nil? and length(args) > length(declared)
+    refuse("#{length(args)} values for `#{what}`")
+  end
+  reduce(
+    fn(acc, i)
+      f = declared[i]
+      want = settle(c, d.ns, f.type, acc[1])
+      given = if fields.nil?
+        if i < length(args)
+          args[i]
+        end
+      else
+        x = find(fields, (y) -> y.k == :label and y.name == f.name)
+        if x != nil
+          x.e
+        end
+      end
+      r = if given != nil
+        low(c, env, given, want)
+      elsif base != nil
+        [call_rt("field-of", [base, f.name]), want]
+      elsif f.default != nil
+        low(c, assoc(env, "#ns", d.ns), f.default, want)
+      else
+        refuse("`#{what}` without its field `#{f.name}`")
+      end
+      [append(acc[0], [r[0]]), unify(d.params, f.type, r[1], acc[1])]
+    end,
+    [[], vars],
+    range(length(declared))
+  )
+end
+
+def make(c, env, e, want)
+  if e.of.nil?
+    if want.nil?
+      refuse("a value whose type is not said")
+    end
+    make_struct(c, env, e, want.n, want)
+  elsif e.of.k == :variant
+    built = construct(c, env, e.of.n, want, [], e.fields)
+    if built.nil?
+      refuse("the variant `.#{e.of.n}`")
+    end
+    built
+  else
+    p = path_of(env, e.of)
+    if p.nil?
+      refuse("a value built from an expression")
+    end
+    full = resolve(c.types, ns_of(env), p)
+    if full.nil?
+      owner = resolve(c.types, ns_of(env), butlast_name(p))
+      built = if owner != nil
+        construct(
+          c,
+          env,
+          last(split(p, ".")),
+          if want != nil and want.n == owner
+            want
+          else
+            ty(owner, given_types(c, env, e))
+          end,
+          [],
+          e.fields
+        )
+      end
+      if built.nil?
+        refuse("the type `#{p}`")
+      end
+      built
+    else
+      ts = given_types(c, env, e)
+      make_struct(
+        c,
+        env,
+        e,
+        full,
+        if length(ts) > 0
+          ty(full, ts)
+        else
+          want
+        end
+      )
+    end
+  end
+end
+
+def make_struct(c, env, e, full, want)
+  d = get(c.types, full)
+  if d.nil? or d.k != :struct
+    refuse("a value of `#{full}`")
+  end
+  vars = zip_vars(
+    d.params,
+    if want != nil and want.n == full
+      want.a
+    else
+      []
+    end
+  )
+  spread = find(e.fields, (f) -> f.k == :spread)
+  names = map((f) -> f.name, d.fields)
+  stray = find(e.fields, (f) -> f.k == :label and not member?(f.name, names))
+  if stray != nil
+    refuse("the field `#{stray.name}` of `#{full}`")
+  end
+  base = if spread != nil
+    fresh(c, "base")
+  end
+  r = filled_fields(c, env, d, d.fields, vars, [], e.fields, full, base)
+  form = call_rt("made", [full, nil, 0, list_of(names), list_of(r[0])])
+  t = ty(full, map((p) -> get(r[1], p), d.params))
+  if spread.nil?
+    [form, t]
+  else
+    [let_in(base, low(c, env, spread.e, t)[0], form), t]
+  end
+end
+
+def list_literal(c, env, e, want)
+  elem = arg(want, 0)
+  r = reduce(
+    fn(acc, x)
+      if x.k == :spread
+        v = low(c, env, x.e, want)
+        [append(acc[0], [v[0]]), either(acc[1], arg(v[1], 0))]
+      else
+        v = low(c, env, x, either(elem, acc[1]))
+        [append(acc[0], [list_of([v[0]])]), either(acc[1], v[1])]
+      end
+    end,
+    [[], nil],
+    e.xs
+  )
+  t = either(elem, r[1])
+  form = if any?((x) -> x.k == :spread, e.xs)
+    cons(sym("append"), r[0])
+  else
+    list_of(map((x) -> x[1], r[0]))
+  end
+  [
+    form,
+    if want != nil and member?(want.n, %w[Vec Set])
+      ty(want.n, [t])
+    else
+      vec(t)
+    end
+  ]
+end
+
+def tuple(c, env, e, want)
+  if length(e.xs) == 0
+    [nil, UNIT]
+  else
+    xs = map((i) -> low(c, env, e.xs[i], arg(want, i)), range(length(e.xs)))
+    [list_of(map(first, xs)), ty("()", map(last, xs))]
+  end
+end
+
+def index(c, env, e)
+  o = low(c, env, e.o, nil)
+  if e.i.k == :range
+    from = if e.i.l.nil?
+      0
+    else
+      low(c, env, e.i.l, U64)[0]
+    end
+    to = if e.i.r != nil
+      low(c, env, e.i.r, U64)[0]
+    end
+    stop = if e.i.closed
+      [sym("+"), to, 1]
+    else
+      to
+    end
+    [call_rt("cut", [o[0], from, stop]), o[1]]
+  else
+    [call_rt("item-at", [o[0], low(c, env, e.i, U64)[0]]), arg(o[1], 0)]
+  end
+end
+
+def comprehension(c, env, e, want)
+  s = iterated(c, env, e.source)
+  x = fresh(c, "x")
+  p = pattern(c, env, e.pattern, x, s[1])
+  env2 = bound(env, p.binds)
+  body = low(c, env2, e.x, arg(want, 0))
+  kept = if e.guard.nil?
+    s[0]
+  else
+    [
+      sym("filter"),
+      fun_of(
+        [x],
+        wrapped(p.binds, holding(c, env2, e.guard, (_) -> true, false))
+      ),
+      s[0]
+    ]
+  end
+  [[sym("map"), fun_of([x], wrapped(p.binds, body[0])), kept], vec(body[1])]
+end
+
+# ── arithmetic ──
+
+NAMES = {"+" => "add", "-" => "sub", "*" => "mul", "/" => "div", "%" => "rem"}
+
+def binary(c, env, e, want)
+  op = e.op
+  if op == "&&" or op == "||"
+    form = if op == "&&"
+      holding(c, env, e, (_) -> true, false)
+    else
+      if_of(low(c, env, e.l, BOOL)[0], true, low(c, env, e.r, BOOL)[0])
+    end
+    [form, BOOL]
+  elsif op == "??"
+    l = low(
+      c,
+      env,
+      e.l,
+      if want != nil and not may_fail?(e.l)
+        option_type(want)
+      end
+    )
+    inner = if optional?(l[1])
+      arg(l[1], 0)
+    else
+      l[1]
+    end
+    r = low(c, env, e.r, either(want, inner))
+    [
+      call_rt(
+        "or-else",
+        [thunk(l[0]), thunk(r[0]), l[1].nil? or optional?(l[1])]
+      ),
+      either(inner, r[1])
+    ]
+  else
+    compares = member?(op, %w[== != < <= > >=])
+    shifts = op == "<<" or op == ">>"
+    asked = if not compares and (int?(want) or fraction?(want))
+      want
+    end
+    l1 = low(c, env, e.l, asked)
+    r1 = low(
+      c,
+      env,
+      e.r,
+      if shifts
+        U64
+      else
+        either(l1[1], asked)
+      end
+    )
+    l = if not shifts and not known?(l1[1]) and known?(r1[1])
+      low(c, env, e.l, r1[1])
+    else
+      l1
+    end
+    t = if shifts
+      l[1]
+    else
+      either(l[1], r1[1])
+    end
+    operate(c, op, l[0], r1[0], t)
+  end
+end
+
+def may_fail?(e)
+  e.k == :call or e.k == :ask
+end
+
+def machine_type(c, t)
+  if t.nil?
+    cell_put(c.guesses, cell_get(c.guesses) + 1)
+    "i64"
+  elsif t.n == "lit"
+    "i64"
+  else
+    t.n
+  end
+end
+
+@doc """
+operate: one binary operator on two lowered values of type `t`, exact to that type's size.
+"""
+def operate(c, op, a, b, t)
+  if op == "==" or op == "!="
+    f = if t != nil
+      get(c.fns, "#{t.n}.eq")
+    end
+    same = if f.nil?
+      [sym("equal?"), a, b]
+    else
+      [global("#{t.n}.eq"), a, b]
+    end
+    [
+      if op == "=="
+        same
+      else
+        [sym("not"), same]
+      end,
+      BOOL
+    ]
+  elsif member?(op, %w[< <= > >=])
+    [compared(c, op, a, b, t), BOOL]
+  elsif fraction?(t)
+    [
+      if op == "%"
+        call_rt("float-rem", [a, b])
+      else
+        [sym(op), a, b]
+      end,
+      t
+    ]
+  else
+    n = machine_type(c, t)
+    spec = get(INTS, n)
+    if spec.nil?
+      refuse("`#{op}` on #{n}")
+    end
+    l = limits(n)
+    form = if member?(op, %w[& | ^])
+      [
+        sym(get({"&" => "bit_and", "|" => "bit_or", "^" => "bit_xor"}, op)),
+        a,
+        b
+      ]
+    elsif op == "<<"
+      call_rt("shl", [spec[0], spec[1], a, b])
+    elsif op == ">>"
+      call_rt("shr", [spec[0], spec[1], a, b])
+    elsif n == "u64"
+      call_rt("#{get(NAMES, op)}-u64", [a, b])
+    elsif op == "%"
+      call_rt("rem-in", [a, b])
+    else
+      call_rt("#{get(NAMES, op)}-in", [l[0], l[1], a, b])
+    end
+    [form, t]
+  end
+end
+
+def compared(c, op, a, b, t)
+  if t != nil and t.n == "u64"
+    if op == "<"
+      call_rt("below", [a, b])
+    elsif op == ">"
+      call_rt("below", [b, a])
+    elsif op == "<="
+      [sym("not"), call_rt("below", [b, a])]
+    else
+      [sym("not"), call_rt("below", [a, b])]
+    end
+  elsif int?(t) or fraction?(t) or t != nil and t.n == "lit"
+    [sym(op), a, b]
+  else
+    f = if t != nil
+      get(c.fns, "#{t.n}.cmp")
+    end
+    if f.nil?
+      [sym(op), call_rt("order-of", [a, b]), 0]
+    else
+      [
+        sym(op),
+        call_rt("field-of", [refuse("an order written by hand"), "o"]),
+        0
+      ]
+    end
+  end
+end
+
+def unary(c, env, e, want)
+  if e.op == "!"
+    [[sym("not"), low(c, env, e.e, BOOL)[0]], BOOL]
+  elsif e.op == "-" and e.e.k == :num
+    number(e.e.s, want, true)
+  else
+    v = low(c, env, e.e, want)
+    if fraction?(v[1])
+      [[sym("-"), 0.0, v[0]], v[1]]
+    else
+      n = machine_type(c, v[1])
+      spec = get(INTS, n)
+      if spec.nil?
+        refuse("`#{e.op}` on #{n}")
+      end
+      if e.op == "~"
+        [call_rt("flip-bits", [spec[0], spec[1], v[0]]), v[1]]
+      else
+        l = limits(n)
+        [call_rt("neg-in", [l[0], l[1], v[0]]), v[1]]
+      end
+    end
+  end
+end
+
+# ── places ──
+
+def assign(c, env, e)
+  if e.op == "=" and e.l.k == :id and e.l.n == "_"
+    low(c, env, e.r, nil)[0]
+  else
+    old = low(c, env, e.l, nil)
+    v = if e.op == "="
+      low(c, env, e.r, old[1])[0]
+    else
+      nth(
+        0,
+        binary(
+          c,
+          env,
+          {k: :bin, op: replace_end(e.op, "="), l: e.l, r: e.r},
+          old[1]
+        )
+      )
+    end
+    put_place(c, env, e.l, v)
+  end
+end
+
+@doc """
+put_place: the form that stores `v` where `e` names: a local, a field of one, or an element of one.
+"""
+def put_place(c, env, e, v)
+  if e.k == :paren or e.k == :mut
+    put_place(c, env, e.e, v)
+  elsif e.k == :id
+    x = get(env, e.n)
+    if x.nil?
+      refuse("a store to `#{e.n}`")
+    end
+    if x.box
+      [sym("cell_put"), x.s, v]
+    else
+      [sym("set!"), x.s, v]
+    end
+  elsif e.k == :field and path_of(env, e).nil?
+    put_place(
+      c,
+      env,
+      e.o,
+      call_rt("with-field", [low(c, env, e.o, nil)[0], e.n, v])
+    )
+  elsif e.k == :index and e.i.k != :range
+    put_place(
+      c,
+      env,
+      e.o,
+      call_rt(
+        "with-index",
+        [low(c, env, e.o, nil)[0], low(c, env, e.i, U64)[0], v]
+      )
+    )
+  else
+    refuse("a store to that place")
+  end
+end
+
+def place?(env, e)
+  if e.k == :paren or e.k == :mut
+    place?(env, e.e)
+  elsif e.k == :id
+    get(env, e.n) != nil
+  elsif e.k == :field or e.k == :index
+    place?(env, e.o)
+  else
+    false
+  end
+end
+
+# ── calls ──
+
+@doc """
+lent: a call whose arguments include places it may write: each goes in as a cell, and what the cell holds after goes back, whether the call returns or fails.
+"""
+def lent(c, env, build, places)
+  cells = map((_) -> fresh(c, "lent"), places)
+  form = build(cells)
+  reduce(
+    fn(acc, i)
+      e = places[i]
+      s = cells[i]
+      if direct?(env, e)
+        let_in(s, get(env, e.n).s, acc)
+      elsif place?(env, e)
+        let_in(
+          s,
+          [sym("cell"), low(c, env, e, nil)[0]],
+          call_rt(
+            "after",
+            [thunk(acc), thunk(put_place(c, env, e, [sym("cell_get"), s]))]
+          )
+        )
+      else
+        let_in(s, [sym("cell"), low(c, env, e, nil)[0]], acc)
+      end
+    end,
+    form,
+    range(length(places))
+  )
+end
+
+def direct?(env, e)
+  e.k == :id and get(env, e.n) != nil and get(env, e.n).box
+end
+
+def bare(e)
+  if e.k == :mut or e.k == :paren
+    bare(e.e)
+  else
+    e
+  end
+end
+
+@doc """
+passed: a call form built from its arguments, each lowered for its parameter, with the ones lent for writing.
+"""
+def passed(c, env, args, wants, modes, build)
+  at = filter(
+    (i) -> args[i].k == :mut or i < length(modes) and modes[i] == "mut",
+    range(length(args))
+  )
+  lent(
+    c,
+    env,
+    fn(cells)
+      build(
+        map(
+          fn(i)
+            k = seat(i, at)
+            if k != nil
+              cells[k]
+            else
+              nth(
+                0,
+                low(
+                  c,
+                  env,
+                  args[i],
+                  if i < length(wants)
+                    wants[i]
+                  end
+                )
+              )
+            end
+          end,
+          range(length(args))
+        )
+      )
+    end,
+    map((i) -> bare(args[i]), at)
+  )
+end
+
+def call(c, env, e, want)
+  p = path_of(env, e.f)
+  if p != nil
+    f = resolve(c.fns, ns_of(env), p)
+    if f != nil
+      user_call(c, env, f, e.args, given_types(c, env, e), want)
+    else
+      known_call(c, env, e, p, want)
+    end
+  elsif e.f.k == :variant
+    built = construct(c, env, e.f.n, want, e.args, nil)
+    if built.nil?
+      refuse("the variant `.#{e.f.n}`")
+    end
+    built
+  elsif e.f.k == :field
+    method(c, env, e, want)
+  else
+    f = low(c, env, e.f, nil)
+    ts = if f[1] != nil and f[1].n == "fn"
+      f[1].a
+    else
+      []
+    end
+    form = passed(c, env, e.args, ts, [], (xs) -> cons(f[0], xs))
+    [
+      form,
+      if f[1] != nil and f[1].n == "fn"
+        f[1].r
+      end
+    ]
+  end
+end
+
+def user_call(c, env, f, args, targs, want)
+  d = get(c.fns, f)
+  plain = filter((a) -> a.k != :label, args)
+  labels = filter((a) -> a.k == :label, args)
+  given = if length(labels) > 0
+    append(plain, [{k: :make, of: nil, targs: [], fields: labels}])
+  else
+    plain
+  end
+  n = length(d.params)
+  if length(given) > n
+    refuse("#{length(given)} arguments for `#{f}`")
+  end
+  all = append(
+    given,
+    map(
+      fn(i)
+        x = d.params[i].default
+        if x.nil?
+          refuse("`#{f}` without its argument `#{d.params[i].name}`")
+        end
+        x
+      end,
+      range(length(given), n)
+    )
+  )
+  start = if length(targs) > 0
+    zip_vars(d.tparams, targs)
+  else
+    unify(d.tparams, d.ret, want, {"#open" => d.tparams})
+  end
+  open = self_bound(d, start, c)
+  vars = reduce(
+    fn(v, i)
+      a = bare(all[i])
+      if length(d.tparams) == 0 or a.k == :closure or a.k == :make
+        v
+      else
+        unify(
+          d.tparams,
+          d.params[i].type,
+          low(c, env, a, settle(c, d.ns, d.params[i].type, v))[1],
+          v
+        )
+      end
+    end,
+    open,
+    range(n)
+  )
+  wants = map((q) -> settle(c, d.ns, q.type, vars), d.params)
+  form = passed(
+    c,
+    env,
+    all,
+    wants,
+    map((q) -> q.mode, d.params),
+    (xs) -> cons(global(f), xs)
+  )
+  [form, settle(c, d.ns, d.ret, vars)]
+end
+
+def self_bound(d, vars, c)
+  s = d[:self]
+  if s.nil?
+    vars
+  else
+    assoc(vars, "Self", settle(c, d.ns, s, vars))
+  end
+end
+
+EDITS = {
+  "Vec" => %w[
+    push
+    push_byte
+    push_bytes
+    push_str
+    push_u64
+    extend
+    append
+    pop
+    remove
+    swap_remove
+    insert
+    clear
+    truncate
+    reverse
+    retain
+    sort
+    sort_by
+    reserve
+    swap
+  ],
+  "Set" => %w[insert remove clear],
+  "Map" => %w[insert remove clear with_value_mut],
+  "str" => %w[push push_str push_char push_byte push_u64 push_i64 clear]
+}
+
+def method(c, env, e, want)
+  name = e.f.n
+  o = e.f.o
+  if name == "draw"
+    ts = given_types(c, env, e)
+    refuse_unless(length(ts) == 1 and direct?(env, o), "a draw with no type")
+    [call_rt("drawn", [get(env, o.n).s, first(ts).n]), first(ts)]
+  else
+    r = low(c, env, o, nil)
+    t = r[1]
+    own = if t != nil
+      find(["#{t.n}.#{name}"], (k) -> get(c.fns, k) != nil)
+    end
+    f = if own.nil? and t.nil?
+      only_method(c, name)
+    else
+      own
+    end
+    if f != nil
+      user_call(c, env, f, cons(o, e.args), given_types(c, env, e), want)
+    else
+      built_method(c, env, e, r, name, want)
+    end
+  end
+end
+
+def refuse_unless(ok, what)
+  if not ok
+    refuse(what)
+  end
+end
+
+def only_method(c, name)
+  hits = filter(
+    (k) -> ends_with?(k, ".#{name}") and not starts_with?(k, "std."),
+    map(first, map_entries(c.fns))
+  )
+  if length(hits) == 1 and
+      not any?((t) -> member?(name, get(EDITS, t)), %w[Vec Map str Set]) and
+      not member?(name, %w[len get clone eq cmp first last])
+    first(hits)
+  end
+end
+
+def built_method(c, env, e, r, name, _want)
+  t = r[1]
+  n = if t.nil?
+    nil
+  else
+    t.n
+  end
+  o = e.f.o
+  edits = if n.nil? or get(EDITS, n).nil?
+    n.nil? and any?((k) -> member?(name, get(EDITS, k)), %w[Vec Map str])
+  else
+    member?(name, get(EDITS, n))
+  end
+  wants = arg_types(t, name)
+  if edits
+    s = fresh(c, "r")
+    kind = if n == "Map"
+      "map-edit"
+    elsif n == "str"
+      "text-edit"
+    elsif n == "Vec"
+      "list-edit"
+    elsif n.nil?
+      "edit"
+    else
+      refuse("the method `#{name}` of #{n}")
+    end
+    form = passed(
+      c,
+      env,
+      e.args,
+      wants,
+      [],
+      fn(xs)
+        let_in(
+          s,
+          call_rt(kind, [name, r[0], list_of(xs)]),
+          begin_of(
+            append(
+              if place?(env, o)
+                [put_place(c, env, o, [sym("first"), s])]
+              else
+                []
+              end,
+              [[sym("second"), s]]
+            )
+          )
+        )
+      end
+    )
+    [form, edit_type(t, name)]
+  else
+    kind = if int?(t) or n == "lit" or n == "bool"
+      "number"
+    elsif fraction?(t)
+      "float"
+    elsif n == "str"
+      "text"
+    elsif n == "Vec" or n == "Set"
+      "list"
+    elsif n == "Map"
+      "map"
+    elsif optional?(t)
+      "option"
+    elsif name == "clone"
+      "same"
+    elsif name == "cmp" and n != nil
+      "order"
+    elsif name == "eq" and n != nil
+      "eq"
+    elsif n.nil?
+      "any"
+    else
+      refuse("the method `#{name}` of #{n}")
+    end
+    if kind == "same"
+      r
+    else
+      args = passed_types(
+        c,
+        env,
+        e.args,
+        if kind == "number" and not starts_with?(name, "wrapping_sh")
+          [t]
+        else
+          wants
+        end
+      )
+      forms = args[0]
+      form = if kind == "number"
+        call_rt(
+          "number-word",
+          [
+            machine_type(
+              c,
+              if n == "bool"
+                ty("u8", [])
+              else
+                t
+              end
+            ),
+            name,
+            r[0],
+            list_of(forms)
+          ]
+        )
+      elsif kind == "order"
+        call_rt("ordered", cons(r[0], forms))
+      elsif kind == "eq"
+        operate(c, "==", r[0], first(forms), t)[0]
+      elsif kind == "any"
+        call_rt("word", [name, r[0], list_of(forms)])
+      else
+        call_rt("#{kind}-word", [name, r[0], list_of(forms)])
+      end
+      [form, word_type(t, name, args[1])]
+    end
+  end
+end
+
+def passed_types(c, env, args, wants)
+  rs = map(
+    fn(i)
+      low(
+        c,
+        env,
+        args[i],
+        if i < length(wants)
+          wants[i]
+        end
+      )
+    end,
+    range(length(args))
+  )
+  [map(first, rs), map(last, rs)]
+end
+
+ORDERING = {n: "std.Ordering", a: []}
+
+def fn_type(a, r)
+  {n: "fn", a:, r:}
+end
+
+def arg_types(t, name)
+  x = arg(t, 0)
+  if t.nil?
+    []
+  elsif t.n == "str"
+    [STR, STR]
+  elsif t.n == "Map"
+    k = arg(t, 0)
+    v = arg(t, 1)
+    if name == "for_each"
+      [fn_type([k, v], UNIT)]
+    elsif name == "with_value_mut"
+      [U64, fn_type([v], nil)]
+    else
+      [k, v]
+    end
+  elsif t.n == "Vec" or t.n == "Set"
+    if member?(
+      name,
+      %w[get remove swap_remove get_cloned get_opt truncate reserve swap]
+    )
+      [U64, U64]
+    elsif name == "insert" and t.n == "Vec"
+      [U64, x]
+    elsif name == "sort_by"
+      [fn_type([x, x], ORDERING)]
+    elsif member?(name, %w[retain filter any all])
+      [fn_type([x], BOOL)]
+    elsif name == "map" or name == "for_each"
+      [fn_type([x], nil)]
+    elsif name == "push_u64"
+      [U64]
+    elsif member?(name, %w[extend append push_bytes cmp eq])
+      [t]
+    else
+      [x]
+    end
+  elsif optional?(t)
+    if name == "map"
+      [fn_type([x], nil)]
+    else
+      [t]
+    end
+  else
+    [t]
+  end
+end
+
+def edit_type(t, name)
+  if t != nil and t.n == "Vec" and member?(name, %w[pop remove swap_remove])
+    arg(t, 0)
+  elsif t != nil and t.n == "Map" and name == "remove"
+    arg(t, 1)
+  elsif t.nil?
+    nil
+  else
+    UNIT
+  end
+end
+
+def word_type(t, name, arg_ts)
+  x = arg(t, 0)
+  op = after_first(name, "_")
+  if starts_with?(name, "to_") and member?(op, SUFFIXES)
+    ty(op, [])
+  elsif name == "cmp"
+    ORDERING
+  elsif name == "len" or name == "count"
+    U64
+  elsif member?(
+    name,
+    %w[
+      eq
+      contains
+      is_empty
+      starts_with
+      ends_with
+      contains_key
+      has
+      any
+      all
+      is_some
+      is_none
+      is_ok
+      is_err
+    ]
+  )
+    BOOL
+  elsif t.nil?
+    nil
+  elsif t.n == "str"
+    if name == "lines" or name == "split" or name == "chars"
+      vec(STR)
+    elsif name == "split_once"
+      ty("std.text.Cut", [])
+    elsif member?(name, %w[bytes as_bytes to_vec])
+      vec(ty("u8", []))
+    else
+      STR
+    end
+  elsif t.n == "Vec" or t.n == "Set"
+    if member?(name, %w[get first last])
+      x
+    elsif name == "get_cloned" or name == "get_opt"
+      option_type(x)
+    elsif name == "to_str"
+      STR
+    elsif name == "map"
+      vec(
+        if first(arg_ts) != nil
+          first(arg_ts).r
+        end
+      )
+    elsif name == "fold"
+      first(arg_ts)
+    elsif name == "for_each"
+      UNIT
+    else
+      vec(x)
+    end
+  elsif t.n == "Map"
+    if name == "get"
+      arg(t, 1)
+    elsif name == "lookup" or name == "get_cloned"
+      option_type(arg(t, 1))
+    elsif name == "index_of_slice_opt"
+      option_type(U64)
+    elsif name == "keys" or name == "keys_view"
+      vec(x)
+    elsif name == "values" or name == "values_view"
+      vec(arg(t, 1))
+    elsif name == "entries"
+      vec(ty("()", t.a))
+    elsif name == "clone"
+      t
+    else
+      UNIT
+    end
+  elsif member?(name, %w[count_ones trailing_zeros leading_zeros])
+    U64
+  else
+    t
+  end
+end
+
+@doc """
+known_call: a call of a word Blood's own library holds, answered by the runtime; an integer's method may be called on its type.
+"""
+def known_call(c, env, e, p, want)
+  w = if starts_with?(p, "std.")
+    after_first(p, ".")
+  else
+    p
+  end
+  parts = split(w, ".")
+  ts = given_types(c, env, e)
+  owner = resolve(c.types, ns_of(env), butlast_name(p))
+  lower_all = (wants) -> passed_types(c, env, e.args, wants)[0]
+  if length(parts) == 2 and get(INTS, parts[0]) != nil
+    t = ty(parts[0], [])
+    xs = lower_all([t, t])
+    [
+      call_rt(
+        "number-word",
+        [parts[0], parts[1], first(xs), list_of(rest(xs))]
+      ),
+      word_type(t, parts[1], [])
+    ]
+  elsif member?(w, %w[Map.new Set.new Vec.new bytes.Bytes.new])
+    [list_of([]), new_type(parts, ts, want)]
+  elsif w == "Vec.with_capacity" or w == "bytes.Bytes.with_capacity"
+    [
+      begin_of(append(lower_all([U64]), [list_of([])])),
+      new_type(parts, ts, want)
+    ]
+  elsif w == "slice.new"
+    elem = either(first_or_nil(ts), arg(want, 0))
+    n = low(c, env, e.args[0], U64)
+    x = low(c, env, e.args[1], elem)
+    [call_rt("filled", [x[0], n[0]]), vec(either(elem, x[1]))]
+  elsif w == "num.min" or w == "num.max"
+    both = passed_types(
+      c,
+      env,
+      e.args,
+      if length(ts) > 0
+        [ts[0], ts[0]]
+      else
+        [want, want]
+      end
+    )
+    t = either(first_or_nil(ts), either(both[1][0], both[1][1]))
+    xs = lower_all([t, t])
+    [
+      call_rt(
+        "number-word",
+        [machine_type(c, t), parts[1], xs[0], list_of([xs[1]])]
+      ),
+      t
+    ]
+  elsif starts_with?(w, "num.parse_") and get(INTS, after_first(w, "_")) != nil
+    n = after_first(w, "_")
+    [call_rt("parsed-int", cons(n, lower_all([STR]))), ty(n, [])]
+  elsif w == "Ord.cmp"
+    [call_rt("ordered", lower_all([])), ORDERING]
+  elsif w == "Eq.eq"
+    [cons(sym("equal?"), lower_all([])), BOOL]
+  elsif w == "text.show"
+    v = low(c, env, e.args[0], nil)
+    [call_rt("text-of", [type_name(v[1]), v[0]]), STR]
+  elsif w == "text.join"
+    [cons(sym("join"), lower_all([vec(STR), STR])), STR]
+  elsif w == "bytes.find_byte"
+    [
+      call_rt(
+        "find-byte",
+        lower_all([vec(ty("u8", [])), U64, U64, ty("u8", [])])
+      ),
+      U64
+    ]
+  elsif w == "bytes.filter_str"
+    b = vec(ty("u8", []))
+    [call_rt("filter-text", lower_all([STR, fn_type([b, b], nil)])), STR]
+  elsif w == "bytes.each_line"
+    b = vec(ty("u8", []))
+    [
+      passed(
+        c,
+        env,
+        e.args,
+        [b, b, fn_type([b, b], nil)],
+        [],
+        (xs) -> call_rt("each-line", xs)
+      ),
+      UNIT
+    ]
+  elsif w == "time.nanos"
+    [first(lower_all([ty("i64", [])])), ty("i64", [])]
+  elsif w == "verify.property"
+    f = last(e.args)
+    [
+      call_rt(
+        "property",
+        [
+          label_value(c, env, e.args, "seed", 0),
+          label_value(c, env, e.args, "trials", 100),
+          closure(c, env, f, nil)[0]
+        ]
+      ),
+      UNIT
+    ]
+  elsif starts_with?(w, "sys.")
+    name = after_first(w, ".")
+    [
+      call_rt(
+        "service",
+        [
+          name,
+          list_of(
+            lower_all(
+              [
+                nil,
+                if name == "Fs.open"
+                  ty("std.sys.OpenHow", [])
+                end
+              ]
+            )
+          )
+        ]
+      ),
+      service_type(name)
+    ]
+  elsif owner != nil and get(c.types, owner).k == :enum
+    built = construct(
+      c,
+      env,
+      last(parts),
+      if want != nil and want.n == owner
+        want
+      else
+        ty(owner, given_types(c, env, e.f.o))
+      end,
+      e.args,
+      nil
+    )
+    if built.nil?
+      refuse("the word `#{p}`")
+    end
+    built
+  else
+    refuse("the word `#{p}`")
+  end
+end
+
+def first_or_nil(xs)
+  if length(xs) > 0
+    xs[0]
+  end
+end
+
+def new_type(parts, ts, want)
+  if length(ts) > 0
+    ty(parts[0], ts)
+  elsif parts[0] == "bytes"
+    vec(ty("u8", []))
+  elsif want != nil
+    want
+  else
+    ty(parts[0], [nil, nil])
+  end
+end
+
+def label_value(c, env, args, name, default)
+  x = find(args, (a) -> a.k == :label and a.name == name)
+  if x.nil?
+    default
+  else
+    low(c, env, x.e, U64)[0]
+  end
+end
+
+def service_type(name)
+  if member?(
+    name,
+    %w[
+      Fs.read_text
+      read_text
+      Stdio.Capture.stdout_text
+      Stdio.Capture.stderr_text
+    ]
+  )
+    STR
+  elsif name == "Env.var"
+    option_type(STR)
+  elsif member?(
+    name,
+    %w[Clock.now Clock.Test.reading Stdio.Capture.stdin_left Env.Test.var_count]
+  )
+    U64
+  elsif name == "Fs.open"
+    ty("std.os.Fd", [])
+  elsif name == "Fs.exists"
+    BOOL
+  elsif name == "Fs.read"
+    vec(ty("u8", []))
+  else
+    UNIT
+  end
+end
+
+@doc """
+closure: a closure as a lambda; a parameter marked `mut` comes in as a cell.
+"""
+def closure(c, env, e, want)
+  ts = if want != nil and want.n == "fn"
+    want.a
+  else
+    []
+  end
+  given = map(
+    fn(i)
+      p = e.params[i]
+      t = if p.type != nil
+        typed(c, env, p.type)
+      elsif i < length(ts)
+        ts[i]
+      end
+      {s: fresh(c, "a"), name: p.name, t:, box: p.mode == "mut"}
+    end,
+    range(length(e.params))
+  )
+  env2 = reduce((v, g) -> bind(v, g.name, g.s, g.t, g.box), env, given)
+  ret = if want != nil and want.n == "fn"
+    want.r
+  end
+  body = body_of(c, env2, e.body, ret)
+  [
+    fun_of(map((g) -> g.s, given), body[0]),
+    {n: "fn", a: map((g) -> g.t, given), r: either(ret, body[1])}
+  ]
+end
+
+@doc """
+body_of: the body of a function or closure, which `return` and a failed `?` on an option leave.
+"""
+def body_of(c, env, e, ret)
+  leaves = cell(false)
+  env2 = assoc(
+    assoc(assoc(env, "#leaves", leaves), "#ret", ret),
+    "#hops",
+    cell(false)
+  )
+  r = low(c, env2, e, ret)
+  [
+    if cell_get(leaves)
+      call_rt("returning", [thunk(r[0])])
+    else
+      r[0]
+    end,
+    r[1]
+  ]
+end
+
+# ── control ──
+
+def block(c, env, body, want)
+  if any?((s) -> s.k == :defer, body)
+    d = fresh(c, "steps")
+    r = statements(c, assoc(env, "#steps", d), body, want)
+    [call_rt("deferred", [fun_of([d], r[0])]), r[1]]
+  else
+    statements(c, env, body, want)
+  end
+end
+
+def statements(c, env, body, want)
+  if length(body) == 0
+    [nil, UNIT]
+  else
+    s = first(body)
+    more = rest(body)
+    last_one = length(more) == 0
+    if s.k == :let
+      let_statement(c, env, s, more, want)
+    elsif s.k == :defer
+      f = call_rt(
+        "defer-step",
+        [env["#steps"], s.always, thunk(low(c, env, s.e, nil)[0])]
+      )
+      r = statements(c, env, more, want)
+      [[sym("begin"), f, r[0]], r[1]]
+    elsif last_one
+      low(c, env, s, want)
+    else
+      v = low(c, env, s, nil)
+      r = statements(c, env, more, want)
+      [[sym("begin"), v[0], r[0]], r[1]]
+    end
+  end
+end
+
+def let_statement(c, env, s, more, want)
+  t = typed(c, env, s.type)
+  v = low(c, env, s.value, t)
+  vt = either(t, v[1])
+  if s.pattern.k == :id and s.pattern.n != "_"
+    x = fresh(c, "v_#{s.pattern.n}")
+    guess = if known?(vt)
+      vt
+    else
+      later(c, env, s.pattern.n, x, vt, more)
+    end
+    r = statements(c, bind(env, s.pattern.n, x, guess, false), more, want)
+    [let_in(x, v[0], r[0]), r[1]]
+  else
+    x = fresh(c, "p")
+    p = pattern(c, env, s.pattern, x, vt)
+    r = statements(c, bound(env, p.binds), more, want)
+    body = wrapped(p.binds, r[0])
+    [
+      let_in(
+        x,
+        v[0],
+        if p.holds == true
+          body
+        elsif s.other.nil?
+          refuse("a pattern that may not match")
+        else
+          if_of(p.holds, body, low(c, env, s.other, nil)[0])
+        end
+      ),
+      r[1]
+    ]
+  end
+end
+
+@doc """
+later: the type a bare literal takes from how its name is used after it: the other side of an operator, or what is assigned to it.
+"""
+def later(c, env, name, x, t, more)
+  env2 = bind(env, name, x, nil, false)
+  hit = use_of(c, env2, name, more)
+  if known?(hit)
+    hit
+  else
+    t
+  end
+end
+
+def use_of(c, env, name, node)
+  if list?(node)
+    reduce(
+      fn(acc, x)
+        if acc != nil
+          acc
+        else
+          use_of(c, env, name, x)
+        end
+      end,
+      nil,
+      node
+    )
+  elsif map?(node) and node[:k] != nil
+    if node.k == :set and node.l.k == :id and node.l.n == name
+      guess_type(c, env, node.r)
+    elsif node.k == :bin and
+        not member?(node.op, %w[&& || ?? << >>]) and
+        names?(node.l, name)
+      guess_type(c, env, node.r)
+    elsif node.k == :bin and
+        not member?(node.op, %w[&& || ?? << >>]) and
+        names?(node.r, name)
+      guess_type(c, env, node.l)
+    elsif node.k == :for
+      s = begin
+        iterated(c, env, node.source)
+      rescue _e
+        [nil, nil]
+      end
+      if node.pattern.k == :id and known?(s[1])
+        use_of(
+          c,
+          bind(env, node.pattern.n, sym("x"), s[1], false),
+          name,
+          node.body
+        )
+      else
+        use_of(c, env, name, node.body)
+      end
+    else
+      use_of(c, env, name, map(last, map_entries(node)))
+    end
+  end
+end
+
+def names?(e, name)
+  e.k == :id and e.n == name
+end
+
+def guess_type(c, env, e)
+  t = low(c, env, e, nil)[1] rescue nil
+  if known?(t)
+    t
+  end
+end
+
+def if_expr(c, env, e, want)
+  no = if e.no.nil?
+    [nil, UNIT]
+  else
+    low(c, env, e.no, want)
+  end
+  yes_type = cell(nil)
+  form = holding(
+    c,
+    env,
+    e.c,
+    fn(env2)
+      y = low(
+        c,
+        env2,
+        e.yes,
+        if e.no.nil?
+          nil
+        else
+          either(want, no[1])
+        end
+      )
+      cell_put(yes_type, y[1])
+      y[0]
+    end,
+    no[0]
+  )
+  [form, either(cell_get(yes_type), no[1])]
+end
+
+@doc """
+holding: a condition with what follows it. What `is` binds is in scope in the rest of an `&&` and in `yes`; `no` stands once, as a function, when more than one test can reach it.
+"""
+def holding(c, env, e, yes, no)
+  if e.k == :paren
+    holding(c, env, e.e, yes, no)
+  elsif e.k == :bin and e.op == "&&"
+    if list?(no)
+      n = fresh(c, "no")
+      let_in(
+        n,
+        thunk(no),
+        holding(c, env, e.l, (env2) -> holding(c, env2, e.r, yes, [n]), [n])
+      )
+    else
+      holding(c, env, e.l, (env2) -> holding(c, env2, e.r, yes, no), no)
+    end
+  elsif e.k == :is
+    x = fresh(c, "is")
+    v = low(c, env, e.l, nil)
+    p = pattern(c, env, e.r, x, v[1])
+    body = wrapped(p.binds, yes(bound(env, p.binds)))
+    let_in(
+      x,
+      v[0],
+      if p.holds == true
+        body
+      else
+        if_of(p.holds, body, no)
+      end
+    )
+  else
+    if_of(low(c, env, e, BOOL)[0], yes(env), no)
+  end
+end
+
+def bound(env, binds)
+  reduce((v, b) -> bind(v, b.name, b.s, b.t, false), env, binds)
+end
+
+def wrapped(binds, body)
+  if length(binds) == 0
+    body
+  else
+    [sym("let*"), map((b) -> [b.s, b.form], binds), body]
+  end
+end
+
+def also(a, b)
+  if a == true
+    b
+  elsif b == true
+    a
+  else
+    if_of(a, b, false)
+  end
+end
+
+@doc """
+pattern: a pattern against the value `x` names: `holds`, the form that tests it (or true), and `binds`, what it names.
+"""
+def pattern(c, env, p, x, t)
+  if p.k == :paren or p.k == :mut
+    pattern(c, env, p.e, x, t)
+  elsif p.k == :rest or p.k == :id and p.n == "_"
+    {holds: true, binds: []}
+  elsif p.k == :id and resolve(c.consts, ns_of(env), p.n).nil?
+    {holds: true, binds: [{name: p.n, s: fresh(c, "v_#{p.n}"), form: x, t:}]}
+  elsif p.k == :bin and p.op == "|"
+    a = pattern(c, env, p.l, x, t)
+    b = pattern(c, env, p.r, x, t)
+    if length(a.binds) + length(b.binds) > 0
+      refuse("names inside `|` patterns")
+    end
+    {
+      holds: if a.holds == true or b.holds == true
+        true
+      else
+        if_of(a.holds, true, b.holds)
+      end,
+      binds: []
+    }
+  elsif p.k == :tuple
+    parts = map(
+      (i) -> inner_pattern(c, env, p.xs[i], [sym("nth"), i, x], arg(t, i)),
+      range(length(p.xs))
+    )
+    joined(parts)
+  elsif p.k == :variant or
+      p.k == :call and p.f.k == :variant or
+      p.k == :make and p.of != nil and p.of.k == :variant
+    name = if p.k == :variant
+      p.n
+    elsif p.k == :call
+      p.f.n
+    else
+      p.of.n
+    end
+    variant_pattern(c, env, p, name, t, x)
+  elsif p.k == :make or p.k == :call or p.k == :field
+    named_pattern(c, env, p, x, t)
+  else
+    v = low(c, env, p, t)
+    {holds: [sym("equal?"), x, v[0]], binds: []}
+  end
+end
+
+def inner_pattern(c, env, p, form, t)
+  s = fresh(c, "q")
+  r = pattern(c, env, p, s, t)
+  if r.holds == true
+    {
+      holds: true,
+      binds: map(
+        fn(b)
+          assoc(
+            b,
+            :form,
+            if equal_form?(b.form, s)
+              form
+            else
+              b.form
+            end
+          )
+        end,
+        r.binds
+      ),
+      via: [s, form]
+    }
+  else
+    {holds: let_in(s, form, r.holds), binds: r.binds, via: [s, form]}
+  end
+end
+
+def equal_form?(a, b)
+  symbol?(a) and symbol?(b) and to_s(a) == to_s(b)
+end
+
+@doc """
+joined: the parts of a pattern as one; a part that names something inside itself is reached through its own name first.
+"""
+def joined(parts)
+  {
+    holds: reduce((a, p) -> also(a, p.holds), true, parts),
+    binds: retsu::flat_map(
+      parts,
+      fn(p)
+        if length(p.binds) == 0
+          []
+        else
+          cons({name: "#q", s: p.via[0], form: p.via[1], t: nil}, p.binds)
+        end
+      end
+    )
+  }
+end
+
+def variant_pattern(c, env, p, name, t, x)
+  d0 = if t != nil
+    get(c.types, t.n)
+  end
+  owner = if d0 != nil and d0.k == :enum
+    t.n
+  else
+    holders = filter(
+      (k) -> variant_of(get(c.types, k), name) != nil,
+      map(first, map_entries(c.types))
+    )
+    if length(holders) == 1
+      first(holders)
+    end
+  end
+  if owner.nil? or variant_of(get(c.types, owner), name).nil?
+    refuse("the pattern `.#{name}`")
+  end
+  d = get(c.types, owner)
+  v = d.variants[variant_of(d, name)]
+  vars = zip_vars(
+    d.params,
+    if t != nil and t.n == owner
+      t.a
+    else
+      []
+    end
+  )
+  parts = field_patterns(c, env, p, d, v.fields, vars, x)
+  j = joined(parts)
+  {holds: also(call_rt("is-a", [x, owner, name]), j.holds), binds: j.binds}
+end
+
+def field_patterns(c, env, p, d, fields, vars, x)
+  if p.k == :call
+    map(
+      fn(i)
+        inner_pattern(
+          c,
+          env,
+          p.args[i],
+          call_rt("field-at", [x, i]),
+          settle(c, d.ns, fields[i].type, vars)
+        )
+      end,
+      range(length(p.args))
+    )
+  elsif p.k == :make
+    retsu::flat_map(
+      p.fields,
+      fn(f)
+        if f.k != :label
+          []
+        else
+          i = seat(f.name, map((y) -> y.name, fields))
+          if i.nil?
+            refuse("the field `#{f.name}` in a pattern")
+          end
+          [
+            inner_pattern(
+              c,
+              env,
+              f.e,
+              call_rt("field-at", [x, i]),
+              settle(c, d.ns, fields[i].type, vars)
+            )
+          ]
+        end
+      end
+    )
+  else
+    []
+  end
+end
+
+def named_pattern(c, env, p, x, t)
+  head = if p.k == :make
+    p.of
+  elsif p.k == :call
+    p.f
+  else
+    p
+  end
+  path = path_of(env, head)
+  if path.nil?
+    refuse("a pattern built from an expression")
+  end
+  full = resolve(c.types, ns_of(env), path)
+  if full != nil
+    d = get(c.types, full)
+    j = joined(
+      field_patterns(
+        c,
+        env,
+        p,
+        d,
+        d.fields,
+        zip_vars(
+          d.params,
+          if t != nil and t.n == full
+            t.a
+          else
+            []
+          end
+        ),
+        x
+      )
+    )
+    {holds: also(call_rt("is-a", [x, full, nil]), j.holds), binds: j.binds}
+  else
+    owner = resolve(c.types, ns_of(env), butlast_name(path))
+    if owner.nil?
+      v = low(c, env, p, t)
+      {holds: [sym("equal?"), x, v[0]], binds: []}
+    else
+      variant_pattern(
+        c,
+        env,
+        p,
+        last(split(path, ".")),
+        if t != nil and t.n == owner
+          t
+        else
+          ty(owner, [])
+        end,
+        x
+      )
+    end
+  end
+end
+
+def arms(c, env, x, t, as, otherwise, want)
+  if length(as) == 0
+    [otherwise, NEVER]
+  else
+    a = first(as)
+    p = pattern(c, env, a.pattern, x, t)
+    env2 = bound(env, p.binds)
+    body = if a.body.k == :again
+      [call_rt("fail", [x]), NEVER]
+    else
+      low(c, env2, a.body, want)
+    end
+    after_it = arms(c, env, x, t, rest(as), otherwise, either(want, body[1]))
+    form = if a.guard.nil?
+      if p.holds == true
+        wrapped(p.binds, body[0])
+      else
+        if_of(p.holds, wrapped(p.binds, body[0]), after_it[0])
+      end
+    else
+      n = fresh(c, "next")
+      inner = wrapped(p.binds, holding(c, env2, a.guard, (_) -> body[0], [n]))
+      let_in(
+        n,
+        thunk(after_it[0]),
+        if p.holds == true
+          inner
+        else
+          if_of(p.holds, inner, [n])
+        end
+      )
+    end
+    [form, either(body[1], after_it[1])]
+  end
+end
+
+def ask(c, env, e, want)
+  v = low(c, env, e.e, nil)
+  if optional?(v[1])
+    x = fresh(c, "ask")
+    ret = env["#ret"]
+    good = if v[1].n == "std.Option"
+      "Some"
+    else
+      "Ok"
+    end
+    bad = if ret != nil and ret.n == v[1].n
+      cell_put(env["#leaves"], true)
+      call_rt("leave", [x])
+    elsif good == "Ok"
+      call_rt("fail", [call_rt("field-at", [x, 0])])
+    else
+      refuse("`?` on an option in a function that answers none")
+    end
+    [
+      let_in(
+        x,
+        v[0],
+        if_of(
+          call_rt("is-a", [x, v[1].n, good]),
+          call_rt("field-at", [x, 0]),
+          bad
+        )
+      ),
+      arg(v[1], 0)
+    ]
+  elsif want != nil and not known?(v[1])
+    low(c, env, e.e, want)
+  else
+    v
+  end
+end
+
+def try_expr(c, env, e, want)
+  b = low(c, env, e.body, want)
+  x = fresh(c, "e")
+  r = arms(c, env, x, nil, e.arms, call_rt("fail", [x]), either(want, b[1]))
+  [call_rt("guarded", [thunk(b[0]), fun_of([x], r[0])]), either(b[1], r[1])]
+end
+
+# ── loops ──
+
+def in_loop(env, breaks, states)
+  assoc(
+    assoc(assoc(env, "#hops", cell(false)), "#breaks", breaks),
+    "#states",
+    states
+  )
+end
+
+def while_expr(c, env, e)
+  env2 = in_loop(env, nil, [])
+  test_type = cell(nil)
+  on = fresh(c, "on")
+  body = holding(
+    c,
+    env2,
+    e.c,
+    fn(env3)
+      b = low(c, env3, e.body, nil)
+      [sym("begin"), b[0], true]
+    end,
+    false
+  )
+  cell_put(test_type, on)
+  [
+    if cell_get(env2["#hops"])
+      call_rt(
+        "looped",
+        [thunk([sym("begin"), if_of(body, nil, call_rt("stop", [nil]))]), false]
+      )
+    else
+      [sym("while"), body, nil]
+    end,
+    UNIT
+  ]
+end
+
+@doc """
+iterated: what a `for` walks, as a list form and the type of its elements.
+"""
+def iterated(c, env, e)
+  if e.k == :range
+    l1 = low(c, env, e.l, nil)
+    r = low(c, env, e.r, l1[1])
+    l = if known?(l1[1])
+      l1
+    else
+      low(c, env, e.l, r[1])
+    end
+    [call_rt("span", [l[0], r[0], e.closed]), either(l[1], r[1])]
+  else
+    v = low(c, env, e, nil)
+    if v[1] != nil and v[1].n == "str"
+      refuse("a walk over a text")
+    end
+    [v[0], arg(v[1], 0)]
+  end
+end
+
+def for_expr(c, env, e, want)
+  s = iterated(c, env, e.source)
+  x = fresh(c, "x")
+  elem = either(typed(c, env, e.type), s[1])
+  env2 = in_loop(env, want, [])
+  if e.edits
+    refuse_unless(e.pattern.k == :id, "a pattern over elements it edits")
+    b = low(c, bind(env2, e.pattern.n, x, elem, true), e.body, nil)
+    refuse_unless(not cell_get(env2["#hops"]), "a `break` in a loop that edits")
+    [
+      put_place(c, env, e.source, call_rt("edited", [s[0], fun_of([x], b[0])])),
+      UNIT
+    ]
+  else
+    p = pattern(c, env, e.pattern, x, elem)
+    b = low(c, bound(env2, p.binds), e.body, nil)
+    f = fun_of([x], wrapped(p.binds, b[0]))
+    other = if e.other.nil?
+      [nil, UNIT]
+    else
+      low(c, env, e.other, want)
+    end
+    if cell_get(env2["#hops"])
+      [call_rt("for-loop", [s[0], f, thunk(other[0])]), either(want, other[1])]
+    else
+      [[sym("begin"), call_rt("each-of", [s[0], f]), other[0]], other[1]]
+    end
+  end
+end
+
+def loop_expr(c, env, e, want)
+  states = reduce(
+    fn(acc, s)
+      t = typed(c, env, s.type)
+      v = low(c, env, s.e, t)
+      append(
+        acc,
+        [
+          {
+            name: s.name,
+            s: fresh(c, "v_#{s.name}"),
+            form: v[0],
+            t: either(t, v[1])
+          }
+        ]
+      )
+    end,
+    [],
+    e.states
+  )
+  env2 = in_loop(bound(env, states), want, states)
+  b = low(c, env2, e.body, want)
+  form = call_rt("looped", [thunk(b[0]), length(states) > 0])
+  [
+    wrapped(states, form),
+    if b[1] != nil and b[1].n != "()"
+      either(want, b[1])
+    else
+      want
+    end
+  ]
+end
+
+def continue_expr(c, env, e)
+  cell_put(env["#hops"], true)
+  states = env["#states"]
+  if length(e.args) > length(states)
+    refuse("a `continue` with #{length(e.args)} values")
+  end
+  news = map(
+    (i) -> [fresh(c, "n"), low(c, env, e.args[i], states[i].t)[0]],
+    range(length(e.args))
+  )
+  sets = map((i) -> [sym("set!"), states[i].s, news[i][0]], range(length(news)))
+  [[sym("let"), news, begin_of(append(sets, [call_rt("again", [])]))], NEVER]
+end
+
+QUIET = %w[
+  mem.Arena
+  Arena
+  rt.RtSys
+  sys.Clock.Test
+  sys.Clock.Fixed
+  sys.Env.Test
+  sys.MemFs
+  sys.Stdio.Capture
+  sys.Stdio.Null
+]
+
+@doc """
+provide: tatara-lisp's module export. A bidama exports every def.
+"""
+def supply(c, env, e, want)
+  names = map((l) -> layer_name(env, l), e.layers)
+  r = low(c, env, e.body, want)
+  [call_rt("provided", [list_of(names), thunk(r[0])]), r[1]]
+end
+
+def layer_name(env, l)
+  p = path_of(env, l)
+  w = if p != nil
+    replace(p, "std.", "")
+  end
+  if w.nil? or not member?(w, QUIET)
+    refuse("the layer `#{p}`")
+  end
+  replace(w, "sys.", "")
+end
+
+# ── whole programs ──
+
+@doc """
+function: one function as the form of its lambda. A form this cannot lower makes a function that says so when it is called.
+"""
+def function(c, d)
+  base = {
+    "#ns" => d.ns,
+    "#vars" => self_bound(d, {"#open" => d.tparams}, c),
+    "#hops" => cell(false),
+    "#states" => []
+  }
+  ps = map(
+    fn(p)
+      {
+        name: p.name,
+        s: fresh(c, "v_#{p.name}"),
+        t: settle(c, d.ns, p.type, base["#vars"]),
+        box: p.mode == "mut"
+      }
+    end,
+    d.params
+  )
+  env = reduce((v, p) -> bind(v, p.name, p.s, p.t, p.box), base, ps)
+  holds = map(
+    fn(k)
+      if k.kind == "ensures"
+        refuse("`ensures`")
+      end
+      call_rt("assert-true", [low(c, env, k.e, BOOL)[0], "requires"])
+    end,
+    d.checks
+  )
+  body = body_of(c, env, d.body, settle(c, d.ns, d.ret, base["#vars"]))
+  fun_of(map((p) -> p.s, ps), begin_of(append(holds, [body[0]])))
+end
+
+def lowered(_c, build, params)
+  {form: build(), why: nil}
+rescue :unabsorbed as e
+  {form: fun_of(params, call_rt("missing", [e.message])), why: e.message}
+end
+
+def names_for(n)
+  map((i) -> sym("skip-#{i}"), range(n))
+end
+
+@doc """
+whole: a Blood program as one form: every function and constant bound together, then each test as a function of nothing. With it, what was lowered and what was not, by name.
+"""
+def whole(its)
+  c = program(its)
+  fns = map(
+    fn(kv)
+      r = lowered(c, () -> function(c, kv[1]), names_for(length(kv[1].params)))
+      {name: kv[0], s: global(kv[0]), form: r.form, why: r.why}
+    end,
+    filter((kv) -> kv[1].body != nil, map_entries(c.fns))
+  )
+  consts = map(
+    fn(kv)
+      d = kv[1]
+      env = {
+        "#ns" => d.ns,
+        "#vars" => {},
+        "#hops" => cell(false),
+        "#states" => [],
+        "#leaves" => cell(false)
+      }
+      r = lowered(
+        c,
+        () -> thunk(low(c, env, d.value, settle(c, d.ns, d.type, {}))[0]),
+        []
+      )
+      {name: kv[0], s: global(kv[0]), form: r.form, why: r.why}
+    end,
+    map_entries(c.consts)
+  )
+  tests = map(
+    fn(d)
+      r = lowered(
+        c,
+        fn()
+          refuse_unless(
+            d.kind == "test" and length(d.layers) == 0,
+            "a property test"
+          )
+          function(
+            c,
+            {
+              ns: d.ns,
+              tparams: [],
+              params: d.params,
+              checks: [],
+              body: d.body,
+              ret: UNIT
+            }
+          )
+        end,
+        names_for(length(d.params))
+      )
+      {
+        name: d.name,
+        form: r.form,
+        why: r.why,
+        params: map((p) -> p.type.n, d.params)
+      }
+    end,
+    filter((i) -> i.k == :test, its)
+  )
+  defs = append(fns, consts)
+  form = [
+    sym("letrec"),
+    map((f) -> [f.s, f.form], defs),
+    list_of(
+      [list_of(map((t) -> t.form, tests)), list_of(map((f) -> f.s, defs))]
+    )
+  ]
+  {form:, tests:, defs:, guesses: cell_get(c.guesses)}
+end
