@@ -95,7 +95,7 @@ def one(cs, n, i, c, acc, nl, gap)
   elsif c == "r" and (q == "\"" or q == "#" and at(cs, n, i + 2) != " ")
     raw(cs, n, i + 1, acc, nl, gap)
   elsif (c == "b" or c == "c") and q == "\""
-    r = text_to(cs, n, i + 2, "\"", "", [])
+    r = text_to(cs, n, i + 2, BYTES_STOP, "", [])
     push(cs, n, r[0], assoc(token(:bytes, "", nl, gap), :bytes, r[1]), acc)
   elsif c == "'"
     r = text_to(cs, n, i + 1, "'", "", [])
@@ -220,6 +220,11 @@ end
 BLOCK_STOP = bytes_text([0])
 
 @doc """
+BYTES_STOP: the end of a text of bytes, in which a dollar is only a dollar.
+"""
+BYTES_STOP = "b\""
+
+@doc """
 block: the pieces of a block string: its first line break and its last go, and so does the closing line's margin at the start of each line.
 
     block("") #=> []
@@ -268,7 +273,7 @@ def text_to(cs, n, i, stop, buf, parts)
   c = at(cs, n, i)
   if c == ""
     raise(:blood_syntax, "a quoted text does not end")
-  elsif c == stop
+  elsif c == stop or c == "\"" and stop == BYTES_STOP
     [i + 1, reverse(flush(buf, parts))]
   elsif c == "\\"
     escape(cs, n, i + 1, stop, buf, parts)
@@ -443,4 +448,8 @@ test "a block string loses its closing line's margin and keeps its holes"
   assert length(t.parts) == 2
   assert first(t.parts) == join_lines(["a", "", "  "])
   assert block("") == []
+end
+
+test "a text of bytes has no holes"
+  assert length(tokens("b\"${\" x")) == length(tokens("b\"$\" x"))
 end

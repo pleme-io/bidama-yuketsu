@@ -831,7 +831,11 @@ def unary(p)
     unary(p)
   elsif t.t == :id and
       t.s == "mut" and
-      (ahead(p, 1).t == :id or op?(ahead(p, 1), "$"))
+      (
+        ahead(p, 1).t == :id or
+        op?(ahead(p, 1), "$") or
+        op?(ahead(p, 1), "[") and ahead(p, 1).gap
+      )
     advance(p)
     {k: :mut, e: unary(p)}
   elsif t.t == :id and
@@ -878,7 +882,7 @@ def closure_type?(p, k, depth)
       k > 60 or
       op?(t, "{") or
       op?(t, "}") or
-      op?(t, ";") or
+      op?(t, ";") and depth == 0 or
       op?(t, "=")
     false
   elsif op?(t, "=>")
@@ -1002,17 +1006,36 @@ def capital?(s)
   s != "" and first(chars(s)) != downcase(first(chars(s)))
 end
 
+@doc """
+field_ahead?: whether the brace at the reader opens with names and then `name: value`, which only a value does; a closure's typed names end in `=>`, and a loop may carry a label there.
+"""
+def field_ahead?(p)
+  field_from?(p, 1) and not closure_ahead?(p)
+end
+
+def field_from?(p, k)
+  ahead(p, k).t == :id and
+    (
+      op?(ahead(p, k + 1), ":") and
+        not member?(
+          ahead(p, k + 2).s,
+          %w[loop for while]
+        ) or op?(ahead(p, k + 1), ",") and field_from?(p, k + 2)
+    )
+end
+
 def construct_ahead?(p, e)
   a = ahead(p, 1)
   b = ahead(p, 2)
   named = e.k == :variant or e.k == :hole or capital?(last_name(e))
-  named and
-    (
-      op?(a, "}") or
-      op?(a, "..") or
-      op?(a, "$") and op?(ahead(p, 3), ":") or
-      a.t == :id and (op?(b, ":") or op?(b, ",") or op?(b, "}") or b.nl)
-    )
+  field_ahead?(p) or
+    named and
+      (
+        op?(a, "}") or
+        op?(a, "..") or
+        op?(a, "$") and op?(ahead(p, 3), ":") or
+        a.t == :id and (op?(b, ":") or op?(b, ",") or op?(b, "}") or b.nl)
+      )
 end
 
 def postfix(p, e)
@@ -1079,7 +1102,7 @@ head_construct?: whether a brace in the head of an `if` or a `for` builds a valu
 """
 def head_construct?(p)
   after = ahead(p, closing(p, 1, 1))
-  joins = op?(after, "&&") or op?(after, "||")
+  joins = op?(after, "&&") or op?(after, "||") or field_ahead?(p)
   joins or
     after.t == :op and
       member?(
@@ -1804,4 +1827,24 @@ test "a file is parsed once for its text", {
   assert stored(dir, path) == items(unlines(["fn f() {}"]))
   assert stored(dir, path) == items(unlines(["fn f() {}"]))
   rm_rf(dir)
+end
+
+test "a brace that opens with a field is a value, wherever it stands"
+  its = items(
+    unlines(
+      [
+        "fn f(a: A) -> u64 {",
+        "    if a is .Conv { b: gb }",
+        "    { return gb }",
+        "    g(ink_Drop { x: 1 })",
+        "    each { k: u64 => k }",
+        "    g(mut [k, k], k)",
+        "    fill([0u8; 32], { mut dst: [u8; 32] => k })",
+        "    if d is .T { a, b: c, .. }",
+        "    { return c }",
+        "}"
+      ]
+    )
+  )
+  assert length(its) == 1
 end
