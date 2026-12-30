@@ -370,6 +370,20 @@ def text_put(text)
 end
 
 @doc """
+room_put: the address of `n` new bytes of memory, on a multiple of `align`.
+"""
+def room_put(n, align)
+  tsugiki::kiokuiki::given_on(ground, n, align)
+end
+
+@doc """
+room_back: gives back what `room_put` gave.
+"""
+def room_back(at)
+  freed(ground, at)
+end
+
+@doc """
 number_at: the whole number that `width` bytes of memory hold.
 """
 def number_at(at, width)

@@ -5419,8 +5419,13 @@ def perform(c, env, e, o)
     else
       "-#{join(d.body.parts, "")}"
     end
+    shape = if d.ret != nil
+      find(C_SHAPES, (k) -> contains?(type_text(d.ret), "std.ffi.#{k}"))
+    end
     if d.ret != nil and contains?(type_text(d.ret), "CStr")
       "*#{name}"
+    elsif shape != nil
+      "=#{shape}=#{name}"
     else
       name
     end
@@ -5438,6 +5443,11 @@ def perform(c, env, e, o)
   note_fails(c, d, {"#open" => d.tparams})
   [form, settle(c, d.ns, d.ret, {"#open" => d.tparams})]
 end
+
+@doc """
+C_SHAPES: the records of one number that Blood's own `std.ffi` has for C's types; a C word answers the number, and the record is put round it.
+"""
+C_SHAPES = %w[CSize CSsize CLong CULong CNfds MutPtr Ptr]
 
 @doc """
 function: one function as the form of its lambda. A form this cannot lower makes a function that says so when it is called.

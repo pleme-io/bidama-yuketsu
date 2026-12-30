@@ -51,7 +51,7 @@ use(
 )
 
 use("yuketsu/jiban", %i[text_at text_put])
-use("yuketsu/junban", %i[waited waited_outside])
+use("yuketsu/junban", %i[pump waited waited_outside])
 use("yuketsu/miyaku", %i[NONE made some_of])
 use("yuketsu/sanbashi")
 
@@ -114,6 +114,12 @@ def c_word(name)
     if f != nil
       (*xs) -> as_c_string(f(*xs))
     end
+  elsif starts_with?(name, "=")
+    parts = split(name, "=")
+    f = c_word(parts[2])
+    if f != nil
+      (*xs) -> as_shape(parts[1], f(*xs))
+    end
   elsif starts_with?(name, "-")
     f = c_word(drop_first(name))
     if f != nil
@@ -151,7 +157,7 @@ def failure_kept()
     cell_put(FAILURE_AT, text_put("0000"))
   end
   yuketsu::jiban::number_put(cell_get(FAILURE_AT), 4, cell_get(LAST_FAILURE))
-  some_of(made("std.ffi.Ptr", nil, 0, ["addr"], [cell_get(FAILURE_AT)]))
+  some_of(cell_get(FAILURE_AT))
 end
 
 @doc """
@@ -165,6 +171,35 @@ def as_c_string(v)
   else
     v
   end
+end
+
+@doc """
+as_shape: a number a C word answers with, in the record that the declaration's type is; inside an option it stays inside it.
+"""
+def as_shape(kind, v)
+  if number?(v)
+    field = if member?(kind, %w[Ptr MutPtr])
+      "addr"
+    else
+      "bits"
+    end
+    made("std.ffi.#{kind}", nil, 0, [field], [v])
+  elsif map?(v) and
+      length(v.p) == 1 and
+      number?(v.p[0]) and
+      v != NONE and
+      same_kind?(v)
+    assoc(v, :p, [as_shape(kind, v.p[0])])
+  else
+    v
+  end
+end
+
+@doc """
+same_kind?: whether a value is the option that holds something.
+"""
+def same_kind?(v)
+  assoc(v, :p, [0]) == some_of(0)
 end
 
 def drop_first(name)
@@ -1400,7 +1435,7 @@ def signal_word(name)
         0
       end
     end
-  elsif name == "sigprocmask"
+  elsif name == "sigprocmask" or name == "pthread_sigmask"
     fn(how, set, old)
       was = cell_get(BLOCKED)
       set_put(old, was)
@@ -1480,6 +1515,66 @@ def machine_word(name)
       waited(() -> false, us * 1000)
       0
     end
+  elsif name == "sched_yield"
+    fn()
+      pump
+      0
+    end
+  elsif name == "pthread_self"
+    () -> 1
+  elsif name == "nanosleep"
+    fn(wish, rest)
+      p = cell_get(wish).p
+      if p[0] < 0 or p[1] < 0 or p[1] >= 1_000_000_000
+        c_failed(22)
+      end
+      waited(() -> false, p[0] * 1_000_000_000 + p[1])
+      cell_put(rest, assoc(cell_get(rest), :p, [0, 0]))
+      0
+    end
+  elsif name == "getentropy"
+    fn(out)
+      n = length(small_bytes(cell_get(out)))
+      if n > 256
+        c_failed(5)
+      end
+      bytes_put(out, random_bytes(n))
+      0
+    end
+  elsif name == "strchr"
+    (text, byte) -> found_byte(c_address(text), byte % 256, c_length(text) + 1)
+  elsif name == "memchr"
+    (text, byte, n) -> found_byte(c_address(text), byte % 256, count_of(n))
+  elsif name == "strstr"
+    fn(text, part)
+      if contains?(c_text(text), c_text(part))
+        before = first(split(c_text(text), c_text(part)))
+        some_of(c_address(text) + length(text_bytes(before)))
+      else
+        NONE
+      end
+    end
+  elsif name == "posix_memalign"
+    fn(out, align, size)
+      n = count_of(align)
+      if n < 8 or bit_and(n, n - 1) != 0
+        22
+      else
+        at = yuketsu::jiban::room_put(count_of(size), n)
+        cell_put(out, some_of(as_shape("Ptr", at)))
+        0
+      end
+    end
+  elsif name == "free"
+    (p) -> yuketsu::jiban::room_back(c_address(p))
+  elsif name == "memset"
+    fn(at, byte, n)
+      map(
+        (i) -> yuketsu::jiban::number_put(at.p[0] + i, 1, byte % 256),
+        range(count_of(n))
+      )
+      at.p[0]
+    end
   elsif name == "strerror"
     (code) -> TOLD[code] or "Unknown error: #{code}"
   elsif name == "strlen"
@@ -1505,6 +1600,8 @@ def machine_word(name)
     (name) -> vars_put(c_text(name), nil)
   elsif name == "geteuid"
     () -> number_said("id", "-u")
+  elsif name == "getegid"
+    () -> number_said("id", "-g")
   elsif name == "labs"
     abs
   elsif name == "uname"
@@ -1541,6 +1638,29 @@ def c_text(v)
     c_text(v.p[0])
   else
     text_at(v)
+  end
+end
+
+@doc """
+c_address: where a C string is in memory; a text that is not there yet is put there.
+"""
+def c_address(v)
+  if string?(v)
+    text_put(v)
+  elsif map?(v)
+    c_address(v.p[0])
+  else
+    v
+  end
+end
+
+def found_byte(at, byte, n)
+  if n <= 0
+    NONE
+  elsif yuketsu::jiban::number_at(at, 1) == byte
+    some_of(at)
+  else
+    found_byte(at + 1, byte, n - 1)
   end
 end
 
@@ -2041,6 +2161,26 @@ test "the machine says what it is", {kind: :integration, allow: [:process]}
   assert length(cell_get(out).p[0]) == 1536
   assert cell_get(out).p[0][1024] > 0
   assert c_word("geteuid")() >= 0
+  assert c_word("getegid")() >= 0
+  draw = cell(zeros(16))
+  assert c_word("getentropy")(draw) == 0
+  assert cell_get(draw) != zeros(16)
+  assert refusal(() -> c_word("getentropy")(cell(zeros(257)))) == 5
+  place = text_put("abcd")
+  assert c_word("memset")(made("P", nil, 0, ["addr"], [place]), 122, 2) == place
+  assert text_at(place) == "zzcd"
+  assert c_word("=Ptr=-strchr")(place, 99).p[0].p == [place + 2]
+  assert c_word("strchr")(place, 0) == some_of(place + 4)
+  assert c_word("memchr")(place, 100, 3) == NONE
+  assert c_word("strstr")(place, "cd") == some_of(place + 2)
+  assert c_word("strstr")(place, "x") == NONE
+  assert c_word("=CSize=-strlen")(place).p == [4]
+  got = cell(NONE)
+  assert c_word("posix_memalign")(got, 64, 10) == 0
+  assert cell_get(got).p[0].p[0] % 64 == 0
+  c_word("free")(cell_get(got).p[0])
+  assert c_word("posix_memalign")(got, 3, 10) == 22
+  assert c_word("sched_yield")() == 0
   loads = cell(made("L", nil, 0, ["vals"], [[0.0, 0.0, 0.0]]))
   assert c_word("getloadavg")(loads, 3) == 3
   assert length(cell_get(loads).p[0]) == 3
@@ -2221,7 +2361,7 @@ test "joined sockets take two buffers from memory and a file's bytes, and the la
   assert take(3, cell_get(out)) == text_bytes("456")
   assert c_word("close")(ends[1]) == 0
   assert c_word("-sendfile")(file, ends[0], 0, size, 0, 0) == -1
-  place = c_word("__error")().p[0].p[0]
+  place = c_word("=Ptr=-__error")().p[0].p[0]
   assert yuketsu::jiban::number_at(place, 4) == 32
   assert map(c_word("close"), [ends[0], file]) == [0, 0]
 end
