@@ -5,7 +5,7 @@ madoguchi (窓口, the counter where calls arrive): the C library by its own nam
 """
 
 use("hizuke", [:rfc3339_of_ms])
-use("kazu", %i[abs min sum])
+use("kazu", %i[abs max min sum])
 use("moji", %i[after_first before_first pad_left])
 use("retsu", [:first])
 use("tsugiki/haken")
@@ -76,9 +76,29 @@ def c_failed(code)
   )
 end
 
+@doc """
+c_ready: wait until a number can be read, or written when `out`. A socket's own limit on the wait ends it as C does, with `EAGAIN`.
+"""
 def c_ready(fd, out)
-  if patient?(fd) and
-      waited_outside(() -> rested(fd, out, 0), (ms) -> rested(fd, out, ms)) != 0
+  if patient?(fd)
+    limit = yuketsu::sanbashi::limit_of(fd, out)
+    if limit.nil?
+      sure_of_wait(() -> rested(fd, out, 0), (ms) -> rested(fd, out, ms))
+    else
+      ends = now_ms + limit
+      sure_of_wait(
+        () -> rested(fd, out, 0) or now_ms >= ends,
+        (ms) -> rested(fd, out, min(ms, max(1, ends - now_ms)))
+      )
+      if not rested(fd, out, 0)
+        c_failed(EAGAIN)
+      end
+    end
+  end
+end
+
+def sure_of_wait(ready, rest)
+  if waited_outside(ready, rest) != 0
     c_failed(ECANCELED)
   end
 end
@@ -115,8 +135,23 @@ quiet: a C word whose declaration does not say it fails: it answers -1.
 """
 def quiet(f, xs)
   f(*xs)
-rescue :guest_fail as _
+rescue :guest_fail as e
+  cell_put(LAST_FAILURE, e.data.p[0])
   -1
+end
+
+LAST_FAILURE = cell(0)
+FAILURE_AT = cell(nil)
+
+@doc """
+failure_kept: where C keeps the number of the last failure: the address of four bytes that hold it now.
+"""
+def failure_kept()
+  if cell_get(FAILURE_AT).nil?
+    cell_put(FAILURE_AT, text_put("0000"))
+  end
+  yuketsu::jiban::number_put(cell_get(FAILURE_AT), 4, cell_get(LAST_FAILURE))
+  some_of(made("std.ffi.Ptr", nil, 0, ["addr"], [cell_get(FAILURE_AT)]))
 end
 
 @doc """
@@ -300,10 +335,10 @@ def fd_status(fd)
     c_failed(9)
   elsif h.nil?
     {kind: :char_device, mode: 400}
-  elsif h[:line] != nil
-    {kind: :pipe, mode: 384, size: there_now(fd)[1]}
-  elsif h[:wire] != nil
+  elsif h[:sock] != nil or h[:wire] != nil
     {kind: :socket, mode: 438}
+  elsif h[:lines] != nil
+    {kind: :pipe, mode: 384, size: there_now(fd)[1]}
   else
     status_or(h.path, true)
   end
@@ -568,7 +603,7 @@ def managed(fd, ask, arg)
       )
     )
   elsif ask == 4
-    if h != nil and (h[:line] != nil or h[:wire] != nil)
+    if h != nil and (h[:lines] != nil or h[:wire] != nil)
       sure(patient(fd, bit_and(arg, 4) == 0))
     end
     0
@@ -1068,7 +1103,17 @@ def stream_word(name)
       )
     end
   elsif name == "writev"
-    (fd, parts) -> written(fd, retsu::flat_map(parts, (p) -> p))
+    fn(fd, parts, *_)
+      bytes = if map?(parts)
+        append(
+          bytes_there(parts.p[0], parts.p[1]),
+          bytes_there(parts.p[2], parts.p[3])
+        )
+      else
+        retsu::flat_map(parts, (p) -> p)
+      end
+      written(fd, bytes)
+    end
   elsif name == "read"
     fn(fd, out, *asked)
       count = first(asked) or length(small_bytes(cell_get(out)))
@@ -1117,7 +1162,39 @@ end
 socket_word: the C words for sockets. A `sockaddr` is the parts of the guest's own struct.
 """
 def socket_word(name)
-  if name == "socket"
+  if name == "socketpair"
+    fn(family, kind, _, out)
+      ends = answered(yuketsu::sanbashi::joined_pair(family, kind))
+      cell_put(out, assoc(cell_get(out), :p, ends))
+      0
+    end
+  elsif name == "__error"
+    () -> failure_kept
+  elsif name == "sendfile"
+    poured_out
+  elsif name == "sendmsg"
+    fn(fd, message, flags)
+      if message.p[0] != 0 or message.p[6] != 0
+        missing("a `sendmsg` that names an address or carries more than bytes")
+      end
+      rows = range(message.p[4])
+      at = message.p[3]
+      socket_told(
+        fd,
+        retsu::flat_map(
+          rows,
+          fn(i)
+            bytes_there(
+              yuketsu::jiban::number_at(at + 16 * i, 8),
+              yuketsu::jiban::number_at(at + 16 * i + 8, 8)
+            )
+          end
+        ),
+        flags,
+        nil
+      )
+    end
+  elsif name == "socket"
     (family, kind, _) -> answered(yuketsu::sanbashi::opened_as(family, kind))
   elsif name == "bind"
     (fd, addr, _) -> sure(yuketsu::sanbashi::bound(fd, addr.p))
@@ -1142,16 +1219,22 @@ def socket_word(name)
   elsif name == "shutdown"
     (fd, how) -> sure(yuketsu::sanbashi::half_shut(fd, how))
   elsif name == "setsockopt"
-    fn(fd, level, option, value, _)
-      sure(yuketsu::sanbashi::option_put(fd, level, option, first(value.p)))
+    fn(fd, level, option, value, size)
+      v = first(value.p)
+      bytes = if list?(v)
+        take(size, v)
+      else
+        yuketsu::sanbashi::word_bytes(v, 4)
+      end
+      sure(yuketsu::sanbashi::option_put(fd, level, option, bytes))
     end
   elsif name == "getsockopt"
     fn(fd, level, option, value, size)
-      n = answered(yuketsu::sanbashi::option_at(fd, level, option))
+      word = answered(yuketsu::sanbashi::option_at(fd, level, option))
+      n = length(word)
       v = cell_get(value)
-      word = map((i) -> floor(n / expt(256, i)) % 256, range(4))
-      cell_put(value, assoc(v, :p, [append(word, drop(4, v.p[0]))]))
-      cell_put(size, assoc(cell_get(size), :p, [4]))
+      cell_put(value, assoc(v, :p, [append(word, drop(n, v.p[0]))]))
+      cell_put(size, assoc(cell_get(size), :p, [n]))
       0
     end
   elsif name == "send"
@@ -1168,6 +1251,48 @@ def socket_word(name)
       address_put(addr, size, r[1])
       r[0]
     end
+  end
+end
+
+def bytes_there(at, n)
+  map((i) -> yuketsu::jiban::number_at(at + i, 1), range(n))
+end
+
+@doc """
+poured_out: `sendfile` as Darwin has it: a file's bytes from a place into a socket, with the count that went in `size` even when it fails.
+"""
+def poured_out(file, fd, at, size, _, _)
+  want = cell_get(size)
+  cell_put(size, 0)
+  if yuketsu::sanbashi::socket_at(fd).nil?
+    c_failed(yuketsu::sanbashi::missing_socket(fd))
+  end
+  poured(
+    fd,
+    answered(
+      read_from(
+        file,
+        at,
+        if want == 0
+          HIGHEST
+        else
+          want
+        end
+      )
+    ),
+    size
+  )
+end
+
+HIGHEST = 9_223_372_036_854_775_807
+
+def poured(fd, bytes, size)
+  if length(bytes) > 0
+    n = socket_told(fd, bytes, 0, nil)
+    cell_put(size, cell_get(size) + n)
+    poured(fd, drop(n, bytes), size)
+  else
+    0
   end
 end
 
@@ -2065,6 +2190,40 @@ test "a text of C's comes back as an address where the declaration wants a C str
   assert c_word("unsetenv")("MADOGUCHI_X") == 0
   assert c_word("*-getenv")("MADOGUCHI_X") == NONE
   assert refusal(() -> c_word("setenv")("A=B", "1", 1)) == 22
+end
+
+test "joined sockets take two buffers from memory and a file's bytes, and the last failure stays to be read", {
+  kind: :integration,
+  allow: %i[filesystem network]
+}
+  pair = cell(made("UnixFdPair", nil, 0, %w[first second], [0, 0]))
+  assert c_word("socketpair")(1, 1, 0, pair) == 0
+  ends = cell_get(pair).p
+  at = text_put("abcde")
+  iov = made(
+    "NetIov2",
+    nil,
+    0,
+    %w[a_base a_len b_base b_len],
+    [at, 2, at + 3, 2]
+  )
+  assert c_word("writev")(ends[0], iov, 2) == 4
+  out = cell(zeros(8))
+  assert c_word("recv")(ends[1], out, 0) == 4
+  assert take(4, cell_get(out)) == text_bytes("abde")
+  path = "#{temp_dir("madoguchi")}/poured"
+  write_file(path, "0123456789")
+  file = c_word("open")(path, 0)
+  size = cell(3)
+  assert c_word("-sendfile")(file, ends[0], 4, size, 0, 0) == 0
+  assert cell_get(size) == 3
+  assert c_word("recv")(ends[1], out, 0) == 3
+  assert take(3, cell_get(out)) == text_bytes("456")
+  assert c_word("close")(ends[1]) == 0
+  assert c_word("-sendfile")(file, ends[0], 0, size, 0, 0) == -1
+  place = c_word("__error")().p[0].p[0]
+  assert yuketsu::jiban::number_at(place, 4) == 32
+  assert map(c_word("close"), [ends[0], file]) == [0, 0]
 end
 
 test "a copy of the program answers its own number, and leaves this one as it was", {

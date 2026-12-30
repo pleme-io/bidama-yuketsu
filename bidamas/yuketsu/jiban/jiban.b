@@ -369,6 +369,20 @@ def text_put(text)
   at
 end
 
+@doc """
+number_at: the whole number that `width` bytes of memory hold.
+"""
+def number_at(at, width)
+  peek(ground, at, width)
+end
+
+@doc """
+number_put: a whole number written in `width` bytes of memory.
+"""
+def number_put(at, width, n)
+  poke(ground, at, width, n)
+end
+
 def each_at(f, xs)
   reduce(
     fn(i, x)

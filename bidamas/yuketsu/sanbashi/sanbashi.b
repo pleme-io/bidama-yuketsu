@@ -4,13 +4,28 @@ sanbashi (桟橋, the pier where connections tie up): the sockets of the C libra
     address_text([16, 2, 20480, 16777343, []]) #=> "127.0.0.1:80"
 """
 
+use("kazu", %i[max sum])
 use("moji", %i[after_last before_last])
 use("retsu", [:first])
 use("shinsuu", %i[parse_int to_hex])
+use("tsugiki/nagare", [:missing])
 
 use(
   "tsugiki/yado",
-  %i[LATER TOO_LATE heard_from held keep numbered taken there_now told_to wired]
+  %i[
+    LATER
+    TOO_LATE
+    cut_off
+    heard_from
+    held
+    in_sight
+    keep
+    numbered
+    taken
+    there_now
+    told_to
+    wired
+  ]
 )
 
 V4 = 2
@@ -35,10 +50,26 @@ CONNECTED = 56
 UNCONNECTED = 57
 TIMED_OUT = 60
 
+REUSED = 512
+BROAD = 32
+HEARD_IN = 4102
+TOLD_IN = 4101
+ONLY_SIX = [41, 27]
+
 @doc """
-KEPT: the options that hold here: an address used again at once, no signal for a closed peer, and no wait to fill a packet.
+KEPT: the options that hold here: an address used again at once, a port that others may share, no signal for a closed peer, a send to everyone, a limit on a wait, IPv6 alone, no wait to fill a packet, and the wait to fill one, which here changes no byte.
 """
-KEPT = [[SOCKETS, 4], [SOCKETS, 4130], [6, 1]]
+KEPT = [
+  [SOCKETS, 4],
+  [SOCKETS, REUSED],
+  [SOCKETS, 4130],
+  [SOCKETS, BROAD],
+  [SOCKETS, HEARD_IN],
+  [SOCKETS, TOLD_IN],
+  ONLY_SIX,
+  [6, 1],
+  [6, 4]
+]
 
 @doc """
 opened_as: a new socket of a family and a kind, with nothing behind it.
@@ -72,6 +103,34 @@ def opened_as(family, kind)
     ]
   end
 end
+
+LOCAL = 1
+
+@doc """
+joined_pair: two sockets that are each other's other side, inside this program.
+
+    joined_pair(2, 1) #=> [45, []]
+"""
+def joined_pair(family, kind)
+  if family != LOCAL or kind != STREAM
+    [UNSUPPORTED, []]
+  else
+    sock = {
+      family:,
+      kind:,
+      state: :connected,
+      peer: UNNAMED,
+      options: {},
+      deaf: false
+    }
+    [0, tsugiki::yado::paired(sock)]
+  end
+end
+
+@doc """
+UNNAMED: the address of a socket that has no name, as its place in a program's own family.
+"""
+UNNAMED = "local:0"
 
 @doc """
 swapped: a 16-bit number with its two bytes changed over, which is a port on its way to or from the network.
@@ -123,6 +182,14 @@ address_parts: C's `sockaddr` for a `host:port`, with room for `room` bytes afte
 """
 def address_parts(text, room)
   host = before_last(text, ":")
+  if text == UNNAMED
+    [16, LOCAL, 0, 0, map((_) -> 0, range(room))]
+  else
+    numbered_parts(host, text, room)
+  end
+end
+
+def numbered_parts(host, text, room)
   port = swapped(to_int!(after_last(text, ":")))
   if starts_with?(host, "[")
     six = groups_of(replace(replace(host, "[", ""), "]", ""))
@@ -211,6 +278,10 @@ def bound(fd, parts)
     NO_FAMILY
   elsif s.state != :new
     INVALID
+  elsif parts[1] == V6 and
+      bytes_sum(option_at(fd, ONLY_SIX[0], ONLY_SIX[1])[1]) != 0 and
+      sum(parts[4]) == 0
+    missing("a socket at every IPv6 address that must not hear IPv4")
   else
     placed_at(fd, address_text(parts))
   end
@@ -308,7 +379,7 @@ def end_named(fd, far)
     [missing_socket(fd), nil]
   elsif far and s.peer.nil?
     [UNCONNECTED, nil]
-  elsif far
+  elsif far or s.family == LOCAL
     [0, s.peer]
   elsif s.state == :new
     [0, anywhere(s.family)]
@@ -332,7 +403,15 @@ def half_shut(fd, how)
     if how != 1
       noted(fd, [:deaf, true])
     end
-    if how != 0
+    if s.family == LOCAL
+      if how != 1
+        cut_off(fd, false)
+      end
+      if how != 0
+        cut_off(fd, true)
+      end
+      0
+    elsif how != 0
       wired(() -> tcp_close(held(fd).wire, :write))[0]
     else
       0
@@ -340,30 +419,79 @@ def half_shut(fd, how)
   end
 end
 
-def option_put(fd, level, name, value)
+def option_put(fd, level, name, bytes)
   s = socket_at(fd)
   if s.nil?
     missing_socket(fd)
-  elsif member?([level, name], KEPT)
-    noted(fd, [:options, assoc(s.options, "#{level}:#{name}", value)])
-    0
-  else
+  elsif not member?([level, name], KEPT)
     NO_OPTION
+  elsif [level, name] == ONLY_SIX and (s.family != V6 or s.state != :new)
+    INVALID
+  else
+    noted(fd, [:options, assoc(s.options, "#{level}:#{name}", bytes)])
+    0
   end
 end
 
+@doc """
+option_at: the bytes of an option, as C writes them.
+"""
 def option_at(fd, level, name)
   s = socket_at(fd)
   if s.nil?
-    [missing_socket(fd), 0]
+    [missing_socket(fd), []]
   elsif level == SOCKETS and name == 4103
-    [0, 0]
+    [0, word_bytes(0, 4)]
   elsif level == SOCKETS and name == 4104
-    [0, s.kind]
+    [0, word_bytes(s.kind, 4)]
   elsif member?([level, name], KEPT)
-    [0, get(s.options, "#{level}:#{name}") or 0]
+    [
+      0,
+      get(s.options, "#{level}:#{name}") or
+        word_bytes(
+          0,
+          if name == HEARD_IN or name == TOLD_IN
+            16
+          else
+            4
+          end
+        )
+    ]
   else
-    [NO_OPTION, 0]
+    [NO_OPTION, []]
+  end
+end
+
+@doc """
+word_bytes: a whole number as `width` bytes, the lowest first.
+
+    word_bytes(258, 4) #=> [2, 1, 0, 0]
+"""
+def word_bytes(n, width)
+  map((i) -> byte_of(n, i), range(width))
+end
+
+@doc """
+limit_of: how many milliseconds a socket's own option lets a read wait, or a write when `out`; nil when it says nothing.
+"""
+def limit_of(fd, out)
+  s = socket_at(fd)
+  bytes = if s != nil
+    get(
+      s.options,
+      if out
+        "#{SOCKETS}:#{TOLD_IN}"
+      else
+        "#{SOCKETS}:#{HEARD_IN}"
+      end
+    )
+  end
+  if bytes != nil
+    us = bytes_sum(take(8, bytes)) * 1_000_000 +
+      bytes_sum(take(4, drop(8, bytes)))
+    if us > 0
+      max(1, floor(us / 1000))
+    end
   end
 end
 
@@ -421,8 +549,7 @@ def heard_by(fd, n, look)
   elsif s.deaf
     [0, [], s.peer]
   elsif look
-    r = there_now(fd)
-    [r[0], take(n, held(fd).got), s.peer]
+    [there_now(fd)[0], in_sight(fd, n), s.peer]
   else
     r = heard_from(fd, n)
     [r[0], r[1], s.peer]
@@ -528,11 +655,38 @@ test "a number that is no socket, and an option that does not hold here, are ref
   assert opened_as(1, STREAM) == [NO_FAMILY, 0]
   s = opened_as(V6, STREAM)[1]
   assert bound(s, address_parts(HERE, 120)) == NO_FAMILY
-  assert option_put(s, SOCKETS, 4, 1) == 0
-  assert option_at(s, SOCKETS, 4) == [0, 1]
-  assert option_at(s, SOCKETS, 4104) == [0, STREAM]
-  assert option_put(s, SOCKETS, 32, 1) == NO_OPTION
+  assert option_put(s, SOCKETS, 4, word_bytes(1, 4)) == 0
+  assert option_at(s, SOCKETS, 4) == [0, [1, 0, 0, 0]]
+  assert option_at(s, SOCKETS, 4104) == [0, [STREAM, 0, 0, 0]]
+  assert option_put(s, SOCKETS, 4100, word_bytes(1, 4)) == NO_OPTION
+  assert option_put(s, 41, 27, word_bytes(1, 4)) == 0
+  four = opened_as(V4, STREAM)[1]
+  assert option_put(four, 41, 27, word_bytes(1, 4)) == INVALID
+  assert limit_of(s, false).nil?
+  half = append(word_bytes(0, 8), word_bytes(500_000, 8))
+  assert option_put(s, SOCKETS, HEARD_IN, half) == 0
+  assert limit_of(s, false) == 500
+  assert limit_of(s, true).nil?
+  assert option_at(s, SOCKETS, HEARD_IN) == [0, half]
   assert end_named(s, false) == [0, "[::]:0"]
+end
+
+test "a joined pair talks both ways, is looked at without loss, and ends one way at a time"
+  r = joined_pair(LOCAL, STREAM)
+  assert r[0] == 0
+  a = r[1][0]
+  b = r[1][1]
+  assert told(a, [1, 2, 3], nil) == [0, 3]
+  assert heard_by(b, 2, true) == [0, [1, 2], UNNAMED]
+  assert heard_by(b, 8, false) == [0, [1, 2, 3], UNNAMED]
+  assert end_named(a, true) == [0, UNNAMED]
+  assert take(2, address_parts(UNNAMED, 16)) == [16, LOCAL]
+  assert half_shut(a, 1) == 0
+  assert told(a, [1], nil)[0] == PIPE
+  assert heard_by(b, 8, false) == [0, [], UNNAMED]
+  assert told(b, [9], nil) == [0, 1]
+  assert heard_by(a, 8, false) == [0, [9], UNNAMED]
+  assert map(tsugiki::yado::shut, r[1]) == [0, 0]
 end
 
 test "an address goes to C's form and back"

@@ -245,23 +245,85 @@ piped: the two ends of a pipe inside this program, the one to read and the one t
 """
 def piped()
   line = cell({bytes: [], reads: 1, writes: 1})
-  map(
-    fn(side)
-      numbered(
-        {
-          path: "",
-          can: [to_s(side)],
-          at: 0,
-          line:,
-          side:,
-          port: nil,
-          waits: true,
-          got: []
-        }
-      )
-    end,
-    %i[reads writes]
+  map((side) -> line_end(assoc({}, side, line), nil), %i[reads writes])
+end
+
+@doc """
+line_end: a number for an end of a pipe, whose `lines` say what it reads and what it writes; `sock` when it stands for a socket.
+"""
+def line_end(lines, sock)
+  numbered(
+    {
+      path: "",
+      can: map((kv) -> to_s(kv[0]), map_entries(lines)),
+      at: 0,
+      lines:,
+      sock:,
+      port: nil,
+      waits: true,
+      got: []
+    }
   )
+end
+
+@doc """
+paired: two ends that read what the other writes, as a machine's pair of joined sockets.
+"""
+def paired(sock)
+  there = cell({bytes: [], reads: 1, writes: 1})
+  back = cell({bytes: [], reads: 1, writes: 1})
+  [
+    line_end({reads: back, writes: there}, sock),
+    line_end({reads: there, writes: back}, sock)
+  ]
+end
+
+@doc """
+line_of: the pipe an end reads from, or writes into when `out`; nil when it has none.
+
+    line_of({lines: {reads: 1}}, true).nil? #=> true
+"""
+def line_of(h, out)
+  get(
+    h.lines,
+    if out
+      :writes
+    else
+      :reads
+    end
+  )
+end
+
+@doc """
+counted: one more or one fewer number for each end of a pipe that this one holds.
+"""
+def counted(h, by)
+  map(
+    fn(kv)
+      l = cell_get(kv[1])
+      cell_put(kv[1], assoc(l, kv[0], get(l, kv[0]) + by))
+    end,
+    map_entries(h.lines)
+  )
+end
+
+@doc """
+cut_off: an end that no longer reads, or no longer writes when `out`, while its other way goes on.
+"""
+def cut_off(fd, out)
+  h = held(fd)
+  side = if out
+    :writes
+  else
+    :reads
+  end
+  counted({lines: assoc({}, side, get(h.lines, side))}, -1)
+  dead = if out
+    {bytes: [], reads: 0, writes: 1}
+  else
+    {bytes: [], reads: 1, writes: 0}
+  end
+  keep(fd, assoc(h, :lines, assoc(h.lines, side, cell(dead))))
 end
 
 def drawn(line, n)
@@ -306,7 +368,7 @@ wire_of: the open socket or pipe end of a number, nil when the number is a file 
 def wire_of(fd)
   carry
   h = held(fd)
-  if h != nil and (h[:wire] != nil or h[:line] != nil or h[:sock] != nil)
+  if h != nil and (h[:wire] != nil or h[:lines] != nil or h[:sock] != nil)
     h
   end
 end
@@ -322,9 +384,8 @@ doubled: another number for the same open file or end of a pipe, for a program t
 def doubled(fd)
   h = held(fd)
   if h != nil
-    if h[:line] != nil
-      l = cell_get(h.line)
-      cell_put(h.line, assoc(l, h.side, get(l, h.side) + 1))
+    if h[:lines] != nil
+      counted(h, 1)
     end
     numbered(assoc(h, :apart, true))
   end
@@ -357,9 +418,8 @@ def lent_to(body)
 end
 
 def lent(h)
-  if h[:line] != nil
-    l = cell_get(h.line)
-    cell_put(h.line, assoc(l, h.side, get(l, h.side) + 1))
+  if h[:lines] != nil
+    counted(h, 1)
   end
   assoc(h, :lent, true)
 end
@@ -410,13 +470,13 @@ def fed?(row)
   end
   bytes = if h.nil?
     []
-  elsif h[:line] != nil
-    take(CHUNK, cell_get(h.line).bytes)
+  elsif h[:lines] != nil
+    take(CHUNK, cell_get(line_of(h, false)).bytes)
   else
     read_from(row.fd, h.at, CHUNK)[1]
   end
   if length(bytes) == 0
-    if h != nil and h[:line] != nil and cell_get(h.line).writes > 0
+    if h != nil and h[:lines] != nil and cell_get(line_of(h, false)).writes > 0
       true
     else
       carried_out(row)
@@ -428,8 +488,8 @@ def fed?(row)
     elsif n[1] == 0
       true
     else
-      if h[:line] != nil
-        drawn(h.line, n[1])
+      if h[:lines] != nil
+        drawn(line_of(h, false), n[1])
       else
         keep(row.fd, assoc(h, :at, h.at + n[1]))
       end
@@ -442,8 +502,8 @@ def drained?(row)
   h = if row.fd != nil
     held(row.fd)
   end
-  l = if h != nil and h[:line] != nil
-    cell_get(h.line)
+  l = if h != nil and h[:lines] != nil
+    cell_get(line_of(h, true))
   end
   room = if l.nil?
     CHUNK
@@ -462,7 +522,7 @@ def drained?(row)
       true
     else
       if l != nil
-        filled(h.line, r[1][0])
+        filled(line_of(h, true), r[1][0])
       elsif h != nil
         write_next(row.fd, r[1][0])
       elsif row.fd != nil
@@ -527,9 +587,9 @@ def heard_from(fd, n)
   elsif length(h.got) > 0
     keep(fd, assoc(h, :got, drop(n, h.got)))
     [0, take(n, h.got)]
-  elsif h[:line] != nil
+  elsif h[:lines] != nil
     if may?(h, "reads")
-      drawn(h.line, n)
+      drawn(line_of(h, false), n)
     else
       [BAD_FILE, []]
     end
@@ -558,12 +618,28 @@ def there_now(fd)
   h = wire_of(fd)
   if h.nil?
     [BAD_FILE, 0]
-  elsif h[:line] != nil
-    [0, length(cell_get(h.line).bytes)]
+  elsif h[:lines] != nil
+    [0, length(cell_get(line_of(h, false)).bytes)]
   else
     r = heard_from(fd, 65536)
     keep(fd, assoc(h, :got, r[1]))
     [0, length(r[1])]
+  end
+end
+
+@doc """
+in_sight: at most `n` of the bytes that `there_now` counts, which stay where they are.
+
+    in_sight(99, 4) #=> []
+"""
+def in_sight(fd, n)
+  h = wire_of(fd)
+  if h.nil?
+    []
+  elsif h[:lines] != nil
+    take(n, cell_get(line_of(h, false)).bytes)
+  else
+    take(n, h.got)
   end
 end
 
@@ -577,9 +653,9 @@ def put_on(fd, bytes)
   h = wire_of(fd)
   if h.nil?
     [BAD_FILE, 0]
-  elsif h[:line] != nil
+  elsif h[:lines] != nil
     if may?(h, "writes")
-      filled(h.line, bytes)
+      filled(line_of(h, true), bytes)
     else
       [BAD_FILE, 0]
     end
@@ -602,11 +678,13 @@ def rested(fd, out, ms)
   h = wire_of(fd)
   if h.nil? or length(h.got) > 0 and not out
     true
-  elsif h[:line] != nil
-    if not flows?(h.line, out) and ms > 0
+  elsif h[:lines] != nil and line_of(h, out).nil?
+    true
+  elsif h[:lines] != nil
+    if not flows?(line_of(h, out), out) and ms > 0
       sleep_ms(ms)
     end
-    flows?(h.line, out)
+    flows?(line_of(h, out), out)
   elsif h[:wire].nil?
     true
   else
@@ -647,8 +725,10 @@ def ended?(fd, out)
   h = wire_of(fd)
   if h.nil?
     false
-  elsif h[:line] != nil
-    l = cell_get(h.line)
+  elsif h[:lines] != nil and line_of(h, out).nil?
+    false
+  elsif h[:lines] != nil
+    l = cell_get(line_of(h, out))
     if out
       l.reads == 0
     else
@@ -805,9 +885,8 @@ def shut(fd)
   else
     if h[:wire] != nil and h[:lent].nil?
       tcp_close(h.wire)
-    elsif h[:line] != nil
-      l = cell_get(h.line)
-      cell_put(h.line, assoc(l, h.side, get(l, h.side) - 1))
+    elsif h[:lines] != nil
+      counted(h, -1)
     end
     cell_put(OPEN, {held: dissoc(t.held, fd)})
     carry
@@ -1166,6 +1245,23 @@ WORDS = {
   "host_net_waits" => patient?,
   "host_net_live" => (fd) -> wire_of(fd) != nil
 }
+
+test "a pair's two ends each read what the other writes, and one way can end alone"
+  ends = paired(nil)
+  assert told_to(ends[0], [1, 2]) == [0, 2]
+  assert told_to(ends[1], [3]) == [0, 1]
+  assert heard_from(ends[1], 8) == [0, [1, 2]]
+  assert heard_from(ends[0], 8) == [0, [3]]
+  assert heard_from(ends[0], 8) == [LATER, []]
+  cut_off(ends[0], true)
+  assert heard_from(ends[1], 8) == [0, []]
+  assert told_to(ends[0], [1]) == [BROKEN, 0]
+  assert told_to(ends[1], [4]) == [0, 1]
+  assert heard_from(ends[0], 8) == [0, [4]]
+  assert shut(ends[0]) == 0
+  assert told_to(ends[1], [5]) == [BROKEN, 0]
+  assert shut(ends[1]) == 0
+end
 
 test "a file is written, read back by number and removed"
   dir = temp_dir("yado")
