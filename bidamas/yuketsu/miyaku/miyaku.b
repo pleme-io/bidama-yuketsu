@@ -94,6 +94,33 @@ def for_loop(xs, body, other)
   walked(xs, 0, length(xs), body, other)
 end
 
+@doc """
+count_loop: a loop over whole numbers that holds no list of them; `to` may be the largest a `u64` holds.
+"""
+def count_loop(from, to, closed, body, other)
+  stop = if to < 0 and from >= 0
+    9_223_372_036_854_775_807
+  elsif closed
+    to + 1
+  else
+    to
+  end
+  counted(from, stop, body, other)
+end
+
+def counted(i, n, body, other)
+  if i >= n
+    other()
+  else
+    t = turn(() -> body(i), false)
+    if t[0]
+      t[1]
+    else
+      counted(i + 1, n, body, other)
+    end
+  end
+end
+
 def walked(xs, i, n, body, other)
   if i >= n
     other()
@@ -1719,7 +1746,7 @@ def intrinsic(name, ts, xs)
     type_mark(name, last(ts))
   elsif name == "current_tid"
     1
-  elsif name == "volatile_zero_bytes" or name == "volatile_zero"
+  elsif member?(name, %w[volatile_zero_bytes volatile_zero volatile_zero_slice])
     cell_put(a, map((_) -> 0, cell_get(a)))
     nil
   elsif name == "try_crypto_sha1_blocks" or name == "try_crypto_sha256_blocks"
@@ -2358,6 +2385,7 @@ def words()
     "looped" => looped,
     "while-loop" => while_loop,
     "for-loop" => for_loop,
+    "count-loop" => count_loop,
     "each-of" => each_of,
     "edited" => edited,
     "after" => after,

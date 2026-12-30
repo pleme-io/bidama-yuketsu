@@ -29,6 +29,7 @@ use("yuketsu/sunpou", [:room])
 PRELUDE = unlines(
   [
     "namespace std",
+    "@derive(Ord, Hash)",
     "pub enum Option<T> { None, Some { value: T } }",
     "pub enum Result<T, E> { Ok { value: T }, Err { error: E } }",
     "pub enum Ordering { Less, Equal, Greater }",
@@ -319,6 +320,7 @@ def program(its, finder)
     count: cell(0),
     guesses: cell(0),
     wraps: cell(false),
+    faults: cell([]),
     fallible: cell(false),
     asked: cell({}),
     seen: cell({}),
@@ -582,10 +584,11 @@ def low_plain(c, env, e, want)
   elsif k == :try
     try_expr(c, env, e, want)
   elsif k == :result
-    v = low(c, env, e.e, arg(want, 0))
+    ran = faulted(c, () -> low(c, env, e.e, arg(want, 0)))
+    v = ran[0]
     [
       call_rt("as-result", [thunk(v[0])]),
-      ty("std.Result", [v[1], arg(want, 1)])
+      ty("std.Result", [v[1], either(arg(want, 1), ran[1])])
     ]
   elsif k == :set
     [assign(c, env, e), UNIT]
@@ -618,7 +621,9 @@ def low_plain(c, env, e, want)
     cell_put(env["#leaves"], true)
     [call_rt("leave", [value_or_unit(c, env, e.e, env["#ret"])[0]]), NEVER]
   elsif k == :fail
-    [call_rt("fail", [low(c, env, e.e, env["#fails"])[0]]), NEVER]
+    v = low(c, env, e.e, env["#fails"])
+    noted_fault(c, v[1])
+    [call_rt("fail", [v[0]]), NEVER]
   elsif k == :assert
     [call_rt("assert-true", [low(c, env, e.e, BOOL)[0], "assert"]), UNIT]
   elsif k == :provide
@@ -1755,9 +1760,35 @@ def bare(e)
 end
 
 @doc """
-passed: a call form built from its arguments, each lowered for its parameter, with the ones lent for writing.
+passed: the call `build` makes of its arguments. A quote grows the builder in reach, so it is worked out before an argument that reads that builder.
 """
 def passed(c, env, args, wants, modes, build)
+  quotes = filter((i) -> i > 0 and args[i].k == :quote, range(length(args)))
+  if length(quotes) > 0
+    i = first(quotes)
+    r = low(c, env, args[i], nil)
+    s = fresh(c, "q")
+    let_in(
+      s,
+      r[0],
+      passed(
+        c,
+        env,
+        yuketsu::miyaku::with_index(args, i, {k: :low, r: [s, r[1]]}),
+        wants,
+        modes,
+        build
+      )
+    )
+  else
+    passed_plain(c, env, args, wants, modes, build)
+  end
+end
+
+@doc """
+passed_plain: a call form built from its arguments, each lowered for its parameter, with the ones lent for writing.
+"""
+def passed_plain(c, env, args, wants, modes, build)
   at = filter(
     (i) -> args[i].k == :mut or i < length(modes) and modes[i] == "mut",
     range(length(args))
@@ -1900,6 +1931,37 @@ def self_types(c, tf, given)
     bound
   else
     given
+  end
+end
+
+@doc """
+rule_of: the rule of a refined type, `T.holds`, as a word that answers whether a value keeps it.
+"""
+def rule_of(c, env, p)
+  full = if last(split(p, ".")) == "holds"
+    resolve(c, :types, ns_of(env), butlast_name(p))
+  end
+  d = if full != nil
+    get(tables(c, :types), full)
+  end
+  if d != nil and d.k == :type and d[:holds] != nil
+    keep(
+      c,
+      :fns,
+      "#{full}.holds",
+      {
+        k: :fn,
+        name: "holds",
+        ns: d.ns,
+        tparams: [],
+        params: [{name: "self", type: d.type, mode: nil, default: nil}],
+        ret: BOOL,
+        checks: [],
+        attrs: [],
+        body: {k: :block, body: [d.holds]}
+      }
+    )
+    "#{full}.holds"
   end
 end
 
@@ -2170,7 +2232,7 @@ def user_call(c, env, f, args, targs, want)
     fn(acc, i)
       v = acc[0]
       a = bare(all[i])
-      if length(d.tparams) == 0 or a.k == :closure or a.k == :make
+      if length(d.tparams) == 0 or a.k == :closure or a.k == :make and a.of.nil?
         [v, append(acc[1], [all[i]])]
       else
         r = low(c, env, a, settle(c, d.ns, d.params[i].type, v))
@@ -2216,7 +2278,41 @@ def user_call(c, env, f, args, targs, want)
     end
   )
   cell_put(c.fallible, fails?(d))
+  retsu::flat_map(
+    filter((k) -> k.kind == "fails", value_or(d[:checks], [])),
+    fn(k)
+      map(
+        (t) -> noted_fault(c, settle(c, d.ns, t, vars)),
+        value_or(k[:types], [])
+      )
+    end
+  )
   [form, ret]
+end
+
+def noted_fault(c, t)
+  if known?(t)
+    cell_put(c.faults, append(cell_get(c.faults), [t]))
+  end
+end
+
+@doc """
+faulted: what `run` lowers, with the one type it can fail with, or nil when it has none or several.
+"""
+def faulted(c, run)
+  before = cell_get(c.faults)
+  cell_put(c.faults, [])
+  r = run()
+  seen = cell_get(c.faults)
+  cell_put(c.faults, before)
+  same = length(seen) > 0 and
+    length(filter((t) -> type_text(t) != type_text(first(seen)), seen)) == 0
+  [
+    r,
+    if same
+      first(seen)
+    end
+  ]
 end
 
 def self_bound(d, vars, c)
@@ -2453,7 +2549,9 @@ def output_fn(c, env, p)
     resolve(c, :types, ns_of(env), owner)
   end
   key = "#{to_s(t)}.#{last(split(p, "."))}"
-  if t != nil and
+  if t != nil and rule_of(c, env, p) != nil
+    key
+  elsif t != nil and
       (
         get(tables(c, :fns), key) != nil or
         derived_fn?(c, t, last(split(p, ".")))
@@ -2462,7 +2560,7 @@ def output_fn(c, env, p)
   end
 end
 
-NATIVE = %w[std.Eq std.Ord std.Hash std.Show std.Default std.Copy std.Clone]
+NATIVE = %w[std.Eq std.Default std.Copy std.Clone]
 
 @doc """
 derives_of: the traits a type derives through a deriver written in Blood, by full name.
@@ -2499,15 +2597,22 @@ def path_words(e)
 end
 
 def derived_fn?(c, target, name)
-  trait = find(
-    derives_of(c, target),
-    fn(t)
-      tr = get(tables(c, :traits), t)
-      at = find(tr.attrs, (a) -> a.name == "deriver")
-      any?((m) -> m.name == name, tr.members) or
-        any?((a) -> a.k == :label and a.name == "outputs", at.args)
-    end
+  traits = derives_of(c, target)
+  own = find(
+    traits,
+    (t) -> any?((m) -> m.name == name, get(tables(c, :traits), t).members)
   )
+  trait = if own != nil
+    own
+  else
+    find(
+      traits,
+      fn(t)
+        at = find(get(tables(c, :traits), t).attrs, (a) -> a.name == "deriver")
+        any?((a) -> a.k == :label and a.name == "outputs", at.args)
+      end
+    )
+  end
   mark = "#{target}|#{to_s(trait)}"
   before = get(cell_get(c.derived), mark)
   if string?(before)
@@ -3930,9 +4035,10 @@ def ask(c, env, e, want)
 end
 
 def try_expr(c, env, e, want)
-  b = low(c, env, e.body, want)
+  ran = faulted(c, () -> low(c, env, e.body, want))
+  b = ran[0]
   x = fresh(c, "e")
-  r = arms(c, env, x, nil, e.arms, call_rt("fail", [x]), either(want, b[1]))
+  r = arms(c, env, x, ran[1], e.arms, call_rt("fail", [x]), either(want, b[1]))
   [call_rt("guarded", [thunk(b[0]), fun_of([x], r[0])]), either(b[1], r[1])]
 end
 
@@ -4024,9 +4130,21 @@ def for_expr(c, env, e, want)
       low(c, env, e.other, want)
     end
     if cell_get(env2["#hops"])
-      [call_rt("for-loop", [s[0], f, thunk(other[0])]), either(want, other[1])]
+      [
+        if e.source.k == :range
+          call_rt("count-loop", append(rest(s[0]), [f, thunk(other[0])]))
+        else
+          call_rt("for-loop", [s[0], f, thunk(other[0])])
+        end,
+        either(want, other[1])
+      ]
     else
-      [[sym("begin"), call_rt("each-of", [s[0], f]), other[0]], other[1]]
+      walk = if e.source.k == :range
+        call_rt("count-loop", append(rest(s[0]), [f, thunk(nil)]))
+      else
+        call_rt("each-of", [s[0], f])
+      end
+      [[sym("begin"), walk, other[0]], other[1]]
     end
   end
 end

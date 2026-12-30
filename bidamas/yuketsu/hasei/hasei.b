@@ -720,7 +720,7 @@ def def_row(w, full, d, trait)
       "Trait",
       [["fns", map((m) -> signature(w, trait, m), trait.members)]]
     )
-  elsif d.nil? or full == "std.Option" or full == "std.Result"
+  elsif d.nil? or full != w.target and member?(full, %w[std.Option std.Result])
     case_of("std.meta.DefShape", "Other", [])
   elsif d.k == :struct
     case_of(
@@ -1095,7 +1095,9 @@ def has_it?(w, _ns, trait, row)
     holds_trait?(w.c, ty("Vec", []), trait)
   elsif row.v == "Tuple"
     holds_trait?(w.c, ty("()", row.p[0]), trait)
-  elsif row.v == "SelfType"
+  elsif row.v == "Unit"
+    holds_trait?(w.c, ty("()", []), trait)
+  elsif row.v == "SelfType" or row.v == "Param"
     true
   else
     false
@@ -1165,6 +1167,8 @@ def planned(_c, d, target, t, sc, plan)
   end
 end
 
+WRAPS = [{name: "overflow", args: [{k: :id, n: "wrap"}]}]
+
 def written(w, d, target, t, f)
   name = field_of(f, "name")
   m = find(t.members, (x) -> x.name == name)
@@ -1175,7 +1179,17 @@ def written(w, d, target, t, f)
   body = expr_node(known, w.exprs[field_of(f, "body").p[0]])
   [
     "#{target}.#{name}",
-    routine(m, t.ns, target, value_or(d[:params], []), braced(body))
+    routine(
+      if field_of(f, "overflow").v == "Wrap"
+        assoc(m, :attrs, WRAPS)
+      else
+        m
+      end,
+      t.ns,
+      target,
+      value_or(d[:params], []),
+      braced(body)
+    )
   ]
 end
 
