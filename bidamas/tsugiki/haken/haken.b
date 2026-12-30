@@ -97,7 +97,7 @@ def told_off(which, sign)
     0
   elsif which > 0 and here.nil?
     NO_CHILD
-  elsif exec_ok?("/bin/kill", "-#{sign}", "--", to_s(which))
+  elsif exec_ok?("sh", "-c", "kill -#{sign} -- #{which}")
     0
   elsif here != nil
     0

@@ -21,6 +21,7 @@ TOO_BIG = 27
 WIDEST_GAP = 268_435_456
 NOT_EMPTY = 66
 BROKEN = 32
+UNJOINED = 57
 PIPE_ROOM = 65536
 LATER = -1
 TOO_LATE = -2
@@ -161,13 +162,58 @@ why_of: the system error number that a refused network word names; `TOO_LATE` wh
 """
 def why_of(said)
   if includes(said, "(os error ")
-    to_int(before_first(after_first(said, "(os error "), ")"))
+    n = to_int(before_first(after_first(said, "(os error "), ")"))
+    if LINUX
+      get(DARWIN, n) or n
+    else
+      n
+    end
   elsif includes(said, "timed out")
     TOO_LATE
   else
     IO_FAULT
   end
 end
+
+LINUX = is_dir?("/proc/self")
+
+@doc """
+DARWIN: Linux's error numbers that Darwin gives another number; a guest here always sees Darwin's.
+"""
+DARWIN = {
+  11 => 35,
+  35 => 11,
+  36 => 63,
+  38 => 78,
+  39 => 66,
+  40 => 62,
+  71 => 100,
+  75 => 84,
+  84 => 92,
+  88 => 38,
+  89 => 39,
+  90 => 40,
+  91 => 41,
+  92 => 42,
+  93 => 43,
+  95 => 45,
+  97 => 47,
+  98 => 48,
+  99 => 49,
+  100 => 50,
+  101 => 51,
+  103 => 53,
+  104 => 54,
+  105 => 55,
+  106 => 56,
+  107 => 57,
+  110 => 60,
+  111 => 61,
+  112 => 64,
+  113 => 65,
+  114 => 37,
+  115 => 36
+}
 
 def wired(f)
   [0, f()]
@@ -240,12 +286,12 @@ def flows?(line, out)
 end
 
 @doc """
-wire_of: the open socket or pipe end of a number, nil when the number is a file or nothing.
+wire_of: the open socket or pipe end of a number, nil when the number is a file or nothing. A socket that is not joined to anything yet has no wire.
 """
 def wire_of(fd)
   carry
   h = held(fd)
-  if h != nil and (h[:wire] != nil or h[:line] != nil)
+  if h != nil and (h[:wire] != nil or h[:line] != nil or h[:sock] != nil)
     h
   end
 end
@@ -438,6 +484,8 @@ def heard_from(fd, n)
     else
       [BAD_FILE, []]
     end
+  elsif h[:wire].nil?
+    [UNJOINED, []]
   else
     r = wired(() -> [tcp_read(h.wire, n)])
     if r[0] != 0
@@ -486,6 +534,8 @@ def put_on(fd, bytes)
     else
       [BAD_FILE, 0]
     end
+  elsif h[:wire].nil?
+    [UNJOINED, 0]
   else
     r = wired(() -> tcp_write(h.wire, bytes))
     if r[0] == 0
@@ -508,6 +558,8 @@ def rested(fd, out, ms)
       sleep_ms(ms)
     end
     flows?(h.line, out)
+  elsif h[:wire].nil?
+    true
   else
     side = if out
       :write
@@ -927,7 +979,7 @@ def ran(program, args, dir, vars, alone, limit)
     asked
   else
     append(
-      ["/usr/bin/env"],
+      ["env"],
       append(
         append(
           if alone

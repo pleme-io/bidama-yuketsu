@@ -6,12 +6,14 @@
     "name": "yuketsu",
     "version": "0.1.0",
     "needs": {
+      "hizuke": "^0.1.0",
       "junjo": "^0.1.0",
       "kazu": "^0.1.0",
       "moji": "^0.1.0",
       "retsu": "^0.1.0",
       "seikika": "^0.1.0",
       "settei": "^0.1.0",
+      "shinsuu": "^0.1.0",
       "tsugiki": "^0.1.0",
       "umu": "^0.1.0"
     },

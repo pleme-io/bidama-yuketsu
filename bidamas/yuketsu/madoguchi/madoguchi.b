@@ -4,6 +4,7 @@ madoguchi (窓口, the counter where calls arrive): the C library by its own nam
     c_word("labs")(-3) #=> 3
 """
 
+use("hizuke", [:rfc3339_of_ms])
 use("kazu", %i[abs min sum])
 use("moji", %i[after_first before_first pad_left])
 use("retsu", [:first])
@@ -50,6 +51,7 @@ use(
 use("yuketsu/jiban", [:text_at])
 use("yuketsu/junban", [:waited_outside])
 use("yuketsu/miyaku", [:made])
+use("yuketsu/sanbashi")
 
 EAGAIN = 35
 ECANCELED = 89
@@ -95,6 +97,7 @@ def c_word(name)
       signal_word(name) or
       file_word(name) or
       path_word(name) or
+      socket_word(name) or
       child_word(name) or
       machine_word(name)
   end
@@ -248,7 +251,7 @@ with_mode: give what was just made its permission bits, when the machine would n
 def with_mode(path, mode, plain)
   wants = bit_and(mode, bit_not(cell_get(UMASK)))
   if wants != plain
-    told_by(1, "/bin/chmod", octal(wants), path)
+    told_by(1, "chmod", octal(wants), path)
   end
   0
 end
@@ -329,7 +332,7 @@ def stamped(path, times, follow)
         else
           ["-d", "#{clock_text(seconds)}.#{pad_left(to_s(part), 9, "0")}Z"]
         end
-        told_by(1, "/usr/bin/touch", *append(words, append(at, [path])))
+        told_by(1, "touch", *append(words, append(at, [path])))
       end
     end,
     [["-a", times.p[0]], ["-m", times.p[1]]]
@@ -338,17 +341,7 @@ def stamped(path, times, follow)
 end
 
 def clock_text(seconds)
-  trim(
-    exec_capture(
-      "/bin/date",
-      "-u",
-      "-j",
-      "-f",
-      "%s",
-      to_s(seconds),
-      "+%Y-%m-%dT%H:%M:%S"
-    ).stdout
-  )
+  before_first(rfc3339_of_ms(seconds * 1000), ".")
 end
 
 def file_word(name)
@@ -427,7 +420,7 @@ def file_word(name)
       if held(fd).nil?
         c_failed(9)
       end
-      told_by(1, "/bin/chmod", octal(bit_and(mode, 4095)), held(fd).path)
+      told_by(1, "chmod", octal(bit_and(mode, 4095)), held(fd).path)
     end
   elsif name == "flock"
     locked_whole
@@ -620,13 +613,13 @@ def path_word(name)
     fn(path, mode)
       at = text_path(path)
       status_or(at, true)
-      told_by(1, "/bin/chmod", octal(bit_and(mode, 4095)), at)
+      told_by(1, "chmod", octal(bit_and(mode, 4095)), at)
     end
   elsif name == "mkfifo"
     fn(path, mode)
       at = text_path(path)
       free(at)
-      told_by(2, "/usr/bin/mkfifo", at)
+      told_by(2, "mkfifo", at)
       with_mode(at, mode, 420)
     end
   elsif name == "umask"
@@ -676,7 +669,7 @@ def linked(from, to, follow)
   free(to)
   told_by(
     1,
-    "/bin/ln",
+    "ln",
     if follow
       "-L"
     else
@@ -689,7 +682,7 @@ end
 
 def pointed(target, path)
   free(path)
-  told_by(13, "/bin/ln", "-s", target, path)
+  told_by(13, "ln", "-s", target, path)
 end
 
 def link_read(path, out)
@@ -699,7 +692,7 @@ def link_read(path, out)
   old = cell_get(out)
   bytes = take(
     length(old),
-    text_bytes(exec_capture("/usr/bin/readlink", "-n", path).stdout)
+    text_bytes(exec_capture("readlink", "-n", path).stdout)
   )
   cell_put(out, append(bytes, drop(length(bytes), old)))
   length(bytes)
@@ -710,7 +703,7 @@ def reachable(path, mode)
   map(
     fn(kv)
       if bit_and(mode, kv[0]) != 0
-        told_by(13, "/bin/test", kv[1], path)
+        told_by(13, "test", kv[1], path)
       end
     end,
     [[4, "-r"], [2, "-w"], [1, "-x"]]
@@ -1023,16 +1016,8 @@ def stream_word(name)
       if r[0] != 0
         c_failed(r[0])
       end
-      old = cell_get(out)
-      new = append(r[1], drop(length(r[1]), small_bytes(old)))
-      cell_put(
-        out,
-        if map?(old)
-          assoc(old, :p, new)
-        else
-          new
-        end
-      )
+      old = small_bytes(cell_get(out))
+      bytes_put(out, append(r[1], drop(length(r[1]), old)))
       length(r[1])
     end
   elsif name == "kqueue"
@@ -1061,6 +1046,115 @@ def stream_word(name)
         r[1]
       end
     end
+  end
+end
+
+@doc """
+socket_word: the C words for sockets. A `sockaddr` is the parts of the guest's own struct.
+"""
+def socket_word(name)
+  if name == "socket"
+    (family, kind, _) -> sure(yuketsu::sanbashi::opened_as(family, kind))
+  elsif name == "bind"
+    (fd, addr, _) -> done(yuketsu::sanbashi::bound(fd, addr.p))
+  elsif name == "listen"
+    (fd, _) -> done(yuketsu::sanbashi::listening_at(fd))
+  elsif name == "accept"
+    fn(fd, addr, size)
+      c_ready(fd, false)
+      r = yuketsu::sanbashi::met(fd)
+      sure([r[0], nil])
+      address_put(addr, size, r[2])
+      r[1]
+    end
+  elsif name == "connect"
+    (fd, addr, _) -> done(yuketsu::sanbashi::reached(fd, addr.p))
+  elsif name == "getsockname" or name == "getpeername"
+    fn(fd, addr, size)
+      there = sure(yuketsu::sanbashi::end_named(fd, name == "getpeername"))
+      address_put(addr, size, there)
+      0
+    end
+  elsif name == "shutdown"
+    (fd, how) -> done(yuketsu::sanbashi::half_shut(fd, how))
+  elsif name == "setsockopt"
+    fn(fd, level, option, value, _)
+      done(yuketsu::sanbashi::option_put(fd, level, option, first(value.p)))
+    end
+  elsif name == "getsockopt"
+    fn(fd, level, option, value, size)
+      n = sure(yuketsu::sanbashi::option_at(fd, level, option))
+      v = cell_get(value)
+      word = map((i) -> floor(n / expt(256, i)) % 256, range(4))
+      cell_put(value, assoc(v, :p, [append(word, drop(4, v.p[0]))]))
+      cell_put(size, assoc(cell_get(size), :p, [4]))
+      0
+    end
+  elsif name == "send"
+    (fd, data, flags) -> socket_told(fd, data, flags, nil)
+  elsif name == "sendto"
+    fn(fd, data, flags, addr, _)
+      socket_told(fd, data, flags, yuketsu::sanbashi::address_text(addr.p))
+    end
+  elsif name == "recv"
+    (fd, out, flags) -> socket_heard(fd, out, flags)[0]
+  elsif name == "recvfrom"
+    fn(fd, out, flags, addr, size)
+      r = socket_heard(fd, out, flags)
+      address_put(addr, size, r[1])
+      r[0]
+    end
+  end
+end
+
+def done(code)
+  sure([code, 0])
+end
+
+PEEK = 2
+AT_ONCE = 128
+
+def socket_ready(fd, out, flags)
+  if bit_and(flags, AT_ONCE) == 0
+    c_ready(fd, out)
+  end
+end
+
+def socket_told(fd, data, flags, there)
+  socket_ready(fd, true, flags)
+  sure(yuketsu::sanbashi::told(fd, small_bytes(data), there))
+end
+
+def socket_heard(fd, out, flags)
+  socket_ready(fd, false, flags)
+  old = small_bytes(cell_get(out))
+  r = yuketsu::sanbashi::heard_by(fd, length(old), bit_and(flags, PEEK) != 0)
+  sure([r[0], nil])
+  bytes_put(out, append(r[1], drop(length(r[1]), old)))
+  [length(r[1]), r[2]]
+end
+
+def bytes_put(out, bytes)
+  old = cell_get(out)
+  cell_put(
+    out,
+    if map?(old)
+      assoc(old, :p, bytes)
+    else
+      bytes
+    end
+  )
+end
+
+@doc """
+address_put: an address written in the guest's `sockaddr`, with its length beside it. No address leaves both as they are.
+"""
+def address_put(addr, size, text)
+  if text != nil
+    v = cell_get(addr)
+    parts = yuketsu::sanbashi::address_parts(text, length(v.p[4]))
+    cell_put(addr, assoc(v, :p, parts))
+    cell_put(size, assoc(cell_get(size), :p, [parts[0]]))
   end
 end
 
@@ -1194,23 +1288,21 @@ def machine_word(name)
     end
   elsif name == "getloadavg"
     fn(out, n)
-      loads = map(
-        to_float,
-        take(
-          3,
-          moji::words(
-            replace(
-              replace(said_by("sysctl", "-n", "vm.loadavg"), "{", ""),
-              "}",
-              ""
-            )
-          )
-        )
-      )
+      loads = map(to_float, take(3, moji::words(busy_text)))
       v = cell_get(out)
       cell_put(out, assoc(v, :p, [append(take(n, loads), drop(n, v.p[0]))]))
       n
     end
+  end
+end
+
+LOADS = "/proc/loadavg"
+
+def busy_text()
+  if path_exists(LOADS)
+    bytes_text(read_bytes(LOADS))
+  else
+    replace(replace(said_by("sysctl", "-n", "vm.loadavg"), "{", ""), "}", "")
   end
 end
 
