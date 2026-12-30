@@ -87,12 +87,12 @@ pub layer std.sys.Net.Live: std.sys.Net {
         n
     }
     fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
-        let both: Vec<u8> = []
-        for x in a { both.push(x) }
-        for x in b { both.push(x) }
+        let both: std.bytes.Bytes = std.bytes.Bytes.new()
+        both.push_bytes(net_piece(a, 0))
+        if a.len == both.len() { both.push_bytes(net_piece(b, 0)) }
         if both.len() == 0 { return 0 }
         net_ready(fd.raw, true)?
-        let (code, n) = host_net_write(fd.raw, both)
+        let (code, n) = host_net_write(fd.raw, both.view_of())
         net_checked(code, "")?
         if n == 0 { fail std.sys.io_of(std.os.EAGAIN, "") }
         n

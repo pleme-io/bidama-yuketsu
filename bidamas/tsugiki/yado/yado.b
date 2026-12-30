@@ -16,6 +16,8 @@ EXISTS = 17
 NOT_DIR = 20
 IS_DIR = 21
 INVALID = 22
+TOO_BIG = 27
+WIDEST_GAP = 268_435_456
 NOT_EMPTY = 66
 LATER = -1
 TOO_LATE = -2
@@ -475,6 +477,8 @@ def write_over(fd, at, bytes)
     INVALID
   elsif length(bytes) == 0
     0
+  elsif at - file_size(h.path) > WIDEST_GAP
+    TOO_BIG
   else
     old = read_bytes(h.path)
     gap = map((_) -> 0, range(max_of(0, at - length(old))))
@@ -774,6 +778,7 @@ test "an open file does only what it was opened for, and its place moves"
   assert read_from(r, 1, -1) == [0, [2, 3]]
   assert read_from(r, 9, 4) == [0, []]
   assert write_over(w, 9, []) == 0
+  assert write_over(w, 9_000_000_000, [1]) == TOO_BIG
   assert whole(path) == [0, [1, 2, 3]]
   a = opened(path, %w[writes appends])[1]
   assert allowed(a) == [0, 6]

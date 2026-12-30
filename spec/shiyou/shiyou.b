@@ -138,7 +138,7 @@ end
 @doc """
 owed: What yuketsu does not do yet, each with what it waits for.
 
-    size(owed) #=> 9
+    size(owed) #=> 8
 """
 def owed()
   [
@@ -150,11 +150,6 @@ def owed()
     {
       name: "a server task that never ends serves its own client",
       says: "tasks run in turn on one stack: a server that waits again keeps the client under it from going on, and is refused by name. Processes can, once a wait inside a built-in's callback parks (blue gap G34)",
-      after: []
-    },
-    {
-      name: "a buffer of many small pieces grows without a copy of the whole",
-      says: "blue's `append` copies the list each time, so 16 MiB in pieces of 64 bytes takes minutes",
       after: []
     },
     {

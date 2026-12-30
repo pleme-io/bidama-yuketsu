@@ -18,7 +18,12 @@ use("umu", %i[from_nil value_or])
 use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index packed shelf value_or_none])
 use("yuketsu/jiban", %i[grounded system_word])
-use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
+
+use(
+  "yuketsu/junban",
+  %i[PATIENCE atomic_word fork performed scoped timed turn_word]
+)
+
 use("yuketsu/kaji", [:quickened])
 use("yuketsu/kumu", %i[items stored])
 use("yuketsu/miyaku", %i[MOST_ITEMS ROOM as_result made word words])
@@ -91,6 +96,7 @@ ALL = reduce(
 )
 
 PLAIN = %w[std.Option std.Result]
+WAIT_MS = 20000
 
 @doc """
 addressed?: whether a run asked for memory with addresses.
@@ -297,6 +303,10 @@ def called(p, full, xs)
 end
 
 def outcome(p, t)
+  cell_put(
+    PATIENCE,
+    1_000_000 * value_or(from_nil(p.config.run[:wait_ms]), WAIT_MS)
+  )
   played(t, () -> live(p, test_form(p.c, t.d)))
 end
 
@@ -803,6 +813,13 @@ MODEL = {
       {
         min: 1,
         doc: "the most items one list may be made with; blue holds an item in 16 bytes, so the default is 2 GiB"
+      }
+    ),
+    wait_ms: settei::knob(
+      WAIT_MS,
+      {
+        min: 1,
+        doc: "the longest a test waits for something outside, such as a peer; a program waits as long as it takes"
       }
     ),
     packages: settei::knob(

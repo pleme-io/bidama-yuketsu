@@ -22,6 +22,7 @@ ROOT = {
 HERE = cell(ROOT)
 QUEUE = cell([])
 BENEATH = cell([])
+PATIENCE = cell(nil)
 STEP_MS = 20
 NO_END = 1_000_000_000
 NAMED = cell(0)
@@ -174,6 +175,10 @@ end
 waited_outside: wait for something outside this program, such as a socket. The other tasks run first; then `rest` waits for real, for the milliseconds it is given. Answers 0 when it came, 1 when the scope was cancelled first. A wait that is met while a task runs on top of it is refused by name: tasks here run in turn, on one stack.
 """
 def waited_outside(ready, rest)
+  awaited(ready, rest, now_ns)
+end
+
+def awaited(ready, rest, since)
   scope = cell_get(HERE)
   end_scope = nearest_end(scope, nil)
   left = if end_scope.nil?
@@ -190,12 +195,14 @@ def waited_outside(ready, rest)
     cell_put(end_scope.late, true)
     1
   elsif above(ready, () -> pump)
-    waited_outside(ready, rest)
+    awaited(ready, rest, since)
   elsif find(cell_get(BENEATH), (r) -> r()) != nil
     missing("two tasks that wait for each other in turn on one stack")
+  elsif cell_get(PATIENCE) != nil and now_ns - since > cell_get(PATIENCE)
+    trap("deadlock: nothing came from outside")
   else
     rest(min(STEP_MS, floor(left / 1_000_000) + 1))
-    waited_outside(ready, rest)
+    awaited(ready, rest, since)
   end
 end
 
@@ -580,6 +587,10 @@ test "a wait on the outside runs the other tasks first, ends with its scope, and
     :stuck
   end
   assert lock == :stuck
+  cell_put(PATIENCE, 1)
+  gone = waited_outside(() -> false, (_ms) -> sleep(1)) rescue :gone
+  cell_put(PATIENCE, nil)
+  assert gone == :gone
 end
 
 test "a join runs the task, and a scope runs the rest"

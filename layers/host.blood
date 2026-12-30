@@ -33,6 +33,9 @@ fn host_text(bytes: [u8]) -> str = @intrinsic("str_from_utf8_unchecked")
 fn host_checked(code: i32, path: str) fails { std.sys.IoError } {
     if code != 0 { fail std.sys.io_of(code, path) }
 }
+fn host_within(at: u64, len: u64) fails { std.sys.IoError } {
+    if at > std.sys.MAX_FILE_LEN || len > std.sys.MAX_FILE_LEN - at { fail std.sys.io(std.sys.IoKind.Invalid, "") }
+}
 fn host_os(path: std.path.OsPath) -> str { std.path.OsPath.to_str_lossy(path) }
 fn host_stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
     let (code, kind, len, at) = host_status(path)
@@ -100,12 +103,14 @@ pub layer std.sys.SystemFs: std.sys.Fs {
     fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {}
     fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { host_stat(host_path(fd.raw))?.len }
     fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        host_within(at, len)?
         let (code, bytes) = host_read_at(fd.raw, at, len)
         host_checked(code, "")?
         into.push_bytes(bytes)
         bytes.len()
     }
     fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        host_within(at, bytes.len)?
         host_checked(host_write_at(fd.raw, at, bytes), "")?
         bytes.len()
     }

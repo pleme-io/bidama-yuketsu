@@ -47,6 +47,7 @@ Off by default. They live in `~/.config/yuketsu/yuketsu.yaml`, or in the environ
 | `store.dir` | unset | keeps each parsed file by its content |
 | `run.packages` | unset | the folder of Blood's own packages |
 | `run.items` | `134217728` | the most items one list may be made with; a longer one ends its test by name |
+| `run.wait_ms` | `20000` | the longest a test waits for a peer; a program waits as long as it takes |
 | `run.traced` | `false` | names the calls that lead to a refusal |
 | `run.forms` | `false` | prints each lowered form |
 
