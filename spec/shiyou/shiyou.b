@@ -98,7 +98,7 @@ end
 @doc """
 owed: What yuketsu does not do yet, each with what it waits for.
 
-    size(owed) #=> 5
+    size(owed) #=> 8
 """
 def owed()
   [
@@ -120,6 +120,21 @@ def owed()
     {
       name: "a generic type inside a generic type is read from JSON",
       says: "one of 110 tests of the JSON derive",
+      after: []
+    },
+    {
+      name: "two tasks wait for each other in the middle of their work",
+      says: "tasks run in turn on one stack, so a task cannot wait for the one that runs it; the program stops with Blood's deadlock report",
+      after: []
+    },
+    {
+      name: "a stored view writes back into the value it came from",
+      says: "a view kept in a variable is a copy; a write through a direct path does reach the owner",
+      after: []
+    },
+    {
+      name: "a map remembers the room it was asked to keep",
+      says: "`capacity` answers what Blood's rule gives for the entries held; a reservation and an emptied map keep none",
       after: []
     },
     {
