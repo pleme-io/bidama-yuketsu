@@ -413,7 +413,11 @@ atomic_word: a word on a cell that tasks share. Tasks run in turn, so each is on
     atomic_word("atomic_load", ["u64"], [cell(3)]) #=> 3
 """
 def atomic_word(name, ts, xs)
-  a = first(xs)
+  a = if map?(first(xs)) and name != "atomic_new"
+    first(xs).p[0]
+  else
+    first(xs)
+  end
   if name == "atomic_new"
     cell(a)
   elsif starts_with?(name, "atomic_slot_")

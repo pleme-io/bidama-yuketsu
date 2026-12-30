@@ -10,8 +10,8 @@ use("tsugiki/haba", %i[INTS limits narrowed number_bits wrap_neg])
 use("tsugiki/nagare", [:missing])
 use("yuketsu/hon", [:full])
 use("yuketsu/kumu", [:items])
-use("yuketsu/miyaku", %i[code_of_bytes knows? seat])
-use("yuketsu/sunpou", [:room])
+use("yuketsu/miyaku", %i[IN_PLACE code_of_bytes knows? seat])
+use("yuketsu/sunpou", %i[room written])
 
 PRELUDE = unlines(
   [
@@ -1311,6 +1311,13 @@ def make(c, env, e, want)
   end
 end
 
+@doc """
+keeps_a_cell?: whether a struct is one value that Blood writes in place through a shared reference (`@interior_mut`), so its value is held in a cell.
+"""
+def keeps_a_cell?(d)
+  written(d, "interior_mut") != nil and length(d.fields) == 1
+end
+
 def make_struct(c, env, e, full, want)
   d = get(tables(c, :types), full)
   if d.nil? or d.k != :struct
@@ -1334,7 +1341,25 @@ def make_struct(c, env, e, full, want)
     fresh(c, "base")
   end
   r = filled_fields(c, env, d, d.fields, vars, [], e.fields, full, base)
-  form = call_rt("made", [full, nil, 0, list_of(names), list_of(r[0])])
+  held = if keeps_a_cell?(d)
+    [call_rt("atomic-word", ["atomic_new", list_of([]), list_of(r[0])])]
+  else
+    r[0]
+  end
+  form = call_rt(
+    "made",
+    [
+      full,
+      nil,
+      if keeps_a_cell?(d)
+        IN_PLACE
+      else
+        0
+      end,
+      list_of(names),
+      list_of(held)
+    ]
+  )
   t = ty(full, map((p) -> get(r[1], p), d.params))
   if spread.nil?
     [form, t]

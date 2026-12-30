@@ -5,7 +5,7 @@ jiban (地盤, the ground): the words Blood's own runtime asks of the machine ab
 """
 
 use("kazu", [:min])
-use("moji", [:after_first])
+use("moji", %i[after_first before_first])
 use("retsu", %i[first last])
 use("tsugiki/haba", %i[INTS bits_of fit of_bits wrapping])
 
@@ -14,7 +14,7 @@ use("tsugiki/kiokuiki", %i[freed fresh given lent moved order peek peeked poke])
 use("tsugiki/nagare", [:trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
 use("yuketsu/junban", %i[pump waited])
-use("yuketsu/miyaku", [:made])
+use("yuketsu/miyaku", %i[IN_PLACE inside made])
 
 TLS = 65536
 
@@ -29,6 +29,8 @@ DEADLINES = [5, 15]
 HEAP_ALLOCS = 4
 
 GROUND = cell(nil)
+SCOPES = cell({})
+TIMED_OUT = 60
 NO_LIMIT = 9_223_372_036_854_775_807
 
 @doc """
@@ -81,9 +83,21 @@ read_as: what lies in memory as a value of a type.
 
     [read_as("bool", 1), read_as("i8", 255)] #=> [true, -1]
 """
+def scope_addr(scope)
+  if scope.nil?
+    0
+  else
+    at = lent(ground, scope.cancelled)
+    cell_put(SCOPES, assoc(cell_get(SCOPES), at, scope))
+    at
+  end
+end
+
 def read_as(t, x)
   spec = get(INTS, t)
-  if t == "bool" and integer?(x)
+  if spec != nil and (x == true or x == false)
+    stored_as("bool", x)
+  elsif t == "bool" and integer?(x)
     x != 0
   elsif t == "f64" and integer?(x)
     of_bits(x)
@@ -208,6 +222,22 @@ def system_word(service, op)
     (_name) -> 1
   elsif service == "std.rt.ThreadSys" and op == "self_id"
     () -> 1
+  elsif op == "darwin_error"
+    fn()
+      at = given(ground, 16)
+      poke(ground, at, 4, TIMED_OUT)
+      at
+    end
+  elsif op == "thread_right"
+    () -> 1
+  elsif op == "os_sync_wait_timeout"
+    fn(at, held, size, _flags, _clock, ns)
+      if waited(() -> peek(ground, at, size) != held, ns)
+        0
+      else
+        -1
+      end
+    end
   elsif op == "mmap"
     fn(_hint, size, _prot, _flags, _fd, _off)
       tsugiki::kiokuiki::given_on(ground, size, PAGE)
@@ -288,8 +318,20 @@ def ground_word(name, ts, xs)
     [poke(ground, a + xs[1], 8, xs[2])]
   elsif name == "rt_atomic_add_i64"
     [stepped("add", "i64", a + xs[1], xs[2])]
+  elsif name == "atomic_scope_addr"
+    [scope_addr(a)]
+  elsif name == "atomic_scope_parent"
+    [scope_addr(a.parent)]
+  elsif name == "atomic_scope_of"
+    [get(cell_get(SCOPES), a)]
   elsif name == "atomic_addr" and map?(a)
-    [laid("u64", a.p)]
+    [
+      if a.o == IN_PLACE
+        lent(ground, a.p[0])
+      else
+        laid("u64", a.p)
+      end
+    ]
   elsif name == "atomic_addr"
     [lent(ground, a)]
   elsif name == "turn_room"
@@ -355,19 +397,44 @@ end
 @doc """
 grounded: a table of machine words with memory in front of it: a word on addresses is answered there, and any other as before.
 """
-def grounded(f)
+def grounded(f, only)
   fn(name, ts, xs)
     r = ground_word(name, ts, xs)
-    if r.nil?
+    if name == "atomic_into_inner" and map?(first(xs))
+      worn(only, first(ts), inside(first(xs), 0))
+    elsif r.nil?
       f(name, ts, xs)
+    elsif name == "atomic_load_at" or name == "cell_load_at"
+      worn(only, first(ts), first(r))
     else
       first(r)
     end
   end
 end
 
+@doc """
+worn: a value read at an address as the type that asks for it. A struct of one field takes the same bytes as its field, so it is put on or taken off here; `only` names the one field of such a type, and is nil for any other.
+
+    worn((t) -> if t == "Wrap" "inner" else nil end, "Wrap", 7).p #=> [7]
+"""
+def worn(only, t, x)
+  want = before_first("#{t}<", "<")
+  own = if map?(x)
+    x[:s]
+  end
+  if own == want or want == ""
+    x
+  elsif only(want) != nil
+    made(want, nil, 0, [only(want)], [x])
+  elsif own != nil and only(own) != nil
+    worn(only, t, inside(x, 0))
+  else
+    x
+  end
+end
+
 test "a word that is not on memory goes to the table behind"
-  f = grounded((name, _ts, _xs) -> name)
+  f = grounded((name, _ts, _xs) -> name, (_t) -> nil)
   assert f("rotate_left", [], []) == "rotate_left"
   assert f("rt_tls_addr", ["u64"], []) == TLS
 end

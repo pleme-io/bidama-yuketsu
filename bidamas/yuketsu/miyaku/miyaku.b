@@ -239,13 +239,31 @@ def field_of(x, name)
     if i.nil?
       missing("the field `#{name}` of `#{x.s}`")
     else
-      x.p[i]
+      inside(x, i)
     end
   end
 end
 
+@doc """
+IN_PLACE: the order number of a struct whose one value Blood writes in place, so blue holds it in a cell.
+"""
+IN_PLACE = -1
+
+@doc """
+inside: the value in a seat of a struct, read out of its cell when the struct is written in place.
+
+    inside(made("Slot", nil, IN_PLACE, ["value"], [cell(7)]), 0) #=> 7
+"""
+def inside(x, i)
+  if x.o == IN_PLACE
+    cell_get(x.p[i])
+  else
+    x.p[i]
+  end
+end
+
 def field_at(x, i)
-  x.p[i]
+  inside(x, i)
 end
 
 def with_field(x, name, v)
@@ -531,7 +549,7 @@ def show(x)
     elsif first(x.n) == "0"
       "#{head}(#{join(map(show, x.p), ", ")})"
     else
-      "#{head} { #{join(map((i) -> "#{x.n[i]}: #{show(x.p[i])}", range(length(x.p))), ", ")} }"
+      "#{head} { #{join(map((i) -> "#{x.n[i]}: #{show(inside(x, i))}", range(length(x.p))), ", ")} }"
     end
   elsif list?(x)
     "[#{join(map(show, x), ", ")}]"

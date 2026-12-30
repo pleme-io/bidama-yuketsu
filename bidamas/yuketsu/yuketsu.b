@@ -123,7 +123,7 @@ def word_of(p, n)
       end
     end
   elsif addressed?(p.config) and (n == "intrinsic" or n == "atomic-word")
-    grounded(get(ALL, n))
+    grounded(get(ALL, n), (t) -> only_field(p.c, t))
   elsif addressed?(p.config) and n == "perform"
     fn(service, op, args, spare, base)
       performed(service, op, args, spare, base or system_word(service, op))
@@ -135,6 +135,13 @@ def word_of(p, n)
     (*xs) -> named_break(n, () -> f(*xs))
   else
     f
+  end
+end
+
+def only_field(c, t)
+  d = get(yuketsu::utsusu::tables(c, :types), t)
+  if d != nil and d.k == :struct and length(d.fields) == 1
+    d.fields[0].name
   end
 end
 
