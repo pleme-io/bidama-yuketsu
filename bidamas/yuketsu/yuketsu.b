@@ -9,6 +9,7 @@ use("moji", %i[after_first trim])
 use("retsu", %i[first flat_map rest])
 use("settei")
 use("tsugiki/kura")
+use("tsugiki/kurai")
 use("tsugiki/touketsu", %i[reached tried valued written])
 use("tsugiki/yado", %i[given host_word])
 use("umu", %i[from_nil value_or])
@@ -667,7 +668,54 @@ def performed_main(config, path, books, args)
   end
 end
 
+@doc """
+PROFILES: what `run.like` may name beside blue itself: the position on each axis at which a Blood program behaves as Blood runs it.
+
+    PROFILES.blood.numbers #=> "native"
+"""
+PROFILES = {
+  blood: {
+    numbers: "native",
+    memory: "addressed",
+    tasks: "processes",
+    text: "bytes"
+  }
+}
+
+def axis_knob(axis, doc)
+  settei::knob(
+    nil,
+    {
+      type: :text,
+      choices: get(tsugiki::kurai::AXES, axis).all,
+      doc: "#{doc}; unset, the position `run.like` gives"
+    }
+  )
+end
+
+@doc """
+placed: the position each axis holds for a run, with a word on stderr for each one the profile asks for that is not built.
+"""
+def placed(config)
+  out = tsugiki::kurai::positions(PROFILES, config.run.like, config.at)
+  map(
+    fn(a)
+      write_stderr(
+        "yuketsu: `#{a}` keeps blue's default: what `#{config.run.like}` asks for is not built yet#{line_break}"
+      )
+    end,
+    out.short
+  )
+  out.at
+end
+
 MODEL = {
+  at: {
+    numbers: axis_knob(:numbers, "how typed loops run"),
+    memory: axis_knob(:memory, "what a pointer is"),
+    tasks: axis_knob(:tasks, "what a task runs on"),
+    text: axis_knob(:text, "what a text may hold")
+  },
   library: {
     dir: settei::knob(
       nil,
@@ -685,6 +733,13 @@ MODEL = {
     )
   },
   run: {
+    like: settei::knob(
+      "blue",
+      {
+        choices: %w[blue blood],
+        doc: "the language a program behaves as: blue's own defaults, or Blood's on every axis"
+      }
+    ),
     traced: settei::knob(
       false,
       {doc: "say each definition that is refused, and each test as it ends"}
@@ -711,6 +766,7 @@ MODEL = {
 
 def main(args)
   config = settei::settled("yuketsu", MODEL, {mode: :enforce})
+  placed(config)
   if first(args) == "index"
     layers = map((p) -> "#layers\t#{p}#{line_break}", drop(2, args))
     write_stdout(
