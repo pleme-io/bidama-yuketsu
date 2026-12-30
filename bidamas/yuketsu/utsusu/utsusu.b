@@ -5277,6 +5277,8 @@ def perform(c, env, e, o)
       keep(c, :fns, key, assoc(assoc(d, :self, nil), :body, d.body))
     end
     wanted(c, key)
+  elsif d.body != nil and not any?((x) -> not string?(x), d.body.parts)
+    join(d.body.parts, "")
   end
   spare = spare_layer(c, o)
   form = passed(
@@ -5587,4 +5589,14 @@ test "a deriver's outputs are read as it wrote them"
   assert spelled_text({k: :str, parts: ["struct {T}.Rows"]}) ==
     "struct {T}.Rows"
   assert spelled_text({k: :id, n: "x"}) == ""
+end
+
+test "spelled"
+  assert spelled(
+    {k: :bin, op: "==", l: {k: :id, n: "a"}, r: {k: :num, s: "1"}}
+  ) == "a == 1"
+end
+
+test "int?"
+  assert int?(ty("u64", [])) == true
 end

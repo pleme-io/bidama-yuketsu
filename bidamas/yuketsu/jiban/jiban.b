@@ -13,6 +13,7 @@ use("tsugiki/kiokuiki", %i[freed fresh given lent moved order peek peeked poke])
 
 use("tsugiki/nagare", %i[missing trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
+
 use("yuketsu/junban", %i[LOOKS looked pump waited])
 use("yuketsu/miyaku", %i[IN_PLACE inside made merged])
 

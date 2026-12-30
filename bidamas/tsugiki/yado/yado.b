@@ -19,6 +19,8 @@ INVALID = 22
 TOO_BIG = 27
 WIDEST_GAP = 268_435_456
 NOT_EMPTY = 66
+BROKEN = 32
+PIPE_ROOM = 65536
 LATER = -1
 TOO_LATE = -2
 NO_ANSWER = -3
@@ -177,11 +179,71 @@ def socket(wire, port)
 end
 
 @doc """
-wire_of: the open socket of a number, nil when the number is a file or nothing.
+piped: the two ends of a pipe inside this program, the one to read and the one to write.
+"""
+def piped()
+  line = cell({bytes: [], reads: true, writes: true})
+  map(
+    fn(side)
+      numbered(
+        {
+          path: "",
+          can: [to_s(side)],
+          at: 0,
+          line:,
+          side:,
+          port: nil,
+          waits: true,
+          got: []
+        }
+      )
+    end,
+    %i[reads writes]
+  )
+end
+
+def drawn(line, n)
+  l = cell_get(line)
+  if length(l.bytes) == 0 and l.writes
+    [LATER, []]
+  else
+    cell_put(line, assoc(l, :bytes, drop(n, l.bytes)))
+    [0, take(n, l.bytes)]
+  end
+end
+
+def filled(line, bytes)
+  l = cell_get(line)
+  room = PIPE_ROOM - length(l.bytes)
+  if not l.reads
+    [BROKEN, 0]
+  elsif room == 0 and length(bytes) > 0
+    [LATER, 0]
+  else
+    now = take(room, bytes)
+    cell_put(line, assoc(l, :bytes, append(l.bytes, now)))
+    [0, length(now)]
+  end
+end
+
+@doc """
+flows?: whether an end of a pipe can be read, or written when `out`, without a wait: a pipe whose other end is shut answers at once.
+"""
+def flows?(line, out)
+  l = cell_get(line)
+  if out
+    not l.reads or length(l.bytes) < PIPE_ROOM
+  else
+    not l.writes or length(l.bytes) > 0
+  end
+end
+
+@doc """
+wire_of: the open socket or pipe end of a number, nil when the number is a file or nothing.
 """
 def wire_of(fd)
   h = held(fd)
-  if h != nil and h[:wire] != nil
+  if h != nil and (h[:wire] != nil or h[:line] != nil)
     h
   end
 end
@@ -209,10 +271,12 @@ end
 
 @doc """
 taken: the next connection of a listening socket, `LATER` when none is there yet.
+
+    taken(99) #=> [BAD_FILE, 0]
 """
 def taken(fd)
   h = wire_of(fd)
-  if h.nil?
+  if h.nil? or h[:wire].nil?
     [BAD_FILE, 0]
   else
     r = wired(() -> tcp_accept(h.wire))
@@ -236,6 +300,12 @@ def heard_from(fd, n)
   elsif length(h.got) > 0
     keep(fd, assoc(h, :got, drop(n, h.got)))
     [0, take(n, h.got)]
+  elsif h[:line] != nil
+    if may?(h, "reads")
+      drawn(h.line, n)
+    else
+      [BAD_FILE, []]
+    end
   else
     r = wired(() -> [tcp_read(h.wire, n)])
     if r[0] != 0
@@ -252,11 +322,15 @@ end
 
 @doc """
 there_now: how many bytes a connection holds that a read would give at once.
+
+    there_now(99) #=> [BAD_FILE, 0]
 """
 def there_now(fd)
   h = wire_of(fd)
   if h.nil?
     [BAD_FILE, 0]
+  elsif h[:line] != nil
+    [0, length(cell_get(h.line).bytes)]
   else
     r = heard_from(fd, 65536)
     keep(fd, assoc(h, :got, r[1]))
@@ -268,6 +342,12 @@ def told_to(fd, bytes)
   h = wire_of(fd)
   if h.nil?
     [BAD_FILE, 0]
+  elsif h[:line] != nil
+    if may?(h, "writes")
+      filled(h.line, bytes)
+    else
+      [BAD_FILE, 0]
+    end
   else
     r = wired(() -> tcp_write(h.wire, bytes))
     if r[0] == 0
@@ -285,6 +365,11 @@ def rested(fd, out, ms)
   h = wire_of(fd)
   if h.nil? or length(h.got) > 0 and not out
     true
+  elsif h[:line] != nil
+    if not flows?(h.line, out) and ms > 0
+      sleep_ms(ms)
+    end
+    flows?(h.line, out)
   else
     side = if out
       :write
@@ -298,6 +383,8 @@ end
 
 @doc """
 patient: say whether a read or write of a socket waits, and `patient?` asks it.
+
+    patient(99, true) #=> BAD_FILE
 """
 def patient(fd, on)
   h = wire_of(fd)
@@ -312,6 +399,25 @@ end
 def patient?(fd)
   h = wire_of(fd)
   h.nil? or h.waits
+end
+
+@doc """
+ended?: whether the other side of a pipe or a connection is gone, for one who reads, or for one who writes when `out`.
+"""
+def ended?(fd, out)
+  h = wire_of(fd)
+  if h.nil?
+    false
+  elsif h[:line] != nil
+    l = cell_get(h.line)
+    if out
+      not l.reads
+    else
+      not l.writes
+    end
+  else
+    h.port.nil? and not out and rested(fd, false, 0) and there_now(fd)[1] == 0
+  end
 end
 
 def port_at(fd)
@@ -334,6 +440,8 @@ end
 
 @doc """
 sought: move the place an open file is read and written at: from its start, from where it is, or from its end.
+
+    sought(99, 0, 0) #=> [BAD_FILE, 0]
 """
 def sought(fd, by, whence)
   h = held(fd)
@@ -367,6 +475,8 @@ end
 
 @doc """
 allowed: what an open file may do, as a sum: 1 to read, 2 to write, 4 to append.
+
+    allowed(99) #=> [BAD_FILE, 0]
 """
 def allowed(fd)
   h = held(fd)
@@ -386,6 +496,8 @@ end
 
 @doc """
 entry: the name at the place an open folder is read from, with whether there is one and 1 for a folder. The names are listed once for each reading from the start.
+
+    entry(99) #=> [BAD_FILE, false, "", 0]
 """
 def entry(fd)
   h = held(fd)
@@ -426,6 +538,8 @@ def shut(fd)
   else
     if h[:wire] != nil
       tcp_close(h.wire)
+    elsif h[:line] != nil
+      cell_put(h.line, assoc(cell_get(h.line), h.side, false))
     end
     cell_put(OPEN, {next: t.next, held: dissoc(t.held, fd)})
     0
@@ -462,6 +576,8 @@ def read_next(fd, n)
   h = held(fd)
   if h.nil?
     [BAD_FILE, []]
+  elsif wire_of(fd) != nil
+    heard_from(fd, n)
   else
     r = read_from(fd, h.at, n)
     keep(fd, assoc(h, :at, h.at + length(r[1])))
@@ -736,7 +852,8 @@ WORDS = {
   "host_net_there" => there_now,
   "host_net_rest" => rested,
   "host_net_patient" => patient,
-  "host_net_waits" => patient?
+  "host_net_waits" => patient?,
+  "host_net_live" => (fd) -> wire_of(fd) != nil
 }
 
 test "a file is written, read back by number and removed"
@@ -812,6 +929,29 @@ test "a socket takes a connection, and each side reads what the other wrote"
   assert shut(c) == 0
   assert shut(l) == 0
   assert dialled("127.0.0.1:#{port}", 1000)[0] > 0
+end
+
+test "a pipe gives what was written, waits while it is empty, and ends when its writer is shut"
+  p = piped
+  assert heard_from(p[0], 4) == [LATER, []]
+  assert not rested(p[0], false, 1)
+  assert rested(p[1], true, 0)
+  assert told_to(p[1], [1, 2, 3]) == [0, 3]
+  assert there_now(p[0]) == [0, 3]
+  assert read_next(p[0], 2) == [0, [1, 2]]
+  assert told_to(p[0], [1]) == [BAD_FILE, 0]
+  assert heard_from(p[1], 1) == [BAD_FILE, []]
+  assert shut(p[1]) == 0
+  assert heard_from(p[0], 4) == [0, [3]]
+  assert heard_from(p[0], 4) == [0, []]
+  q = piped
+  full = map((_) -> 0, range(PIPE_ROOM + 1))
+  assert told_to(q[1], full) == [0, PIPE_ROOM]
+  assert told_to(q[1], [1]) == [LATER, 0]
+  assert not rested(q[1], true, 0)
+  assert shut(q[0]) == 0
+  assert told_to(q[1], [1]) == [BROKEN, 0]
+  assert taken(q[1]) == [BAD_FILE, 0]
 end
 
 test "a number that is no socket is refused, and a file is none"

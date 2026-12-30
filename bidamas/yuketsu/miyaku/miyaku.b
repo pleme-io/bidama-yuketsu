@@ -6,7 +6,7 @@ miyaku: what a lowered Blood program calls. Blood's numbers, failures, control f
 
 use("junjo", [:sort_with])
 use("kazu", %i[abs max min])
-use("moji", %i[after_first before_first lines strip_suffix trim])
+use("moji", %i[after_first before_first strip_suffix trim])
 use("retsu", %i[first last rest])
 
 use(
@@ -373,6 +373,8 @@ test "a split at nothing is the text whole, and a line ends before its `\\r`"
   assert text_word("split", "", [""]) == [""]
   assert text_word("lines", join_lines(["a\r", "b\r"]), []) == %w[a b]
   assert text_word("lines", "", []) == []
+  assert text_word("lines", join_lines(["a\rx", "b\r\r", "c\r"]), []) ==
+    ["a\rx", "b\r", "c"]
 end
 
 test "a replace of nothing changes nothing"
@@ -687,6 +689,20 @@ def parsed_int(t, text)
 end
 
 @doc """
+ended_lines: the lines of a text, each without its line break and without one `\r` before it, and no empty line after the last break.
+"""
+def ended_lines(s)
+  if s == ""
+    []
+  else
+    map(
+      (l) -> strip_suffix(l, "\r"),
+      split(strip_suffix(s, line_break), line_break)
+    )
+  end
+end
+
+@doc """
 text_word: a method of a text that leaves it as it is.
 
     text_word("trim", " a ", []) #=> "a"
@@ -704,7 +720,7 @@ def text_word(name, s, args)
   elsif name == "trim"
     trim(s)
   elsif name == "lines"
-    map((l) -> strip_suffix(l, "\r"), lines(s))
+    ended_lines(s)
   elsif name == "split"
     if a == ""
       [s]

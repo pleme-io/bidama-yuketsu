@@ -1,7 +1,7 @@
 @moduledoc """
 shiyou (仕様): what yuketsu keeps and what it owes. This is the one place to change first; `spec/check.b` holds it against the code.
 
-    size(promises) #=> 32
+    size(promises) #=> 34
 """
 
 use("retsu", [:size])
@@ -99,6 +99,14 @@ def promises()
     {
       name: "a program serves a socket",
       says: "the layers listen, accept, dial, read and write over TCP; a wait on a socket runs the other tasks first"
+    },
+    {
+      name: "a program names a C function by a word of its own and talks through a pipe",
+      says: "a program's own service over the C library is known by the C names it gives"
+    },
+    {
+      name: "the kernel's list of ready numbers is a lookout",
+      says: "Blood's own poller runs: pipes, sockets, clocks and calls say when they are ready"
     },
     {
       name: "an open file does only what it was opened for, and its place moves",

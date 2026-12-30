@@ -20,7 +20,8 @@ flowchart LR
 | Integers and floats of a fixed width | ✅ shared | `tsugiki/haba` |
 | A parse kept under the hash of its text | ✅ shared | `tsugiki/kura` |
 | A lowered program written as a blue program | ✅ shared | `tsugiki/touketsu` |
-| Files, streams, clock, other programs | ✅ shared | `tsugiki/yado` |
+| Files, streams, pipes, sockets, clock, other programs | ✅ shared | `tsugiki/yado` |
+| Which open files, sockets and clocks are ready | ✅ shared | `tsugiki/mihari` |
 | Tokens and grammar | ❌ you write it | `yuketsu/yomu`, `yuketsu/kumu` |
 | Names to files | ❌ you write it | `yuketsu/hon` |
 | Tree to forms | ❌ you write it | `yuketsu/utsusu` |

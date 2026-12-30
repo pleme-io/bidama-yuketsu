@@ -26,6 +26,7 @@ use(
 
 use("yuketsu/kaji", [:quickened])
 use("yuketsu/kumu", %i[items stored])
+use("yuketsu/madoguchi", [:c_word])
 use("yuketsu/miyaku", %i[MOST_ITEMS ROOM as_result made word words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
 
@@ -130,9 +131,23 @@ def word_of(p, n)
     end
   elsif addressed?(p.config) and (n == "intrinsic" or n == "atomic-word")
     grounded(get(ALL, n), (t) -> only_field(p.c, t))
-  elsif addressed?(p.config) and n == "perform"
+  elsif n == "perform"
+    memory = addressed?(p.config)
     fn(service, op, args, spare, base)
-      performed(service, op, args, spare, base or system_word(service, op))
+      own = if memory and (base.nil? or string?(base))
+        system_word(service, op)
+      end
+      performed(
+        service,
+        op,
+        args,
+        spare,
+        if string?(base)
+          own or c_word(base)
+        else
+          base or own
+        end
+      )
     end
   else
     get(ALL, n)
@@ -991,6 +1006,28 @@ test "a test that stops while it holds a lock leaves none held for the next"
   assert map((o) -> o.state, ran(config, text, {})) == %i[fail pass]
 end
 
+test "a program names a C function by a word of its own and talks through a pipe", {
+  kind: :integration,
+  allow: [:network]
+}
+  text = join_lines(
+    [
+      "struct Ends { r: i32, w: i32 }",
+      "struct One { b: u8 }",
+      "extern service Pipes {",
+      "  fn pipe(mut ends: Ends) -> i32 = \"pipe\";",
+      "  fn put(fd: i32, x: One, n: u64) -> i64 = \"write\";",
+      "  fn take(fd: i32, mut x: One, n: u64) -> i64 = \"read\";",
+      "}",
+      "test \"pipe\" { provide { Pipes } {",
+      "  let e = Ends { r: 0, w: 0 }; Pipes.pipe(mut e); assert e.r != e.w",
+      "  let x = One { b: 0 }; assert Pipes.put(e.w, One { b: 9 }, 1) == 1",
+      "  assert Pipes.take(e.r, mut x, 1) == 1; assert x.b == 9 } }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
+
 test "a layer that ends in `..` passes on what it does not name"
   text = join_lines(
     [
@@ -1062,4 +1099,8 @@ test "Blood's profile runs its loops as machine code where the machine can", {
     "vm"
   end
   assert at("blood", {}).numbers == want
+end
+
+test "passed"
+  assert passed([]) == 0
 end

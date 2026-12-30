@@ -33,6 +33,8 @@ fn host_text(bytes: [u8]) -> str = @intrinsic("str_from_utf8_unchecked")
 fn host_checked(code: i32, path: str) fails { std.sys.IoError } {
     if code != 0 { fail std.sys.io_of(code, path) }
 }
+fn host_net_live(fd: i32) -> bool = @intrinsic("host_net_live")
+fn host_flow(fd: i32, out: bool) fails { std.sys.IoError } { net_ready(fd, out)? }
 fn host_within(at: u64, len: u64) fails { std.sys.IoError } {
     if at > std.sys.MAX_FILE_LEN || len > std.sys.MAX_FILE_LEN - at { fail std.sys.io(std.sys.IoKind.Invalid, "") }
 }
@@ -94,12 +96,22 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         std.os.from_raw(raw)
     }
     fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if host_net_live(fd.raw) { host_flow(fd.raw, false)? }
         let (code, bytes) = host_read_next(fd.raw, 65536)
-        host_checked(code, "")?
+        net_checked(code, "")?
         into.push_bytes(bytes)
         bytes.len()
     }
-    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { host_checked(host_write_next(fd.raw, bytes), "")? }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if !host_net_live(fd.raw) { return host_checked(host_write_next(fd.raw, bytes), "")? }
+        let from: u64 = 0
+        while from < bytes.len {
+            host_flow(fd.raw, true)?
+            let (code, n) = host_net_write(fd.raw, net_piece(bytes, from))
+            net_checked(code, "")?
+            from += n
+        }
+    }
     fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {}
     fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {}
     fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { host_stat(host_path(fd.raw))?.len }
