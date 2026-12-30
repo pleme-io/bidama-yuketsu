@@ -614,6 +614,9 @@ def low_plain(c, env, e, want)
   elsif k == :break
     cell_put(env["#hops"], true)
     v = value_or_unit(c, env, e.e, env["#breaks"])
+    if known?(v[1])
+      cell_put(env["#broke"], v[1])
+    end
     [call_rt("stop", [v[0]]), NEVER]
   elsif k == :continue
     continue_expr(c, env, e)
@@ -1463,7 +1466,9 @@ def operate(c, op, a, b, t)
     ]
   elsif op == "==" or op == "!="
     f = own_word(c, t, "eq")
-    same = if f.nil?
+    same = if t != nil and member?(t.n, %w[Map Set])
+      call_rt("same-members", [a, b])
+    elsif f.nil?
       [sym("equal?"), a, b]
     else
       [wanted(c, "#{t.n}.eq"), a, b]
@@ -2200,12 +2205,26 @@ def user_call(c, env, f, args, targs, want)
   d = get(tables(c, :fns), f)
   plain = filter((a) -> a.k != :label, args)
   labels = filter((a) -> a.k == :label, args)
+  n = length(d.params)
+  tail = length(plain) > 0 and
+    length(plain) < n and
+    last(plain).k == :closure and
+    d.params[length(plain) - 1].type.n != "fn" and
+    last(d.params).type.n == "fn"
   given = if length(labels) > 0
     append(plain, [{k: :make, of: nil, targs: [], fields: labels}])
+  elsif tail
+    at = length(plain) - 1
+    append(
+      append(
+        take(at, plain),
+        map((i) -> d.params[i].default, range(at, n - 1))
+      ),
+      [last(plain)]
+    )
   else
     plain
   end
-  n = length(d.params)
   if length(given) > n
     refuse("#{length(given)} arguments for `#{f}`")
   end
@@ -2466,7 +2485,22 @@ def targs_types(c, env, e)
   end
 end
 
-OWN_SET = %w[retain items items_view for_each reserve capacity]
+OWN_SET = %w[
+  append
+  union
+  intersection
+  difference
+  symmetric_difference
+  is_subset
+  is_superset
+  is_disjoint
+  retain
+  items
+  items_view
+  for_each
+  reserve
+  capacity
+]
 
 @doc """
 method_fn: the Blood function a method of a type names: blue's own words first, then the type's, then its trait's.
@@ -4046,7 +4080,11 @@ end
 
 def in_loop(env, breaks, states)
   assoc(
-    assoc(assoc(env, "#hops", cell(false)), "#breaks", breaks),
+    assoc(
+      assoc(assoc(env, "#hops", cell(false)), "#broke", cell(nil)),
+      "#breaks",
+      breaks
+    ),
     "#states",
     states
   )
@@ -4174,8 +4212,12 @@ def loop_expr(c, env, e, want)
   form = call_rt("looped", [thunk(b[0]), length(states) > 0])
   [
     wrapped(states, form),
-    if b[1] != nil and b[1].n != "()"
-      either(want, b[1])
+    if known?(want)
+      want
+    elsif cell_get(env2["#broke"]) != nil
+      cell_get(env2["#broke"])
+    elsif b[1] != nil and b[1].n != "()" and b[1] != NEVER
+      b[1]
     else
       want
     end

@@ -96,3 +96,65 @@ pub fn Bytes.from_vec(move v: Vec<u8>) -> Bytes { v }
 pub fn Bytes.with_vec<R>(mut b: Bytes, f: (mut Vec<u8>) -> R fails E) -> R fails E { f(mut b)? }
 pub fn Bytes.into_str(move b: Bytes) -> str fails { Malformed } { std.text.from_utf8(b.view_of())? }
 pub fn Bytes.into_str_lossy(move b: Bytes) -> str { std.text.from_utf8_lossy(b.view_of()) }
+
+namespace std
+
+pub fn Map.union_with<K, V>(move a: Map<K, V>, move b: Map<K, V>, combine: |move V, move V| -> V fails E) -> Map<K, V> fails E {
+    let out: Map<K, V> = Map.new<K, V>()
+    for e in a.entries() {
+        match b.lookup(e.0) {
+            .Some(other) => out.insert(e.0, combine(e.1, other)?)
+            .None => out.insert(e.0, e.1)
+        }
+    }
+    for e in b.entries() { if !a.contains(e.0) { out.insert(e.0, e.1) } }
+    out
+}
+pub fn Map.intersection_with<K, V, W, U>(move a: Map<K, V>, move b: Map<K, W>, combine: |move V, move W| -> U fails E) -> Map<K, U> fails E {
+    let out: Map<K, U> = Map.new<K, U>()
+    for e in a.entries() { if b.lookup(e.0) is .Some(w) { out.insert(e.0, combine(e.1, w)?) } }
+    out
+}
+pub fn Map.difference<K, V, W>(move a: Map<K, V>, b: Map<K, W>) -> Map<K, V> {
+    let out: Map<K, V> = Map.new<K, V>()
+    for e in a.entries() { if !b.contains(e.0) { out.insert(e.0, e.1) } }
+    out
+}
+pub fn Map.map_values<K, V, U>(move m: Map<K, V>, f: |move V| -> U fails E) -> Map<K, U> fails E {
+    let out: Map<K, U> = Map.new<K, U>()
+    for e in m.entries() { out.insert(e.0, f(e.1)?) }
+    out
+}
+pub fn Map.filter<K, V>(move m: Map<K, V>, pred: |K, V| -> bool fails E) -> Map<K, V> fails E {
+    let out: Map<K, V> = Map.new<K, V>()
+    for e in m.entries() { if pred(e.0, e.1)? { out.insert(e.0, e.1) } }
+    out
+}
+pub fn Set.append<T>(mut s: Set<T>, move other: Set<T>) { for x in other.items() { s.insert(x) } }
+pub fn Set.union<T>(move a: Set<T>, move b: Set<T>) -> Set<T> {
+    let out: Set<T> = Set.new<T>()
+    for x in a.items() { out.insert(x) }
+    for x in b.items() { out.insert(x) }
+    out
+}
+pub fn Set.intersection<T>(move a: Set<T>, move b: Set<T>) -> Set<T> {
+    let out: Set<T> = Set.new<T>()
+    for x in a.items() { if b.contains(x) { out.insert(x) } }
+    out
+}
+pub fn Set.difference<T>(move a: Set<T>, b: Set<T>) -> Set<T> {
+    let out: Set<T> = Set.new<T>()
+    for x in a.items() { if !b.contains(x) { out.insert(x) } }
+    out
+}
+pub fn Set.symmetric_difference<T>(move a: Set<T>, move b: Set<T>) -> Set<T> {
+    let out: Set<T> = Set.new<T>()
+    for x in a.items() { if !b.contains(x) { out.insert(x) } }
+    for x in b.items() { if !a.contains(x) { out.insert(x) } }
+    out
+}
+pub fn Set.is_subset<T>(a: Set<T>, b: Set<T>) -> bool { for x in a.items() { if !b.contains(x) { return false } }
+    true }
+pub fn Set.is_superset<T>(a: Set<T>, b: Set<T>) -> bool { Set.is_subset<T>(b, a) }
+pub fn Set.is_disjoint<T>(a: Set<T>, b: Set<T>) -> bool { for x in a.items() { if b.contains(x) { return false } }
+    true }

@@ -1353,6 +1353,15 @@ def place_of(m, k)
   seat(k, map(first, m))
 end
 
+@doc """
+same_members?: whether two sets or two maps hold the same things, whatever order they came in.
+
+    [same_members?([1, 2], [2, 1]), same_members?([1], [2])] #=> [true, false]
+"""
+def same_members?(a, b)
+  a == b or length(a) == length(b) and not any?((x) -> not member?(x, b), a)
+end
+
 def map_word(name, m, args)
   a = first(args)
   i = if length(args) > 0
@@ -2386,6 +2395,7 @@ def words()
     "while-loop" => while_loop,
     "for-loop" => for_loop,
     "count-loop" => count_loop,
+    "same-members" => same_members?,
     "each-of" => each_of,
     "edited" => edited,
     "after" => after,
