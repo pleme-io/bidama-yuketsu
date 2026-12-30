@@ -5,6 +5,7 @@ junban: Blood's tasks, scopes, locks and channels run in turn. A fork waits in a
 """
 
 use("kazu", [:max])
+use("moji", %i[after_first before_first])
 use("retsu", [:first])
 use("tsugiki/haba", [:wrapping])
 use("tsugiki/nagare", %i[after fail_with missing trap])
@@ -255,14 +256,22 @@ def trapped(f)
   f()
   ""
 rescue :guest_assert as e
-  "blood trap: #{asserted(e.message)} in #{e.message}"
+  "blood trap: #{asserted(e.message)} in #{after_contract(e.message)} (expr 0)"
 rescue :guest_trap as e
   "blood trap: #{label_of(e.message)} in #{e.message}"
 end
 
+def after_contract(why)
+  if starts_with?(why, "requires ") or starts_with?(why, "ensures ")
+    after_first(why, " ")
+  else
+    why
+  end
+end
+
 def asserted(why)
-  if member?(why, %w[requires ensures])
-    "#{why}_violation"
+  if starts_with?(why, "requires ") or starts_with?(why, "ensures ")
+    "#{before_first(why, " ")}_violation"
   else
     "assertion_failed"
   end

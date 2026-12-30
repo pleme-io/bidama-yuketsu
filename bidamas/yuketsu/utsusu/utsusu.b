@@ -2520,9 +2520,29 @@ def spelled_part(p)
   end
 end
 
+@doc """
+failure_label: the message an assertion was written to say, when it is Blood's own `fail_msg_tag(message) == ""`; nil for any other.
+
+    failure_label({k: :id, n: "ok"}) #=> nil
+"""
+def failure_label(e)
+  if e.k == :bin and
+      e.op == "==" and
+      e.l.k == :call and
+      ends_with?(spelled(e.l.f), ".fail_msg_tag")
+    bare(first(e.l.args))
+  end
+end
+
 def asserted(c, env, e)
   holds = low(c, env, e, BOOL)[0]
-  if c.traced and e.k == :bin and member?(e.op, %w[== != < <= > >=])
+  label = failure_label(e)
+  if label != nil
+    call_rt(
+      "assert-said",
+      [holds, fun_of([], low(c, env, label, ty("str", []))[0])]
+    )
+  elsif c.traced and e.k == :bin and member?(e.op, %w[== != < <= > >=])
     a = low(c, env, e.l, nil)
     b = low(c, env, e.r, a[1])
     call_rt(
@@ -5149,6 +5169,19 @@ def wraps?(d)
   )
 end
 
+@doc """
+named_in: the whole name of a function: its own name when that holds its namespace, or both joined.
+
+    named_in({ns: "std.hash", name: "load"}) #=> "std.hash.load"
+"""
+def named_in(d)
+  if d.ns.nil? or d.ns == "" or contains?(d.name, ".")
+    d.name
+  else
+    "#{d.ns}.#{d.name}"
+  end
+end
+
 def function_in(c, d, outer)
   if d.body.k == :intrinsic
     refuse("the intrinsic `#{d.body.name}` as a value")
@@ -5186,7 +5219,12 @@ def function_in(c, d, outer)
   )
   env = reduce((v, p) -> bind(v, p.name, p.s, p.t, p.box), base, ps)
   holds = map(
-    (k) -> call_rt("assert-true", [low(c, env, k.e, BOOL)[0], "requires"]),
+    fn(k)
+      call_rt(
+        "assert-true",
+        [low(c, env, k.e, BOOL)[0], "requires #{named_in(d)}"]
+      )
+    end,
     filter((k) -> k.kind == "requires", d.checks)
   )
   held = cell_get(c.wraps)
@@ -5207,7 +5245,7 @@ def function_in(c, d, outer)
   whole_body = if length(ends) == 0
     body[0]
   else
-    call_rt("ensured", [body[0], list_of(ends)])
+    call_rt("ensured", [body[0], list_of(ends), "ensures #{named_in(d)}"])
   end
   fun_of(map((p) -> p.s, ps), begin_of(append(holds, [whole_body])))
 end

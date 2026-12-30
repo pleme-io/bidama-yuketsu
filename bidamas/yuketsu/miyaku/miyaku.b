@@ -90,6 +90,15 @@ def assert_true(ok, what)
   end
 end
 
+@doc """
+assert_said: stops with the message that the assertion was written to say, worked out only when it fails.
+"""
+def assert_said(ok, says)
+  if not ok
+    raise(:guest_assert, says())
+  end
+end
+
 def assert_told(holds, what, sides)
   if not holds
     both = sides()
@@ -1588,8 +1597,8 @@ def of_small_bits(t, n)
   end
 end
 
-def ensured(r, checks)
-  map((f) -> assert_true(f(r), "ensures"), checks)
+def ensured(r, checks, what)
+  map((f) -> assert_true(f(r), what), checks)
   r
 end
 
@@ -1809,6 +1818,7 @@ def words()
     "deferred" => deferred,
     "defer-step" => defer_step,
     "assert-true" => assert_true,
+    "assert-said" => assert_said,
     "assert-told" => assert_told,
     "or-else" => or_else,
     "made" => made,
