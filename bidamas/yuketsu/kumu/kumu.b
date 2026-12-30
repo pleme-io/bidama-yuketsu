@@ -1146,6 +1146,13 @@ def generic(p, e)
       )
         refuse(p, "the end of type arguments")
       end
+      joined = any?(
+        (k) -> op?(ahead(p, -k), "||") or op?(ahead(p, -k), "&&"),
+        range(1, cell_get(p.at) - back)
+      )
+      if joined
+        refuse(p, "type arguments")
+      end
       ts
     end
   )
@@ -1618,4 +1625,10 @@ test "a tagged string is its builder's steps, plain text and holes by turns"
     ["a", {k: :id}, "", {k: :id}, ""]
   e = expression("sql.Q\"id = $id\"")
   assert map((x) -> x[:value] or x.f.n, e.body)[1] == "lit"
+end
+
+test "two comparisons joined by a word are not type arguments"
+  e = expression("a < 24u64 || b > (1 << 60)")
+  assert e.k == :bin
+  assert e.op == "||"
 end
