@@ -1458,7 +1458,7 @@ def index_now(c, env, e)
   if e.i.k == :range
     [call_rt("cut", cons(o[0], bounds(c, env, e.i))), o[1]]
   else
-    [call_rt("item-at", [o[0], low(c, env, e.i, U64)[0]]), arg(o[1], 0)]
+    [item_step(c, o[0], low(c, env, e.i, U64)[0]), arg(o[1], 0)]
   end
 end
 
@@ -1807,6 +1807,25 @@ def whole_step(c, op, a, b)
           exact
         )
       end
+    end
+  )
+end
+
+@doc """
+item_step: an element read in place; past the end the exact word says so.
+"""
+def item_step(c, xs, i)
+  once(
+    c,
+    xs,
+    i,
+    fn(x, y)
+      v = fresh(c, "at")
+      let_in(
+        v,
+        [sym("nth"), y, x],
+        if_of([sym("nil?"), v], call_rt("item-at", [x, y]), v)
+      )
     end
   )
 end
