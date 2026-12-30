@@ -115,13 +115,13 @@ def let_go(pid)
 end
 
 @doc """
-told_off: send a signal to a program that was sent out, or to the group it leads when the number is below zero: 0, or why not. A program that ended and that nobody has asked about still takes a signal.
+told_off: send a signal to a program that was sent out, to one that it started itself, or to the group it leads when the number is below zero: 0, why not, or nil for a program that is somebody else's. A program that ended and that nobody has asked about still takes a signal.
 """
 def told_off(which, sign)
   pid = abs_of(which)
   here = find(cell_get(SENT), (r) -> r.pid == pid)
   if not member?(pid, cell_get(KNOWN))
-    nil
+    told_beneath(which, sign)
   elsif here != nil and exec_ended(here.child) != nil and which > 0
     0
   elsif which > 0 and here.nil?
@@ -133,6 +133,45 @@ def told_off(which, sign)
   else
     NO_CHILD
   end
+end
+
+def told_beneath(pid, sign)
+  r = exec_capture("ps", "-o", "pgid=", "-p", to_s(pid))
+  group = trim(r.stdout)
+  if pid < 2
+    nil
+  elsif group == ""
+    NO_CHILD
+  elsif not member?(to_int!(group), cell_get(KNOWN))
+    nil
+  elsif exec_ok?("sh", "-c", "kill -#{sign} -- #{pid}")
+    0
+  else
+    NO_CHILD
+  end
+end
+
+test "a program that a sent one started takes a signal, and a stranger does not", {
+  kind: :integration,
+  allow: %i[network process]
+}
+  [out, out_in] = piped
+  r = sent_out(
+    "sh",
+    ["-c", "while :; do :; done & echo $!; wait"],
+    {dir: "", env: [], ends: [nil, out_in, nil]}
+  )
+  tsugiki::yado::rested(out, false, 5000)
+  mine = to_int!(trim(exec_capture("sh", "-c", "echo $PPID").stdout))
+  below = to_int!(trim(bytes_text(heard_from(out, 32)[1])))
+  assert told_off(below, 0) == 0
+  assert told_off(below, 9) == 0
+  assert told_off(mine, 0).nil?
+  assert told_off(-r[1], 9) == 0
+  assert until_ended(r[1], 500).signal == 9
+  assert told_off(99_999_999, 0) == NO_CHILD
+  let_go(r[1])
+  map(shut, [out, out_in])
 end
 
 test "a program is sent out, answers while it runs, and is told to stop", {

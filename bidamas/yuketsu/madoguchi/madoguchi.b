@@ -51,7 +51,7 @@ use(
 )
 
 use("yuketsu/jiban", %i[text_at text_put])
-use("yuketsu/junban", [:waited_outside])
+use("yuketsu/junban", %i[waited waited_outside])
 use("yuketsu/miyaku", %i[NONE made some_of])
 use("yuketsu/sanbashi")
 
@@ -1336,6 +1336,11 @@ end
 def machine_word(name)
   if name == "getpid"
     () -> SELF
+  elsif name == "usleep"
+    fn(us)
+      waited(() -> false, us * 1000)
+      0
+    end
   elsif name == "strerror"
     (code) -> TOLD[code] or "Unknown error: #{code}"
   elsif name == "strlen"
