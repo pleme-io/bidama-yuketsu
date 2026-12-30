@@ -1,5 +1,7 @@
 @moduledoc """
 touketsu (凍結), freezing: a lowered Blood program as one text of forms, which a blue macro expands. A frozen program starts at once, and every engine of blue can compile it.
+
+    written(first(read_forms("(f :a)"))) #=> "(f :a)"
 """
 
 use("retsu", %i[first rest])
@@ -22,7 +24,9 @@ def written(form)
     "#f"
   elsif map?(form)
     raise(:unabsorbed, "a value inside a form")
-  elsif symbol?(form) or keyword?(form) or number?(form)
+  elsif keyword?(form)
+    ":#{form}"
+  elsif symbol?(form) or number?(form)
     to_s(form)
   else
     raise(:unabsorbed, "a value inside a form")
@@ -30,10 +34,18 @@ def written(form)
 end
 
 @doc """
-defined: one definition of a frozen program.
+valued: a value as the text of the form that builds it.
+
+    valued([1, nil]) #=> "(list 1 ())"
 """
-def defined(name, form)
-  "(define #{name} #{form})"
+def valued(x)
+  if list?(x)
+    "(list #{join(map(valued, x), " ")})"
+  elsif map?(x)
+    "(hash-map #{join(map((kv) -> "#{valued(kv[0])} #{valued(kv[1])}", map_entries(x)), " ")})"
+  else
+    written(x)
+  end
 end
 
 @doc """

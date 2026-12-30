@@ -13,7 +13,7 @@ use("yuketsu/kumu", [:items])
 use("yuketsu/kura", [:stored])
 use("yuketsu/miyaku", %i[as_result made word words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
-use("yuketsu/touketsu", %i[reached tried written])
+use("yuketsu/touketsu", %i[reached tried valued written])
 use("yuketsu/utsusu", %i[definition method_fn program test_form tests wanted])
 
 use("yuketsu/yado", [:host_word])
@@ -372,9 +372,11 @@ frozen: a file of Blood tests as the text of one form: its definitions, then the
 """
 def frozen(p)
   bodies = map((t) -> tried((_n) -> test_form(p.c, t.d), t.name), p.tests)
+  own = cell({})
+  named = (form) -> append(symbols(form), methods(p, own, form))
   asked = reached(
-    flat_map(bodies, symbols),
-    symbols,
+    flat_map(bodies, named),
+    named,
     fn(n)
       if starts_with?(n, "rt-")
         [first(read_forms("thaw-of")), after_first(n, "rt-")]
@@ -402,9 +404,60 @@ def frozen(p)
         map((kv) -> "(define #{kv[0]} #{kv[1]})", map_entries(asked)),
         line_break
       ),
-      "(list #{join(told_tests, line_break)})))"
+      "(list (hash-map #{join(map((kv) -> "#{written(kv[0])} #{kv[1]}", map_entries(cell_get(own))), " ")})",
+      "(list #{join(map(quote_text, cell_get(p.c.quotes)), line_break)})",
+      "(list #{join(told_tests, line_break)}))))"
     ]
   )
+end
+
+def quote_text(tree)
+  valued(tree)
+rescue _e
+  "()"
+end
+
+@doc """
+methods: the definitions a form may reach by a word whose owner only a run knows: each type of the program that has a method of that name. `own` keeps them by type and name.
+"""
+def methods(p, own, form)
+  flat_map(
+    words_said(form),
+    fn(name)
+      flat_map(
+        map(first, map_entries(cell_get(p.c.types))),
+        fn(t)
+          key = "#{t}.#{name}"
+          f = if get(cell_get(own), key).nil? and not member?(t, PLAIN)
+            method_fn(p.c, {n: t, a: []}, name) rescue nil
+          end
+          if f.nil?
+            []
+          else
+            n = to_s(wanted(p.c, f))
+            cell_put(own, assoc(cell_get(own), key, n))
+            [n]
+          end
+        end
+      )
+    end
+  )
+end
+
+def words_said(form)
+  if not list?(form) or form == []
+    []
+  else
+    inner = flat_map(form, words_said)
+    if length(form) > 1 and
+        symbol?(form[0]) and
+        to_s(form[0]) == "rt-word" and
+        string?(form[1])
+      cons(form[1], inner)
+    else
+      inner
+    end
+  end
 end
 
 @doc """
@@ -436,6 +489,10 @@ end
 thawed: runs a frozen file of tests and says how each ended.
 """
 def thawed(path, program)
+  held = {own: cell({}), quotes: cell([])}
+  made_up = program((n) -> frozen_word(held, n), kept, lost)
+  cell_put(held.own, made_up[0])
+  cell_put(held.quotes, made_up[1])
   outs = map(
     fn(t)
       began = now_ms
@@ -447,20 +504,31 @@ def thawed(path, program)
       end
       o
     end,
-    program(frozen_word, kept, lost)
+    made_up[2]
   )
   write_stdout("#{told(path, outs)}#{line_break}")
 end
 
-def frozen_word(n)
+def frozen_word(held, n)
   if n == "quoted"
-    (_id, _vs) -> lost("unabsorbed", "a quote in a frozen program")
+    fn(id, vs)
+      made(
+        "std.meta.ExprNode",
+        "Ast",
+        0,
+        ["ast"],
+        [filled(cell_get(held.quotes)[id], vs)]
+      )
+    end
   elsif n == "word"
     fn(name, x, args)
-      if map?(x) and x[:s] != nil and not member?(x.s, PLAIN)
-        lost("unabsorbed", "the word `#{name}` of `#{x.s}` in a frozen program")
-      else
+      f = if map?(x) and x[:s] != nil
+        get(cell_get(held.own), "#{x.s}.#{name}")
+      end
+      if f.nil?
         word(name, x, args)
+      else
+        f(*cons(x, args))
       end
     end
   else
