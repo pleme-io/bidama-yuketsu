@@ -304,3 +304,33 @@ fn bytes_extend_buf(mut b: std.bytes.Bytes, max_add: u64, f: |mut buf<u8>, u64, 
     raw.truncate(end)
     b = raw
 }
+
+priv fn std.bytes.net_recv_upto_flags_impl(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64, flags: i32) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
+    if max_bytes == 0u64 { return 0u64 }
+    if fd.raw < 0i32 { fail std.os.Errno { code: std.os.EBADF } }
+    let cap: u64 = std.os.io_end(0u64, max_bytes)
+    if std.u64.MAX - into.len() < cap { fail std.os.Errno { code: std.os.ENOMEM } }
+    let room: Vec<u8> = Vec.filled<u8>(cap, 0u8)
+    let n: u64 = posix_recv_flags(fd.raw, mut room.slice_mut(0u64, cap), flags)?
+    into.push_bytes(room.view_of()[0u64..n])
+    n
+}
+
+priv fn std.bytes.recv_from_into_flags_impl(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64, flags: i32) -> std.sys.DatagramInfo needs { std.os.Libc } fails { std.os.Errno } {
+    if fd.raw < 0i32 { fail std.os.Errno { code: std.os.EBADF } }
+    let probe: u64 = if max >= 65527u64 { 65528u64 } else { max + 1u64 }
+    if std.u64.MAX - into.len() < probe { fail std.os.Errno { code: std.os.ENOMEM } }
+    let room: Vec<u8> = Vec.filled<u8>(probe, 0u8)
+    let info: std.sys.DatagramInfo = recv_from_slice_flags(fd, mut room.slice_mut(0u64, probe), flags)?
+    if info.len > max { fail std.os.Errno { code: std.os.EMSGSIZE } }
+    into.push_bytes(room.view_of()[0u64..info.len])
+    info
+}
+
+pub fn std.bytes.Bytes.recv_from_fd(mut b: std.bytes.Bytes, fd: std.os.Fd, probe: u64) -> std.sys.DatagramInfo needs { std.os.Libc } fails { std.os.Errno } {
+    if std.u64.MAX - b.len() < probe { fail std.os.Errno { code: std.os.ENOMEM } }
+    let room: Vec<u8> = Vec.filled<u8>(probe, 0u8)
+    let info: std.sys.DatagramInfo = std.os.recv_from_slice(fd, mut room.slice_mut(0u64, probe))?
+    b.push_bytes(room.view_of()[0u64..info.len])
+    info
+}

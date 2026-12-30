@@ -141,19 +141,19 @@ def each_of(xs, body)
 end
 
 @doc """
-edited: the list after `body` edited each element through a cell.
+edited: a loop whose `body` edits each element through a cell; `put` stores the list after it. Its value is what a `break` gives, or what `other` answers once every element had its turn.
 """
-def edited(xs, body, put)
+def edited(xs, body, put, other)
   done = cell([])
   now = cell(nil)
-  over = cell(false)
+  left = cell([false, nil])
   after(
     fn()
       map(
         fn(x)
-          if not cell_get(over)
+          if not cell_get(left)[0]
             cell_put(now, cell(x))
-            cell_put(over, turn(() -> body(cell_get(now)), false)[0])
+            cell_put(left, turn(() -> body(cell_get(now)), false))
             cell_put(done, cons(cell_get(cell_get(now)), cell_get(done)))
             cell_put(now, nil)
           end
@@ -170,7 +170,11 @@ def edited(xs, body, put)
       put(append(reverse(held), drop(length(held), xs)))
     end
   )
-  nil
+  if cell_get(left)[0]
+    cell_get(left)[1]
+  else
+    other()
+  end
 end
 
 @doc """

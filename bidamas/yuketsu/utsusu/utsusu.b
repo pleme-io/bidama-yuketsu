@@ -5060,6 +5060,17 @@ def by_next(c, e)
   }
 end
 
+@doc """
+loop_end: what a loop that no `break` left answers with: its `else`, or nothing.
+"""
+def loop_end(c, env, e, want)
+  if e.other.nil?
+    [nil, UNIT]
+  else
+    low(c, env, e.other, want)
+  end
+end
+
 def for_items(c, env, e, s, want)
   x = fresh(c, "x")
   seen = either(typed(c, env, e.type), s[1])
@@ -5072,6 +5083,7 @@ def for_items(c, env, e, s, want)
   if e.edits
     refuse_unless(e.pattern.k == :id, "a pattern over elements it edits")
     b = low(c, bind(env2, e.pattern.n, x, elem, true), e.body, nil)
+    other = loop_end(c, env, e, want)
     t = fresh(c, "put")
     t2 = fresh(c, "xs")
     [
@@ -5080,21 +5092,17 @@ def for_items(c, env, e, s, want)
           let_in(
             t,
             fun_of([t2], put_place(c, env, e.source, t2)),
-            call_rt("edited", [s[0], fun_of([x], b[0]), t])
+            call_rt("edited", [s[0], fun_of([x], b[0]), t, thunk(other[0])])
           )
         ]
       ),
-      UNIT
+      either(want, other[1])
     ]
   else
     p = pattern(c, env, e.pattern, x, elem)
     b = low(c, bound(env2, p.binds), e.body, nil)
     f = fun_of([x], wrapped(p.binds, b[0]))
-    other = if e.other.nil?
-      [nil, UNIT]
-    else
-      low(c, env, e.other, want)
-    end
+    other = loop_end(c, env, e, want)
     if cell_get(env2["#hops"])
       [
         if e.source.k == :range

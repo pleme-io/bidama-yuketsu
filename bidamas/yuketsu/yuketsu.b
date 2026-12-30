@@ -1095,6 +1095,19 @@ test "a program that calls `fork` goes on twice, and each one has names of its o
     [[:pass, ""], [:pass, ""]]
 end
 
+test "a loop that edits its elements answers what `break` gives, or its `else`"
+  text = join_lines(
+    [
+      "fn swap(mut v: Vec<u64>, n: u64) -> bool { for x in mut v { if x == n { x = 9u64; break true } } else { false } }",
+      "test \"found\" { let v: Vec<u64> = [1u64, 2u64, 3u64]; assert swap(mut v, 2u64); assert v == [1u64, 9u64, 3u64] }",
+      "test \"none\" { let v: Vec<u64> = [1u64, 2u64]; assert !swap(mut v, 5u64); assert v == [1u64, 2u64] }",
+      "test \"no end\" { let v: Vec<u64> = [1u64, 2u64]; for x in mut v { x += 1u64 }; assert v == [2u64, 3u64] }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""], [:pass, ""]]
+end
+
 test "a layer that ends in `..` passes on what it does not name"
   text = join_lines(
     [
