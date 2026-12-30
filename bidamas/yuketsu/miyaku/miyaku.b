@@ -397,6 +397,13 @@ def copied(xs, at, from_list, from, count)
   splice(xs, at, min(length(xs), at + count), part)
 end
 
+def copied_inside(xs, at, from_list, from, count)
+  if at < 0 or count < 0 or at + count > length(xs)
+    trap("a copy to #{show_u64(at)} is outside a list of #{length(xs)}")
+  end
+  copied(xs, at, from_list, from, count)
+end
+
 def with_index(xs, i, v)
   if i < 0 or i >= length(xs)
     trap("index #{show_u64(i)} is outside a list of #{length(xs)}")
@@ -1300,7 +1307,7 @@ def list_word(name, xs, args)
     cut(xs, a, args[1])
   elsif name == "to_str_range"
     as_text(cut(xs, a, args[1]))
-  elsif name == "byte"
+  elsif name == "byte" or name == "buf_get"
     item_at(xs, a)
   elsif name == "index_of"
     i = seat(a, xs)
@@ -1362,6 +1369,11 @@ def list_edit(name, xs, args)
     [sort_with((x, y) -> a(x, y).o - 1, xs), nil]
   elsif name == "reserve"
     [xs, nil]
+  elsif name == "buf_set"
+    [with_index(xs, a, args[1]), nil]
+  elsif name == "buf_pop"
+    v = item_at(xs, n - 1)
+    [take(n - 1, xs), v]
   elsif name == "set"
     got(xs, a)
     [with_index(xs, a, args[1]), nil]
@@ -1390,8 +1402,10 @@ def list_edit(name, xs, args)
     end
   elsif name == "copy_within"
     [copied(xs, a, xs, args[1], args[2]), nil]
-  elsif name == "copy_from_slice" or name == "copy_from_str"
+  elsif name == "buf_copy"
     [copied(xs, a, args[1], args[2], args[3]), nil]
+  elsif name == "copy_from_slice" or name == "copy_from_str"
+    [copied_inside(xs, a, args[1], args[2], args[3]), nil]
   elsif name == "swap"
     b = args[1]
     x = item_at(xs, a)

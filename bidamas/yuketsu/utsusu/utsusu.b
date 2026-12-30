@@ -256,6 +256,8 @@ def settle_name(c, ns, t, vars)
     BYTES
   elsif built == "Vec" and t[:size] != nil
     assoc(ty(built, a), :size, {k: :num, s: to_s(number_of(c, ns, t.size))})
+  elsif built != nil and last(split(t.n, ".")) == "buf"
+    assoc(ty(built, a), :raw, true)
   elsif built != nil
     ty(built, a)
   elsif get(INTS, t.n) != nil or member?(t.n, FLOATS)
@@ -908,7 +910,7 @@ def field_read(c, o, name)
   if name == "len" and (o[1].nil? or member?(o[1].n, %w[Vec str Map Set]))
     [call_rt("length-of", [o[0]]), U64]
   elsif member?(name, STORES) and o[1] != nil and o[1].n == "Vec"
-    o
+    [o[0], assoc(o[1], :raw, true)]
   elsif name == "map" and o[1] != nil and o[1].n == "Set"
     x = fresh(c, "k")
     [
@@ -1232,7 +1234,14 @@ def make(c, env, e, want)
           want
         )
       )
-      [r[0], either(r[1], want)]
+      [
+        r[0],
+        if r[1].nil?
+          want
+        else
+          dissoc(r[1], :raw)
+        end
+      ]
     elsif full.nil?
       owner = resolve(c, :types, ns_of(env), butlast_name(p))
       built = if owner != nil
@@ -3006,13 +3015,42 @@ FAILING = {
   "Map" => ["get"]
 }
 
+@doc """
+HARD: what a bare buffer calls the words that answer otherwise past its end than the same word of a list: a read stops the program where a list fails, and a copy fills the spare room.
+"""
+HARD = {
+  "get" => "buf_get",
+  "set" => "buf_set",
+  "pop" => "buf_pop",
+  "copy_from_slice" => "buf_copy",
+  "copy_from_str" => "buf_copy"
+}
+
 def built_method(c, env, e, r, name, want)
   r_out = built_method_plain(c, env, e, r, name, want)
   names = if r[1] != nil
     get(FAILING, r[1].n)
   end
-  cell_put(c.fallible, names != nil and member?(name, names))
+  cell_put(
+    c.fallible,
+    names != nil and member?(name, names) and not hard?(r[1], name)
+  )
   r_out
+end
+
+def hard?(t, name)
+  t != nil and t[:raw] == true and get(HARD, name) != nil
+end
+
+@doc """
+said: the runtime's name for a word of a type.
+"""
+def said(t, name)
+  if hard?(t, name)
+    get(HARD, name)
+  else
+    name
+  end
 end
 
 def built_method_plain(c, env, e, r, name, _want)
@@ -3053,7 +3091,7 @@ def built_method_plain(c, env, e, r, name, _want)
       fn(xs)
         let_in(
           s,
-          kept_word(c, t, kind, name, r[0], list_of(xs)),
+          kept_word(c, t, kind, said(t, name), r[0], list_of(xs)),
           begin_of(
             append(
               if place?(env, o)
@@ -3129,7 +3167,7 @@ def built_method_plain(c, env, e, r, name, _want)
       elsif kind == "any"
         call_rt("word", [name, r[0], list_of(forms)])
       else
-        kept_word(c, t, "#{kind}-word", name, r[0], list_of(forms))
+        kept_word(c, t, "#{kind}-word", said(t, name), r[0], list_of(forms))
       end
       [form, word_type(t, name, args[1])]
     end
