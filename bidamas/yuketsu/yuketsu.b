@@ -729,3 +729,32 @@ test "a program reads the host through its layer", {
 }
   assert ALL["host-word"]("host_exists", [], ["/nowhere/at/all"]) == [0, false]
 end
+
+test "a whole program runs, its names found on a shelf", {
+  kind: :integration,
+  allow: %i[entropy filesystem]
+}
+  dir = temp_dir("yuketsu")
+  write_file(
+    "#{dir}/half.blood",
+    join_lines(["namespace math", "pub fn half(x: i64) -> i64 { x / 2 }"])
+  )
+  write_file(
+    "#{dir}/main.blood",
+    join_lines(
+      ["namespace app", "pub fn main() -> i32 { math.half(14).to_i32() }"]
+    )
+  )
+  write_file(
+    "#{dir}/shelf",
+    json_write({"f:math.half" => ["#{dir}/half.blood"]})
+  )
+  config = {
+    run: {traced: false, forms: false, packages: nil},
+    store: {dir: "#{dir}/store"}
+  }
+  books = opened(config, "#{dir}/shelf")
+  path = "#{dir}/main.blood"
+  assert performed_main(config, path, beside(config, books, path), []) == 7
+  rm_rf(dir)
+end

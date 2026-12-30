@@ -345,3 +345,34 @@ def value_or_none(x)
     x
   end
 end
+
+test "a program sees its own package and the packages it asks for", {
+  kind: :integration,
+  allow: %i[entropy filesystem]
+}
+  dir = temp_dir("hon")
+  put = fn(path, text)
+    mkdir_p(folder("#{dir}/#{path}"))
+    write_file("#{dir}/#{path}", text)
+  end
+  put(
+    "pkg/nut/shell/package.blood",
+    "Package { name: \"nut.shell\", src: \".\" }"
+  )
+  put(
+    "pkg/nut/shell/a.blood",
+    join_lines(["namespace nut.shell", "pub fn crack() -> i64 { 1 }"])
+  )
+  put("app/package.blood", "Package { name: \"app\", deps: [] }")
+  put(
+    "app/main.blood",
+    join_lines(["namespace app", "pub fn main() { nut.shell.crack() }"])
+  )
+  store = "#{dir}/store"
+  seen = () -> packed({}, "#{dir}/app/main.blood", ["#{dir}/pkg"], store)
+  books = seen()
+  assert books["f:nut.shell.crack"] == ["#{dir}/pkg/nut/shell/a.blood"]
+  assert books["f:app.main"] == ["#{dir}/app/main.blood"]
+  assert seen() == books
+  rm_rf(dir)
+end

@@ -226,3 +226,22 @@ end
 test "no items is a tree too"
   assert alive([]) == []
 end
+
+test "a word is worked out once for each text", {
+  kind: :integration,
+  allow: %i[entropy filesystem]
+}
+  dir = temp_dir("kura")
+  asked = cell(0)
+  make = fn()
+    cell_put(asked, cell_get(asked) + 1)
+    ["x"]
+  end
+  same = (x) -> x
+  assert kept(dir, "k", "text", make, same) == ["x"]
+  assert kept(dir, "k", "text", make, same) == ["x"]
+  assert cell_get(asked) == 1
+  assert kept(nil, "k", "text", make, same) == ["x"]
+  assert cell_get(asked) == 2
+  rm_rf(dir)
+end
