@@ -38,10 +38,12 @@ use(
     renumbered
     rested
     sent
+    setting
     shut
     sought
     there_now
     told_to
+    variable_put
     wired
     write_next
     write_over
@@ -131,13 +133,21 @@ NAMED_TYPES = {
 }
 
 @doc """
-sure: the value of an answer that starts with an error number, or that error raised as C's.
+sure: 0 for no error, or the error raised as C's.
 """
 def sure(code)
   if code != 0
     c_failed(code)
   end
   0
+end
+
+@doc """
+answered: the value of an answer that starts with an error number, or that error raised as C's.
+"""
+def answered(row)
+  sure(row[0])
+  row[1]
 end
 
 @doc """
@@ -1054,36 +1064,36 @@ socket_word: the C words for sockets. A `sockaddr` is the parts of the guest's o
 """
 def socket_word(name)
   if name == "socket"
-    (family, kind, _) -> sure(yuketsu::sanbashi::opened_as(family, kind))
+    (family, kind, _) -> answered(yuketsu::sanbashi::opened_as(family, kind))
   elsif name == "bind"
-    (fd, addr, _) -> done(yuketsu::sanbashi::bound(fd, addr.p))
+    (fd, addr, _) -> sure(yuketsu::sanbashi::bound(fd, addr.p))
   elsif name == "listen"
-    (fd, _) -> done(yuketsu::sanbashi::listening_at(fd))
+    (fd, _) -> sure(yuketsu::sanbashi::listening_at(fd))
   elsif name == "accept"
     fn(fd, addr, size)
       c_ready(fd, false)
       r = yuketsu::sanbashi::met(fd)
-      sure([r[0], nil])
+      sure(r[0])
       address_put(addr, size, r[2])
       r[1]
     end
   elsif name == "connect"
-    (fd, addr, _) -> done(yuketsu::sanbashi::reached(fd, addr.p))
+    (fd, addr, _) -> sure(yuketsu::sanbashi::reached(fd, addr.p))
   elsif name == "getsockname" or name == "getpeername"
     fn(fd, addr, size)
-      there = sure(yuketsu::sanbashi::end_named(fd, name == "getpeername"))
+      there = answered(yuketsu::sanbashi::end_named(fd, name == "getpeername"))
       address_put(addr, size, there)
       0
     end
   elsif name == "shutdown"
-    (fd, how) -> done(yuketsu::sanbashi::half_shut(fd, how))
+    (fd, how) -> sure(yuketsu::sanbashi::half_shut(fd, how))
   elsif name == "setsockopt"
     fn(fd, level, option, value, _)
-      done(yuketsu::sanbashi::option_put(fd, level, option, first(value.p)))
+      sure(yuketsu::sanbashi::option_put(fd, level, option, first(value.p)))
     end
   elsif name == "getsockopt"
     fn(fd, level, option, value, size)
-      n = sure(yuketsu::sanbashi::option_at(fd, level, option))
+      n = answered(yuketsu::sanbashi::option_at(fd, level, option))
       v = cell_get(value)
       word = map((i) -> floor(n / expt(256, i)) % 256, range(4))
       cell_put(value, assoc(v, :p, [append(word, drop(4, v.p[0]))]))
@@ -1107,10 +1117,6 @@ def socket_word(name)
   end
 end
 
-def done(code)
-  sure([code, 0])
-end
-
 PEEK = 2
 AT_ONCE = 128
 
@@ -1122,14 +1128,14 @@ end
 
 def socket_told(fd, data, flags, there)
   socket_ready(fd, true, flags)
-  sure(yuketsu::sanbashi::told(fd, small_bytes(data), there))
+  answered(yuketsu::sanbashi::told(fd, small_bytes(data), there))
 end
 
 def socket_heard(fd, out, flags)
   socket_ready(fd, false, flags)
   old = small_bytes(cell_get(out))
   r = yuketsu::sanbashi::heard_by(fd, length(old), bit_and(flags, PEEK) != 0)
-  sure([r[0], nil])
+  sure(r[0])
   bytes_put(out, append(r[1], drop(length(r[1]), old)))
   [length(r[1]), r[2]]
 end
@@ -1276,6 +1282,25 @@ end
 def machine_word(name)
   if name == "getpid"
     () -> SELF
+  elsif name == "getenv"
+    fn(name)
+      v = setting(c_text(name))
+      if v[0]
+        made("std.Option", "Some", 1, ["value"], [v[1]])
+      else
+        made("std.Option", "None", 0, [], [])
+      end
+    end
+  elsif name == "setenv"
+    fn(name, value, over)
+      if over != 0 or not setting(c_text(name))[0]
+        vars_put(c_text(name), c_text(value))
+      else
+        0
+      end
+    end
+  elsif name == "unsetenv"
+    (name) -> vars_put(c_text(name), nil)
   elsif name == "geteuid"
     () -> number_said("id", "-u")
   elsif name == "labs"
@@ -1297,6 +1322,25 @@ def machine_word(name)
 end
 
 LOADS = "/proc/loadavg"
+
+def vars_put(name, value)
+  code = variable_put(name, value)
+  yuketsu::jiban::environ_stale
+  sure(code)
+end
+
+@doc """
+c_text: a text argument of a C word: a text of Blood's, or the address of a C string, by itself or inside the one field of a pointer type.
+"""
+def c_text(v)
+  if string?(v)
+    v
+  elsif map?(v)
+    c_text(v.p[0])
+  else
+    text_at(v)
+  end
+end
 
 def busy_text()
   if path_exists(LOADS)
@@ -1772,7 +1816,7 @@ test "a program sent out answers through a pipe and says how it ended", {
   assert bytes_text(heard_from(out, 64)[1]) == "/#{line_break}1#{line_break}"
   assert heard_from(out, 64) == [0, []]
   assert refusal(() -> c_word("waitpid")(child, status, 0)) == ECHILD
-  assert run("sleep 60") == 0
+  assert run("read x; exit 3") == 0
   other = cell_get(pid).p[0]
   assert c_word("waitpid")(other, status, 1) == 0
   assert c_word("kill")(-other, 9) == 0

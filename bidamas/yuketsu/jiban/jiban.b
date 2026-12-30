@@ -14,6 +14,7 @@ use("tsugiki/kiokuiki", %i[freed fresh given lent moved order peek peeked poke])
 use("tsugiki/nagare", %i[missing trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
 
+use("tsugiki/yado", [:variables])
 use("yuketsu/junban", %i[LOOKS looked pump waited])
 use("yuketsu/miyaku", %i[IN_PLACE inside made merged])
 
@@ -28,6 +29,7 @@ PAGE = 16384
 DEADLINES = [5, 15]
 
 HEAP_ALLOCS = 4
+ENVIRON = 16
 
 ARENA_CAP = 2
 ARENA_ROOM = 1_073_741_824
@@ -355,6 +357,49 @@ def text_at(addr)
   bytes_text(until_zero(addr, []))
 end
 
+@doc """
+text_put: a text in memory as a C string, by its address.
+
+    text_at(text_put("ab")) #=> "ab"
+"""
+def text_put(text)
+  bytes = text_bytes(text)
+  at = given(ground, length(bytes) + 1)
+  each_at((i, b) -> poke(ground, at + i, 1, b), bytes)
+  at
+end
+
+def each_at(f, xs)
+  reduce(
+    fn(i, x)
+      f(i, x)
+      i + 1
+    end,
+    0,
+    xs
+  )
+end
+
+@doc """
+environ_put: C's `environ` in memory: the address of each variable's text, then a zero.
+"""
+def environ_put()
+  vars = variables
+  at = given(ground, 8 * (length(vars) + 1))
+  each_at((i, v) -> poke(ground, at + 8 * i, 8, text_put(v)), vars)
+  poke(ground, STATE + 8 * ENVIRON, 8, at)
+  at
+end
+
+@doc """
+environ_stale: the variables changed, so that the next look at `environ` writes them again.
+"""
+def environ_stale()
+  if cell_get(GROUND) != nil
+    poke(ground, STATE + 8 * ENVIRON, 8, 0)
+  end
+end
+
 def until_zero(addr, back)
   b = peek(ground, addr, 1)
   if b == 0
@@ -374,6 +419,10 @@ def ground_word(name, ts, xs, only)
     [TLS]
   elsif name == "rt_root_addr"
     [ROOT]
+  elsif name == "rt_state_get" and
+      a == ENVIRON and
+      peek(ground, STATE + 8 * a, 8) == 0
+    [environ_put]
   elsif name == "rt_state_get"
     [peek(ground, STATE + 8 * a, 8)]
   elsif name == "rt_trap"
@@ -591,4 +640,20 @@ test "the system gives pages, and keeps bytes when a block grows"
   assert cell_get(out) % 64 == 0
   assert system_word("std.rt.RtSys", "dlsym")(0, "malloc_trim") == 0
   assert system_word("std.rt.RtSys", "fork").nil?
+end
+
+test "environ is a list of texts in memory that ends in a zero, written again after a change", {
+  kind: :integration,
+  allow: [:process]
+}
+  cleared
+  at = ground_word("rt_state_get", %w[u64 u8], [ENVIRON], nil)[0]
+  n = length(variables)
+  assert n > 0
+  assert text_at(peek(ground, at, 8)) == first(variables)
+  assert peek(ground, at + 8 * n, 8) == 0
+  assert ground_word("rt_state_get", %w[u64 u8], [ENVIRON], nil)[0] == at
+  environ_stale
+  assert ground_word("rt_state_get", %w[u64 u8], [ENVIRON], nil)[0] != at
+  cleared
 end

@@ -131,7 +131,7 @@ def until_ended(pid, left)
   if r != :running or left == 0
     r
   else
-    sleep_ms(10)
+    exec_ok?("sleep", "0.02")
     until_ended(pid, left - 1)
   end
 end
