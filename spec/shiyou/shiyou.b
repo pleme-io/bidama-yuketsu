@@ -138,7 +138,7 @@ end
 @doc """
 owed: What yuketsu does not do yet, each with what it waits for.
 
-    size(owed) #=> 8
+    size(owed) #=> 9
 """
 def owed()
   [
@@ -155,6 +155,11 @@ def owed()
     {
       name: "a socket sends datagrams, closes one side, and reads its options",
       says: "blue has words for TCP connections only; the rest is refused by name",
+      after: []
+    },
+    {
+      name: "a program talks to a child process while the child runs",
+      says: "blue runs another program to its end and reads what it said; it has no word for a child with open pipes, a signal or a process group",
       after: []
     },
     {

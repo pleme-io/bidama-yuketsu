@@ -50,6 +50,14 @@ def ground()
 end
 
 @doc """
+cleared: the memory of this run given back, so that the next read of it starts from nothing.
+"""
+def cleared()
+  cell_put(GROUND, nil)
+  cell_put(SCOPES, {})
+end
+
+@doc """
 width_of: how many bytes a type takes in memory; a value that is not a number takes one word.
 """
 def width_of(t)

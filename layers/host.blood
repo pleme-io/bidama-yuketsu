@@ -70,9 +70,10 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         host_checked(code, dir)?
         let out: Vec<std.sys.DirEntry> = []
         for name in names {
-            let info = host_stat("${dir}/${name}")?
-            out.push(std.sys.DirEntry { name: name.clone(), kind: info.kind, hidden: name.starts_with(".") })
+            let kind = try { host_stat("${dir}/${name}")?.kind } catch { std.sys.IoError { .. } => std.sys.FileKind.Other }
+            out.push(std.sys.DirEntry { name: name.clone(), kind, hidden: name.starts_with(".") })
         }
+        out.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering { a.name.cmp(b.name) })
         out
     }
     fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { host_stat(path)? }

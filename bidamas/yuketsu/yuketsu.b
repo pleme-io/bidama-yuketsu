@@ -17,11 +17,11 @@ use("tsugiki/yado", %i[given host_word])
 use("umu", %i[from_nil value_or])
 use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index packed shelf value_or_none])
-use("yuketsu/jiban", %i[grounded system_word])
+use("yuketsu/jiban", %i[cleared grounded system_word])
 
 use(
   "yuketsu/junban",
-  %i[PATIENCE atomic_word fork performed scoped timed turn_word]
+  %i[PATIENCE atomic_word fork idle performed scoped timed turn_word]
 )
 
 use("yuketsu/kaji", [:quickened])
@@ -307,7 +307,19 @@ def outcome(p, t)
     PATIENCE,
     1_000_000 * value_or(from_nil(p.config.run[:wait_ms]), WAIT_MS)
   )
-  played(t, () -> live(p, test_form(p.c, t.d)))
+  o = played(t, () -> live(p, test_form(p.c, t.d)))
+  if o.state == :fail or o.state == :missing
+    restarted
+  end
+  o
+end
+
+@doc """
+restarted: this run after a test that stopped: what the test held, a lock or a waiting task, is gone.
+"""
+def restarted()
+  idle
+  cleared
 end
 
 def played(t, body)
@@ -964,6 +976,19 @@ test "a bare `None` is a variant in a match, and a type keeps its own method bes
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
     [[:pass, ""], [:pass, ""]]
+end
+
+test "a test that stops while it holds a lock leaves none held for the next"
+  text = join_lines(
+    [
+      "fn state(slot: u8) -> u64 = @intrinsic(\"rt_state_get\")",
+      "fn keep(slot: u8, v: u64) = @intrinsic(\"rt_state_set\")",
+      "test \"stops\" { keep(9u8, 1u64); assert state(9u8) == 2u64 }",
+      "test \"next\" { assert state(9u8) == 0u64 }"
+    ]
+  )
+  config = assoc(quiet, :at, {memory: "addressed"})
+  assert map((o) -> o.state, ran(config, text, {})) == %i[fail pass]
 end
 
 test "a layer that ends in `..` passes on what it does not name"

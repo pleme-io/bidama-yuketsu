@@ -153,6 +153,18 @@ def pump()
 end
 
 @doc """
+idle: no task waits and no scope is open, as when a program starts.
+"""
+def idle()
+  cell_put(QUEUE, [])
+  cell_put(BENEATH, [])
+  cell_put(HERE, ROOT)
+  cell_put(ROOT.cancelled, false)
+  cell_put(ROOT.late, false)
+  cell_put(ROOT.tasks, [])
+end
+
+@doc """
 waited: whether `ready` came true, running the other tasks in turn until it does. With no task left it waits for `ns` or the scope's end, whichever comes first, and with neither it is a trap.
 """
 def waited(ready, ns)
@@ -654,4 +666,12 @@ test "a task that only reads lets another task run"
       assert cell_get(done) == 1
     end
   )
+end
+
+test "a program that starts again has no task left from before"
+  cell_put(QUEUE, [1])
+  cell_put(ROOT.cancelled, true)
+  idle
+  assert not pump
+  assert cell_get(cell_get(HERE).cancelled) == false
 end
