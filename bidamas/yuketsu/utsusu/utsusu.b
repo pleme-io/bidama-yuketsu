@@ -639,7 +639,7 @@ def low_plain(c, env, e, want)
     cell_put(env["#leaves"], true)
     [call_rt("leave", [value_or_unit(c, env, e.e, env["#ret"])[0]]), NEVER]
   elsif k == :fail
-    v = low(c, env, e.e, env["#fails"])
+    v = low(c, env, e.e, fault_meant(c, env, e.e))
     noted_fault(c, v[1])
     [call_rt("fail", [v[0]]), NEVER]
   elsif k == :assert
@@ -1091,6 +1091,28 @@ def butlast_name(p)
 end
 
 # ── building values ──
+
+@doc """
+fault_meant: the type a `fail` with a bare variant builds: of the types its function says it fails with, the one that has the variant.
+"""
+def fault_meant(c, env, e)
+  name = if e.k == :variant
+    e.n
+  elsif e.k == :call and e.f.k == :variant
+    e.f.n
+  end
+  if name != nil
+    first(
+      filter(
+        fn(t)
+          d = get(tables(c, :types), t.n)
+          d != nil and d.k == :enum and variant_of(d, name) != nil
+        end,
+        map((t) -> typed(c, env, t), value_or(env["#fails"], []))
+      )
+    )
+  end
+end
 
 @doc """
 construct: a value of the enum `want` names, by its variant: `args` by place, or `fields` by name; nil when the enum has no such variant. With no type to go by, the variant's name must stand in one enum only.
@@ -4953,6 +4975,13 @@ def function_in(c, d, outer)
     outer,
     [
       ["#ns", d.ns],
+      [
+        "#fails",
+        retsu::flat_map(
+          filter((k) -> k.kind == "fails", d.checks),
+          (k) -> value_or(k[:types], [])
+        )
+      ],
       [
         "#vars",
         self_bound(d, assoc(value_or_empty(d[:vars]), "#open", d.tparams), c)

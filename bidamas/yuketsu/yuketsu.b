@@ -437,7 +437,14 @@ thawed: runs a frozen file of tests and says how each ended.
 """
 def thawed(path, program)
   outs = map(
-    (t) -> played({name: t[0], seeded: t[1], left: t[2]}, () -> t[3]),
+    fn(t)
+      began = now_ms
+      o = played({name: t[0], seeded: t[1], left: t[2]}, () -> t[3])
+      if getenv("YUKETSU_TRACE") == "on"
+        write_stderr("#{o.state} #{now_ms - began} ms #{o.name}#{line_break}")
+      end
+      o
+    end,
     program(frozen_word, kept, lost)
   )
   write_stdout("#{told(path, outs)}#{line_break}")
