@@ -28,6 +28,7 @@ DEADLINES = [5, 15]
 HEAP_ALLOCS = 4
 
 GROUND = cell(nil)
+NO_LIMIT = 9_223_372_036_854_775_807
 
 @doc """
 ground: the one memory of this run.
@@ -223,6 +224,14 @@ def system_word(service, op)
     (_handle, _name) -> 0
   elsif op == "dlerror" or op == "pthread_is_threaded"
     () -> 0
+  elsif op == "getrlimit"
+    fn(_resource, out)
+      cell_put(
+        out,
+        made("std.os.RlimitBuf", "", 0, %w[cur max], [NO_LIMIT, NO_LIMIT])
+      )
+      0
+    end
   elsif op == "getpagesize"
     () -> PAGE
   elsif op == "calloc"
@@ -282,6 +291,16 @@ def ground_word(name, ts, xs)
     [laid("u64", a.p)]
   elsif name == "atomic_addr"
     [lent(ground, a)]
+  elsif name == "turn_room"
+    [tsugiki::kiokuiki::given_on(ground, PAGE, PAGE)]
+  elsif name == "turn_store"
+    write_at(ts[0], a, xs[1])
+    [nil]
+  elsif name == "turn_load"
+    [read_at(ts[0], a)]
+  elsif name == "turn_free"
+    freed(ground, a)
+    [nil]
   elsif name == "rt_job_parts"
     at = given(ground, 8)
     poke(ground, at, 8, a)
