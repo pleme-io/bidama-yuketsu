@@ -12,8 +12,16 @@ loads this package: it is built with blue and is not a part of it.
 
 ## Use it
 
+Blood's source is not in this repository. The counts in blue's `docs/BLOOD.md` are for this one:
+
 ```text
-export YUKETSU_LIBRARY__DIR=…/blood/std          # the switch: unset, nothing of Blood is read
+git clone --filter=blob:none --no-checkout https://github.com/anomalyco/blood blood
+git -C blood sparse-checkout set std skills
+git -C blood checkout 63957438838641e0ab7f2f815806e92fcb69530c
+```
+
+```text
+export YUKETSU_LIBRARY__DIR=$PWD/blood/std          # the switch: unset, nothing of Blood is read
 export YUKETSU_LIBRARY__LAYERS=layers/shapes.blood:layers/in_turn.blood:layers/host.blood:layers/ciphers.blood
 blue run main.b - FILE                          # run the tests of a file
 blue run main.b run - FILE ARGS                 # run a program
@@ -21,6 +29,9 @@ blue run main.b freeze - FILE OUT               # write it as a blue program
 ```
 
 `nix run .#blood -- run - FILE` is the same program from the flake.
+
+Try `blood/skills/blood/examples/hello.blood`. The first run reads the whole library (13 s); with
+`YUKETSU_STORE__DIR` set, the next takes about 1 s (measured 2026-12-30).
 
 `-` means the library of the settings. A path in its place is a shelf made by
 `blue run main.b index FILES.txt LAYERS… > shelf.tsv`.
