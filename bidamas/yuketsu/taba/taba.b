@@ -16,6 +16,7 @@ use(
     exact
     filled
     flip_bits
+    fused
     intrinsic
     item_at
     number_word
@@ -213,6 +214,12 @@ def vector_word(name, ts, xs)
       end,
       range(length(a))
     )
+  elsif name == "simd_fma"
+    if out[1] == 0
+      fused(out[0], a, xs[1], xs[2])
+    else
+      map((i) -> fused(out[0], a[i], xs[1][i], xs[2][i]), range(length(a)))
+    end
   elsif name == "simd_reduce_add"
     summed(t[0], a)
   elsif name == "simd_sat_add" or name == "simd_sat_sub"

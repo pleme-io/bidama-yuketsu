@@ -5,6 +5,8 @@ hasei: Blood's derives run while a program is lowered. A deriver is a Blood func
 """
 
 use("retsu", %i[first flat_map last])
+use("seikika", [:bits_float])
+
 use("yuketsu/miyaku", %i[bits_of field_of made number_bits show_u64])
 
 use(
@@ -475,6 +477,8 @@ def literal(l)
     signed(l.p[0], downcase(v))
   elsif v == "Int"
     {k: :num, s: numeral(field_of(l, "low"))}
+  elsif member?(v, %w[Float F64])
+    {k: :low, r: [bits_float(l.p[0]), nil]}
   else
     raise(:unabsorbed, "a derive with the literal `#{v}`")
   end
@@ -1001,12 +1005,25 @@ def attrs_of(w, ns, attrs)
       if a.name == w.trait or ends_with?(w.trait, ".#{a.name}")
         map(
           fn(x)
-            struct_of(
-              "std.meta.AttrArg",
-              [["key", x.name], ["value", attr_value(w, ns, x.e)]]
-            )
+            if x.k == :label
+              struct_of(
+                "std.meta.AttrArg",
+                [["key", x.name], ["value", attr_value(w, ns, x.e)]]
+              )
+            else
+              struct_of(
+                "std.meta.AttrArg",
+                [
+                  ["key", x.n],
+                  [
+                    "value",
+                    case_of("std.meta.AttrValue", "Bool", [["value", true]])
+                  ]
+                ]
+              )
+            end
           end,
-          filter((x) -> x.k == :label, a.args)
+          filter((x) -> x.k == :label or x.k == :id, a.args)
         )
       else
         []

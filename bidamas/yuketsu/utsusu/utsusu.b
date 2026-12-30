@@ -165,8 +165,6 @@ BUILT = {
   "std.Map" => "Map",
   "std.Set" => "Set",
   "Set" => "Set",
-  "Box" => "Box",
-  "std.Box" => "Box",
   "str" => "str",
   "bool" => "bool",
   "()" => "()"
@@ -246,8 +244,6 @@ def settle_name(c, ns, t, vars)
     {n: "fn", a:, r: settle(c, ns, t.r, vars), fails: t[:fails]}
   elsif t.n == "simd"
     ty("simd", [first(a), ty(t.a[1].n, [])])
-  elsif built == "Box"
-    first(a)
   elsif built == "Bytes"
     BYTES
   elsif built == "Vec" and t[:size] != nil
@@ -634,7 +630,7 @@ def low_plain(c, env, e, want)
     noted_fault(c, v[1])
     [call_rt("fail", [v[0]]), NEVER]
   elsif k == :assert
-    [call_rt("assert-true", [low(c, env, e.e, BOOL)[0], "assert"]), UNIT]
+    [asserted(c, env, e.e), UNIT]
   elsif k == :provide
     supply(c, env, e, want)
   elsif k == :all
@@ -794,7 +790,7 @@ def number(s, want, negative)
     x = narrowed(t.n, to_float(digits))
     [
       if negative
-        0.0 - x
+        x * -1.0
       else
         x
       end,
@@ -850,7 +846,7 @@ def text(c, env, e)
         if v[1] != nil and v[1].n == "str"
           v[0]
         else
-          call_rt("text-of", [type_name(v[1]), v[0]])
+          written_out(c, v)
         end
       end
     end,
@@ -1610,6 +1606,78 @@ def sameness(c, t)
   end
 end
 
+@doc """
+says_itself?: whether a type, or a type inside it, has a `Show` a program wrote.
+"""
+def says_itself?(c, t, seen)
+  if t.nil? or member?(type_text(t), seen)
+    false
+  elsif own_word(c, t, "show") != nil
+    true
+  elsif t.n == "Vec" or t.n == "()" or t.n == "std.Option"
+    any?((x) -> says_itself?(c, x, seen), value_or(t.a, []))
+  elsif user_type?(t) and derived?(c, t.n, "std.Show")
+    d = get(tables(c, :types), t.n)
+    vars = zip_vars(d.params, t.a)
+    inside = cons(type_text(t), seen)
+    fields = if d.k == :enum
+      retsu::flat_map(d.variants, (v) -> v.fields)
+    else
+      d.fields
+    end
+    any?((f) -> says_itself?(c, settle(c, d.ns, f.type, vars), inside), fields)
+  else
+    false
+  end
+end
+
+@doc """
+display: how a type whose `Show` a program wrote, or that holds one, is written out, as a form that is a function; nil when every value of it is written field by field.
+"""
+def display(c, t)
+  if not says_itself?(c, t, [])
+    nil
+  elsif t.n == "Vec" or t.n == "std.Option" or t.n == "()"
+    x = fresh(c, "x")
+    fs = map(
+      fn(a)
+        inner = display(c, a)
+        if inner.nil?
+          y = fresh(c, "y")
+          fun_of([y], call_rt("text-of", [type_name(a), y]))
+        else
+          inner
+        end
+      end,
+      t.a
+    )
+    fun_of([x], call_rt("shown-in", [t.n, list_of(fs), x]))
+  else
+    name = "#{t.n}.show"
+    if get(tables(c, :fns), name).nil?
+      derived_fn?(c, t.n, "show")
+    end
+    d = get(tables(c, :fns), name)
+    vars = unify(
+      d.tparams,
+      self_type(d, first(d.params).type),
+      t,
+      self_bound(d, {"#open" => d.tparams}, c)
+    )
+    x = fresh(c, "x")
+    fun_of([x], call_rt("shown-by", [wanted_at(c, name, vars), x]))
+  end
+end
+
+def written_out(c, v)
+  f = display(c, v[1])
+  if f.nil?
+    call_rt("text-of", [type_name(v[1]), v[0]])
+  else
+    [f, v[0]]
+  end
+end
+
 SEEKS = {
   "Vec" => %w[contains index_of],
   "Set" => %w[contains insert remove index_of],
@@ -1948,7 +2016,7 @@ def unary(c, env, e, want)
         ]
       end
     elsif fraction?(v[1])
-      [[sym("-"), 0.0, v[0]], v[1]]
+      [[sym("*"), v[0], -1.0], v[1]]
     else
       n = machine_type(c, v[1])
       spec = get(INTS, n)
@@ -2390,6 +2458,74 @@ def value_or(x, other)
 end
 
 @doc """
+marked_default?: whether an enum's variant is the one its default is.
+"""
+def marked_default?(v)
+  any?(
+    fn(a)
+      member?(a.name, %w[std.Default Default]) and
+        any?(
+          fn(x)
+            x.k == :id and x.n == "default" or
+              x.k == :label and x.name == "default" and x.e.k == :bool and x.e.v
+          end,
+          a.args
+        )
+    end,
+    value_or(v[:attrs], [])
+  )
+end
+
+@doc """
+spelled: an expression as a reader would write it, shortened where it is long.
+
+    spelled({k: :bin, op: "==", l: {k: :id, n: "a"}, r: {k: :num, s: "1"}}) #=> "a == 1"
+"""
+def spelled(e)
+  if e.k == :id
+    e.n
+  elsif e.k == :num
+    e.s
+  elsif e.k == :bool
+    to_s(e.v)
+  elsif e.k == :str
+    "\"#{join(map(spelled_part, e.parts), "")}\""
+  elsif e.k == :field
+    "#{spelled(e.o)}.#{e.n}"
+  elsif e.k == :bin
+    "#{spelled(e.l)} #{e.op} #{spelled(e.r)}"
+  elsif e.k == :un
+    "#{e.op}#{spelled(e.e)}"
+  elsif e.k == :call
+    "#{spelled(e.f)}(#{join(map((a) -> spelled(bare(a)), e.args), ", ")})"
+  else
+    "<#{e.k}>"
+  end
+end
+
+def spelled_part(p)
+  if string?(p)
+    p
+  else
+    "…"
+  end
+end
+
+def asserted(c, env, e)
+  holds = low(c, env, e, BOOL)[0]
+  if c.traced and e.k == :bin and member?(e.op, %w[== != < <= > >=])
+    a = low(c, env, e.l, nil)
+    b = low(c, env, e.r, a[1])
+    call_rt(
+      "assert-told",
+      [holds, spelled(e), fun_of([], list_of([a[0], b[0]]))]
+    )
+  else
+    call_rt("assert-true", [holds, spelled(e)])
+  end
+end
+
+@doc """
 default_of: the value a type starts from: zero, empty, or each field's own.
 """
 def default_of(c, env, t)
@@ -2401,6 +2537,9 @@ def default_of(c, env, t)
     [false, t]
   elsif t.n == "str"
     ["", t]
+  elsif t.n == "Vec" and t[:size] != nil
+    one = first(default_of(c, env, first(t.a)))
+    [call_rt("filled", [one, number_of(c, ns_of(env), t.size)]), t]
   elsif member?(t.n, %w[Vec Map Set])
     [list_of([]), t]
   elsif t.n == "()"
@@ -2416,8 +2555,16 @@ def default_of(c, env, t)
     [call_rt("made", ["std.Option", "None", 0, list_of([]), list_of([])]), t]
   else
     d = get(tables(c, :types), t.n)
-    if d.nil? or d.k != :struct
+    chosen = if d != nil and d.k == :enum
+      find(d.variants, marked_default?)
+    end
+    if d.nil? or d.k != :struct and chosen.nil?
       refuse("the default of `#{t.n}`")
+    end
+    fields = if chosen.nil?
+      d.fields
+    else
+      chosen.fields
     end
     vars = zip_vars(d.params, t.a)
     parts = map(
@@ -2436,12 +2583,24 @@ def default_of(c, env, t)
           refuse("the default of `#{t.n}.#{f.name}`")
         end
       end,
-      d.fields
+      fields
     )
     [
       call_rt(
         "made",
-        [t.n, nil, 0, list_of(map((f) -> f.name, d.fields)), list_of(parts)]
+        [
+          t.n,
+          if chosen != nil
+            chosen.name
+          end,
+          if chosen.nil?
+            0
+          else
+            variant_of(d, chosen.name)
+          end,
+          list_of(map((f) -> f.name, fields)),
+          list_of(parts)
+        ]
       ),
       t
     ]
@@ -3649,7 +3808,7 @@ def known_call_plain(c, env, e, p, want)
     [cons(sym("equal?"), lower_all([])), BOOL]
   elsif w == "text.show"
     v = low(c, env, e.args[0], nil)
-    [call_rt("text-of", [type_name(v[1]), v[0]]), STR]
+    [written_out(c, v), STR]
   elsif w == "text.join"
     [cons(sym("join"), lower_all([vec(STR), STR])), STR]
   elsif w == "bytes.find_byte"

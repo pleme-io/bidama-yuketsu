@@ -238,6 +238,13 @@ def assert_true(ok, what)
   end
 end
 
+def assert_told(holds, what, sides)
+  if not holds
+    both = sides()
+    raise(:blood_assert, "#{what}: #{show(both[0])} against #{show(both[1])}")
+  end
+end
+
 @doc """
 or_else: the value of `body`, or `other` when it fails or answers None or Err.
 """
@@ -970,6 +977,100 @@ def less_num(t, a, b)
   end
 end
 
+@doc """
+whole_float: a double rounded to a whole one, its sign kept at zero; one too large to have a fraction is whole already.
+
+    whole_float((x) -> floor(x), 2.5) #=> 2.0
+"""
+def whole_float(round_it, a)
+  if a != a or abs(a) >= 4503599627370496.0
+    a
+  else
+    r = to_float(round_it(a))
+    if r == 0.0 and below_zero?(a)
+      0.0 * -1.0
+    else
+      r
+    end
+  end
+end
+
+@doc """
+chosen_float: the smaller or the larger of two doubles as IEEE-754 names them: a number before not-a-number, and -0.0 below 0.0.
+
+    chosen_float("min", 1.0, 2.0) #=> 1.0
+"""
+def chosen_float(name, a, b)
+  if a != a
+    b
+  elsif b != b
+    a
+  elsif a == b
+    if below_zero?(a) == (name == "min")
+      a
+    else
+      b
+    end
+  elsif a < b == (name == "min")
+    a
+  else
+    b
+  end
+end
+
+@doc """
+fused: `a * b + c` with one rounding, from the exact error of the product and of each sum, the last of them rounded to odd.
+
+    fused("f64", 2.0, 3.0, 1.0) #=> 7.0
+"""
+def fused(t, a, b, c)
+  near = narrowed(t, a * b + c)
+  if near != near or
+      abs(near) == INFINITE or
+      a * b == 0.0 or
+      c == 0.0 and abs(a * b) > 1.0e-200
+    near
+  elsif t != "f64"
+    narrowed(t, odd_sum(a * b, c))
+  else
+    p = a * b
+    e = product_error(a, b, p)
+    low = two_sum(c, e)
+    high = two_sum(p, low[0])
+    high[0] + odd_sum(high[1], low[1])
+  end
+end
+
+def product_error(a, b, p)
+  x = halves(a)
+  y = halves(b)
+  x[1] * y[1] - (p - x[0] * y[0] - x[1] * y[0] - x[0] * y[1])
+end
+
+def halves(a)
+  t = a * 134217729.0
+  high = t - (t - a)
+  [high, a - high]
+end
+
+def two_sum(a, b)
+  s = a + b
+  part = s - a
+  [s, a - (s - part) + (b - part)]
+end
+
+def odd_sum(a, b)
+  s = two_sum(a, b)
+  n = bits_of(s[0])
+  if s[1] == 0.0 or bit_and(n, 1) == 1
+    s[0]
+  elsif s[1] > 0.0 == (s[0] > 0.0)
+    of_bits(n + 1)
+  else
+    of_bits(n - 1)
+  end
+end
+
 def float_word(name, a, args)
   b = first(args)
   if name == "abs"
@@ -977,13 +1078,11 @@ def float_word(name, a, args)
   elsif name == "sqrt"
     sqrt(a)
   elsif name == "floor"
-    to_float(floor(a))
+    whole_float(floor, a)
   elsif name == "ceil"
-    to_float(ceiling(a))
-  elsif name == "min"
-    min(a, b)
-  elsif name == "max"
-    max(a, b)
+    whole_float(ceiling, a)
+  elsif name == "min" or name == "max"
+    chosen_float(name, a, b)
   elsif name == "clone"
     a
   elsif name == "cmp"
@@ -995,8 +1094,56 @@ def float_word(name, a, args)
   end
 end
 
+def left_over(r, b)
+  if r < b
+    r
+  else
+    left_over(r - largest_below(r, b), b)
+  end
+end
+
+@doc """
+largest_below: `b` doubled as often as it still fits in `r`.
+
+    largest_below(9.0, 2.0) #=> 8.0
+"""
+def largest_below(r, b)
+  up = exponent(r) - exponent(b)
+  t = scaled(b, up)
+  if t > r
+    scaled(b, up - 1)
+  else
+    t
+  end
+end
+
+def exponent(x)
+  bit_and(shift_right_logical(bits_of(x), 52), 2047)
+end
+
+def scaled(x, up)
+  if up <= 0
+    x
+  elsif up > 1000
+    scaled(x * two_to(1000), up - 1000)
+  else
+    x * two_to(up)
+  end
+end
+
 def float_rem(a, b)
-  a - b * to_float(converted("f64", "i64", a / b))
+  if a != a or b != b or abs(a) == INFINITE or b == 0.0
+    INFINITE - INFINITE
+  elsif abs(a) < abs(b)
+    a
+  else
+    r = left_over(abs(a), abs(b))
+    if below_zero?(a)
+      r * -1.0
+    else
+      r
+    end
+  end
 end
 
 @doc """
@@ -1119,6 +1266,34 @@ def text_of(t, x)
   else
     number_text(t, x)
   end
+end
+
+@doc """
+shown_in: a list, an option or a tuple written out by the rule its parts are written by.
+
+    shown_in("Vec", [(x) -> "<#{x}>"], [1, 2]) #=> "[<1>, <2>]"
+"""
+def shown_in(kind, fs, x)
+  if kind == "Vec"
+    "[#{join(map(first(fs), x), ", ")}]"
+  elsif kind == "()"
+    "(#{join(map((i) -> fs[i](x[i]), range(length(fs))), ", ")})"
+  elsif length(x.p) == 0
+    show(x)
+  else
+    "Option.Some { value: #{first(fs)(first(x.p))} }"
+  end
+end
+
+@doc """
+shown_by: a value written out by a method that adds to a text it is given.
+
+    shown_by((x, s) -> cell_put(s, "<#{x}>"), 1) #=> "<1>"
+"""
+def shown_by(f, x)
+  s = cell("")
+  f(x, s)
+  cell_get(s)
 end
 
 def number_text(t, x)
@@ -1936,6 +2111,8 @@ def intrinsic(name, ts, xs)
       end
     )
     nil
+  elsif name == "buf_drop_from"
+    nil
   elsif name == "buf_truncate"
     cell_put(a, take(min(b, length(cell_get(a))), cell_get(a)))
     nil
@@ -2315,12 +2492,13 @@ end
 
 def float_step(name, a)
   if name == "trunc"
-    to_float(
+    whole_float(
       if a < 0.0
-        ceiling(a)
+        ceiling
       else
-        floor(a)
-      end
+        floor
+      end,
+      a
     )
   else
     float_word(name, a, [])
@@ -2519,6 +2697,7 @@ def words()
     "deferred" => deferred,
     "defer-step" => defer_step,
     "assert-true" => assert_true,
+    "assert-told" => assert_told,
     "or-else" => or_else,
     "made" => made,
     "is-a" => is_a,
@@ -2563,6 +2742,8 @@ def words()
     "ordered" => ordered,
     "order-of" => order_of,
     "text-of" => text_of,
+    "shown-by" => shown_by,
+    "shown-in" => shown_in,
     "text-join" => text_join,
     "as-text" => as_text,
     "parsed-int" => parsed_int,
