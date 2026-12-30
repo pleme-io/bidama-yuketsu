@@ -540,3 +540,29 @@ fn host_cwd() -> str = @intrinsic("host_cwd")
 pub fn rmdir(path: str) fails { std.os.Errno } { host_checked(host_remove(path))? }
 pub fn remove_all(path: str) fails { std.os.Errno } { host_checked(host_remove_tree(path))? }
 pub fn std.sys.cwd() -> str fails { std.sys.IoError } { host_cwd() }
+fn host_open(path: str, how: std.sys.OpenHow) -> (i32, i32) = @intrinsic("host_open")
+fn host_read_next(fd: i32, n: u64) -> (i32, Vec<u8>) = @intrinsic("host_read_next")
+fn host_close(fd: i32) -> i32 = @intrinsic("host_close")
+fn host_truncate(fd: i32, n: u64) -> i32 = @intrinsic("host_truncate")
+fn how_of(flags: i32) -> std.sys.OpenHow {
+    let makes = flags & O_CREAT != 0
+    if flags & O_APPEND != 0 { return .Append }
+    if makes && flags & O_EXCL != 0 { return if flags & O_RDWR != 0 { .ReadWriteCreateNew } else { .CreateNew } }
+    if flags & O_TRUNC != 0 { return if flags & O_RDWR != 0 { .ReadWriteCreateTrunc } else { .Truncate } }
+    if flags & O_RDWR != 0 { return if makes { .ReadWriteCreate } else { .ReadWrite } }
+    if flags & O_WRONLY != 0 { return .WriteOnly }
+    if makes { .ReadCreate } else { .Read }
+}
+pub fn open(path: str, flags: i32, mode: u32) -> Fd fails { std.os.Errno } {
+    let (code, raw) = host_open(path, how_of(flags))
+    host_checked(code)?
+    from_raw(raw)
+}
+pub fn read(fd: Fd, mut into: [u8]) -> u64 fails { std.os.Errno } {
+    let (code, bytes) = host_read_next(fd.raw, into.len)
+    host_checked(code)?
+    std.slice.copy_bytes(mut into, bytes)
+}
+pub fn close(move fd: Fd) fails { std.os.Errno } { host_checked(host_close(fd.raw))? }
+pub fn close_quiet(move fd: Fd) { let _ = host_close(fd.raw) }
+pub fn ftruncate(mut fd: Fd, len: u64) fails { std.os.Errno } { host_checked(host_truncate(fd.raw, len))? }

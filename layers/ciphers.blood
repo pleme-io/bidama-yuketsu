@@ -64,3 +64,19 @@ priv fn sha512_blocks_hw_raw(mut state: [u64], blocks: [u8]) -> bool { false }
 priv fn sha1_blocks_hw_raw(mut state: [u32], blocks: [u8]) -> bool { false }
 priv fn gcm_aes_ctr_raw(mut dst: [u8], rk: [u8], iv_ctr: [u8], src: [u8]) -> bool { false }
 priv fn gcm_ghash_raw(mut tag: [u8], h: [u8], blocks: [u8]) -> bool { false }
+priv fn gcm_seal_single_hw(rk: [u8; 240], rounds: u64, ghash_h: [u8], n_lo: u64, n_hi: u32, aad: [u8], plain: [u8], mut out: std.bytes.Bytes) -> bool { false }
+
+namespace std
+
+priv fn slice_swap_raw<T>(mut xs: [T], i: u64, j: u64) = @intrinsic("slice_swap")
+
+namespace std.sync
+
+pub struct SinkRaw { chan_a: Sink<u8> }
+pub fn std.rt.sink_into_raw<T>(move s: Sink<T>) -> SinkRaw { SinkRaw { chan_a: s } }
+pub fn std.rt.sink_from_raw<T>(raw: SinkRaw) -> Sink<T> { raw.chan_a }
+
+namespace std.crypto
+
+priv fn gcm_seal_spans_hw(rk: [u8; 240], rounds: u64, ghash_h: [u8], nonce: [u8; 12], aad: [u8], s0: [u8], s1: [u8], s2: [u8], mut out: std.bytes.Bytes) -> bool { false }
+priv fn gcm_open_hw(rk: [u8; 240], rounds: u64, ghash_h: [u8], n_lo: u64, n_hi: u32, aad: [u8], cipher: [u8], want: [u8], mut out: std.bytes.Bytes) -> bool fails { AeadError } { false }
