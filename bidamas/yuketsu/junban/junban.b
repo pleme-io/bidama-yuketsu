@@ -22,6 +22,7 @@ ROOT = {
 
 HERE = cell(ROOT)
 QUEUE = cell([])
+NAMED = cell(0)
 
 @doc """
 within: a body run in a scope, whose tasks all end before the scope does. A failure cancels the ones still waiting.
@@ -253,8 +254,12 @@ def turn_word(name, xs)
   a = first(xs)
   if name == "turn_now"
     now_here
+  elsif name == "turn_fork"
+    fork(a)
   elsif name == "turn_join"
     joined(a)
+  elsif name == "turn_ended"
+    cell_get(a.state) == :done
   elsif name == "turn_done"
     if cell_get(a.state) == :waiting
       take_turn(a)
@@ -285,6 +290,9 @@ def turn_word(name, xs)
     nil
   elsif name == "turn_id"
     0
+  elsif name == "turn_name"
+    cell_put(NAMED, cell_get(NAMED) + 1)
+    cell_get(NAMED)
   end
 end
 
@@ -299,6 +307,8 @@ def atomic_word(name, ts, xs)
     cell(a)
   elsif name == "atomic_fence"
     nil
+  elsif name == "atomic_addr"
+    yuketsu::miyaku::missing("the address of a value, which blue has none of")
   elsif name == "atomic_load" or name == "atomic_into_inner"
     cell_get(a)
   elsif name == "atomic_store"

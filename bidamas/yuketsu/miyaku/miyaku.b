@@ -1437,6 +1437,11 @@ def option_word(name, x, args)
     full
   elsif name == "is_none" or name == "is_err"
     not full
+  elsif name == "unwrap"
+    if not full
+      trap("a value that is not there")
+    end
+    first(x.p)
   elsif name == "map"
     if full
       f = first(args)
@@ -1673,7 +1678,7 @@ KNOWN = {
     clear
     with_value_mut
   ],
-  "option" => %w[is_some is_ok is_none is_err map clone eq cmp]
+  "option" => %w[is_some is_ok is_none is_err unwrap map clone eq cmp]
 }
 
 @doc """

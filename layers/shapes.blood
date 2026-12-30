@@ -158,3 +158,14 @@ pub fn Set.is_subset<T>(a: Set<T>, b: Set<T>) -> bool { for x in a.items() { if 
 pub fn Set.is_superset<T>(a: Set<T>, b: Set<T>) -> bool { Set.is_subset<T>(b, a) }
 pub fn Set.is_disjoint<T>(a: Set<T>, b: Set<T>) -> bool { for x in a.items() { if b.contains(x) { return false } }
     true }
+
+namespace std.rt
+
+pub struct ScratchU64 { items: Vec<u64> }
+pub struct ScratchU32 { items: Vec<u32> }
+pub fn ScratchU64.new(words: u64) -> ScratchU64 { ScratchU64 { items: std.buf.filled<u64>(words, 0) } }
+pub fn ScratchU32.new(words: u64) -> ScratchU32 { ScratchU32 { items: std.buf.filled<u32>(words, 0) } }
+pub fn ScratchU64.as_slice_mut(mut s: ScratchU64) -> [u64] { s.items }
+pub fn ScratchU32.as_slice_mut(mut s: ScratchU32) -> [u32] { s.items }
+pub fn ScratchU64.wipe(move s: ScratchU64) {}
+pub fn ScratchU32.wipe(move s: ScratchU32) {}

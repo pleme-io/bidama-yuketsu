@@ -291,3 +291,44 @@ pub fn all_n<T, E>(n: u64, max_concurrency: u64, f: |u64| -> Result<T, E>) -> Re
     }
     .Ok(out)
 }
+
+namespace std.cell
+
+pub struct Cell<T> { at: std.sync.Atomic<T> }
+pub fn Cell.new<T>(move value: T) -> Cell<T> { Cell<T> { at: std.sync.Atomic.new<T>(value) } }
+pub fn Cell.get<T>(c: Cell<T>) -> T { std.sync.Atomic.load<T>(c.at, .Relaxed) }
+pub fn Cell.set<T>(c: Cell<T>, move value: T) { std.sync.Atomic.store<T>(c.at, value, .Relaxed) }
+pub fn Cell.replace<T>(c: Cell<T>, move value: T) -> T { std.sync.Atomic.swap<T>(c.at, value, .Relaxed) }
+pub fn Cell.into_inner<T>(move c: Cell<T>) -> T { std.sync.Atomic.load<T>(c.at, .Relaxed) }
+
+namespace std.sys
+
+pub shareable service Threads default Threads.Live {
+    priv fn refused() -> i32 { std.os.EACCES }
+}
+pub layer Threads.Live: Threads { fn refused() -> i32 { 0 } }
+pub layer Threads.Denied: Threads {}
+
+pub linear struct Thread<T> { task: std.tasks.Task<T, ()>, id: ThreadId }
+
+fn turn_fork<T>(job: || -> T) -> std.tasks.Task<T, ()> = @intrinsic("turn_fork")
+fn turn_joined<T>(move t: std.tasks.Task<T, ()>) -> Result<T, ()> = @intrinsic("turn_join")
+fn turn_ended<T>(t: std.tasks.Task<T, ()>) -> bool = @intrinsic("turn_ended")
+fn turn_name() -> u64 = @intrinsic("turn_name")
+
+pub fn Thread.spawn<A, T>(move arg: A, options: Thread.Options = Thread.Options {}, entry: (move A) -> T) -> std.Result<Thread<T>, Thread.SpawnError<A>> needs { Threads } {
+    let checked = thread_faults(options)
+    let code: i32 = if checked != 0 { checked } else { Threads.refused() }
+    if code != 0 { return .Err(Thread.SpawnError<A> { arg: move arg, error: std.sys.io_of(code, "") }) }
+    let t = turn_fork<T>(|| entry(move arg))
+    let id = ThreadId { raw: std.NonZeroU64.new(turn_name()).unwrap() }
+    .Ok(Thread<T> { task: t, id })
+}
+fn thread_faults(options: Thread.Options) -> i32 {
+    if options.name is .Some(text) { for b in text.as_bytes() { if b == 0 { return std.os.EINVAL } } }
+    if options.stack_bytes is .Some(n) { if n == 0 || n > 0x7fff_ffff_ffff_0000 { return std.os.EINVAL } }
+    0
+}
+pub fn Thread.join<T>(move t: Thread<T>) -> T { turn_joined<T>(t.task).unwrap() }
+pub fn Thread.id<T>(t: Thread<T>) -> ThreadId { t.id }
+pub fn Thread.is_finished<T>(t: Thread<T>) -> bool { turn_ended<T>(t.task) }

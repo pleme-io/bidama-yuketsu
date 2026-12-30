@@ -2187,7 +2187,8 @@ def intrinsic_call(name, ts, xs)
     call_rt("turn-word", [name, list_of(xs)])
   else
     call_rt(
-      if starts_with?(name, "simd_")
+      if starts_with?(name, "simd_") or
+          length(ts) > 1 and starts_with?(ts[1], "simd<")
         "vector-word"
       elsif starts_with?(name, "atomic_")
         "atomic-word"
@@ -2208,9 +2209,8 @@ def user_call(c, env, f, args, targs, want)
   n = length(d.params)
   tail = length(plain) > 0 and
     length(plain) < n and
-    last(plain).k == :closure and
-    d.params[length(plain) - 1].type.n != "fn" and
-    last(d.params).type.n == "fn"
+    last(d.params).default.nil? and
+    d.params[length(plain) - 1].default != nil
   given = if length(labels) > 0
     append(plain, [{k: :make, of: nil, targs: [], fields: labels}])
   elsif tail
@@ -2280,7 +2280,8 @@ def user_call(c, env, f, args, targs, want)
     fn(xs)
       if d.body != nil and d.body.k == :intrinsic
         vector = starts_with?(d.body.name, "simd_") or
-          starts_with?(d.body.name, "type_id")
+          starts_with?(d.body.name, "type_id") or
+          starts_with?(d.body.name, "rotate_") and first(wants).n == "simd"
         spell = if vector
           type_text
         else
@@ -3492,11 +3493,21 @@ def plain_path(e)
 end
 
 @doc """
+own_window?: whether the owner of a slice call is a type that writes that method itself.
+"""
+def own_window?(c, env, e, owner)
+  t = low(c, env, bare(owner), nil)[1]
+  t != nil and user_type?(t) and method_fn(c, t, e.f.n) != nil
+end
+
+@doc """
 window_of: a writable slice as a window on its owner. Blood lets one writer hold a value at a time, so a read cuts the owner and a write puts the part back, and no address is needed.
 """
 def window_of(c, env, e)
   parts = window_parts(e)
-  if parts != nil and place?(env, bare(first(parts)))
+  if parts != nil and
+      place?(env, bare(first(parts))) and
+      not own_window?(c, env, e, first(parts))
     {
       k: :window,
       env:,
@@ -4142,6 +4153,71 @@ end
 
 def for_expr(c, env, e, want)
   s = iterated(c, env, e.source)
+  own = if e.source.k != :range
+    low(c, env, e.source, nil)[1]
+  end
+  if own != nil and user_type?(own) and method_fn(c, own, "next") != nil
+    low(c, env, by_next(c, e), want)
+  else
+    for_items(c, env, e, s, want)
+  end
+end
+
+@doc """
+by_next: a walk over a value that says itself what comes next, as the loop that asks it.
+"""
+def by_next(c, e)
+  it = fresh(c, "walk")
+  {
+    k: :block,
+    body: [
+      {
+        k: :let,
+        pattern: {k: :id, n: it},
+        type: nil,
+        value: e.source,
+        other: nil
+      },
+      {
+        k: :loop,
+        states: [],
+        body: {
+          k: :block,
+          body: [
+            {
+              k: :match,
+              e: {
+                k: :call,
+                f: {k: :field, o: {k: :id, n: it}, n: "next"},
+                args: [],
+                targs: []
+              },
+              arms: [
+                {
+                  pattern: {
+                    k: :call,
+                    f: {k: :variant, n: "Some"},
+                    args: [e.pattern],
+                    targs: []
+                  },
+                  guard: nil,
+                  body: e.body
+                },
+                {
+                  pattern: {k: :variant, n: "None"},
+                  guard: nil,
+                  body: {k: :break, e: e.other}
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+end
+
+def for_items(c, env, e, s, want)
   x = fresh(c, "x")
   seen = either(typed(c, env, e.type), s[1])
   elem = if e.pattern.k == :id and not known?(seen)

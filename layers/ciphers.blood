@@ -57,3 +57,10 @@ priv fn sha256_blocks_raw(mut state: [u32], blocks: [u8]) {
 namespace std
 
 priv fn crc32_ieee_update(crc: u32, d: [u8]) -> u32 { std.hash.crc32_tables_from(crc, d) }
+
+namespace std.crypto
+
+priv fn sha512_blocks_hw_raw(mut state: [u64], blocks: [u8]) -> bool { false }
+priv fn sha1_blocks_hw_raw(mut state: [u32], blocks: [u8]) -> bool { false }
+priv fn gcm_aes_ctr_raw(mut dst: [u8], rk: [u8], iv_ctr: [u8], src: [u8]) -> bool { false }
+priv fn gcm_ghash_raw(mut tag: [u8], h: [u8], blocks: [u8]) -> bool { false }

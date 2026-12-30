@@ -16,6 +16,7 @@ use(
     exact
     filled
     flip_bits
+    intrinsic
     item_at
     number_word
     of_bits
@@ -194,6 +195,8 @@ def vector_word(name, ts, xs)
   elsif name == "simd_sat_add" or name == "simd_sat_sub"
     op = replace(name, "simd_sat_", "")
     map((i) -> saturating(t[0], op, a[i], xs[1][i]), range(length(a)))
+  elsif starts_with?(name, "rotate_")
+    map((x) -> intrinsic(name, [t[0], t[0]], [x, xs[1]]), a)
   elsif name == "simd_popcount"
     map((x) -> number_word(t[0], "count_ones", x, []), a)
   elsif name == "simd_alignr"
@@ -300,7 +303,7 @@ def loaded(out, bytes, at)
         if out[0] == "f64"
           of_bits(bits)
         elsif member?(out[0], FLOATS)
-          yuketsu::miyaku::intrinsic("bitcast", [out[0], "u32"], [bits])
+          intrinsic("bitcast", [out[0], "u32"], [bits])
         else
           wrapping(out[0], "add", bits, 0)
         end
@@ -314,7 +317,7 @@ def spelled(t, x)
   bits = if t == "f64"
     bits_of(x)
   elsif member?(t, FLOATS)
-    yuketsu::miyaku::intrinsic("bitcast", ["u32", t], [x])
+    intrinsic("bitcast", ["u32", t], [x])
   else
     x
   end
