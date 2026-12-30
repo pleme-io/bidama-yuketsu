@@ -4,8 +4,12 @@ hon: where each name of a Blood source tree is written, read from its lines with
     entries("a.blood", "namespace std\npub fn std.text.len(s: str) -> u64") #=> [["f:std.text.len", "a.blood"]]
 """
 
+use("junjo", [:sort])
+
 use("moji", %i[after_first before_first lines trim])
 use("retsu", %i[first flat_map last rest])
+
+use("umu", %i[from_nil value_or])
 
 MODIFIERS = %w[pub priv linear shareable extern]
 
@@ -166,6 +170,134 @@ def shelf_of_lines(text)
     end,
     {},
     filter((l) -> l != "", lines(text))
+  )
+end
+
+def folder(path)
+  parts = split(path, "/")
+  join(take(length(parts) - 1, parts), "/")
+end
+
+@doc """
+home: the nearest folder at or above this one that holds a package's manifest; nil when none does.
+"""
+def home(dir)
+  if dir == ""
+    nil
+  elsif path_exists("#{dir}/package.blood")
+    dir
+  else
+    home(folder(dir))
+  end
+end
+
+def quoted_after(text, mark)
+  if contains?(text, mark)
+    before_first(after_first(text, mark), "\"")
+  end
+end
+
+@doc """
+wants: the packages a manifest asks for, each with its path when it gives one.
+
+    wants("deps: [Dep { name: \"csv\" }, Dep { name: \"b\", source: .Path { path: \"../b\" } }]") #=> [{name: "csv", path: nil}, {name: "b", path: "../b"}]
+"""
+def wants(text)
+  map(
+    fn(part)
+      {
+        name: quoted_after(part, "name: \""),
+        path: quoted_after(part, "path: \"")
+      }
+    end,
+    rest(split(text, "Dep {"))
+  )
+end
+
+def sources(dir, text)
+  src = value_or(from_nil(quoted_after(text, "src: \"")), ".")
+  root = if src == "."
+    dir
+  else
+    "#{dir}/#{src}"
+  end
+  filter(
+    fn(p)
+      ends_with?(p, ".blood") and
+        not ends_with?(p, "_tests.blood") and
+        not ends_with?(p, "/package.blood") and
+        home(folder(p)) == dir
+    end,
+    sort(walk_dir(root))
+  )
+end
+
+def housed(want, dir, roots)
+  if want.path.nil?
+    first(
+      filter(
+        (d) -> path_exists("#{d}/package.blood"),
+        map((r) -> "#{r}/#{want.name}", roots)
+      )
+    )
+  else
+    "#{dir}/#{want.path}"
+  end
+end
+
+def named_in(texts, roots)
+  words = reduce(
+    (m, w) -> assoc(m, w, true),
+    {},
+    flat_map(
+      texts,
+      fn(t)
+        map((part) -> last(split(part, " ")), split(replace(t, "(", " "), "."))
+      end
+    )
+  )
+  names = filter(
+    fn(w)
+      w != "" and
+        not contains?(w, "/") and
+        any?((r) -> path_exists("#{r}/#{w}/package.blood"), roots)
+    end,
+    map(first, map_entries(words))
+  )
+  map((w) -> {name: w, path: nil}, names)
+end
+
+@doc """
+packages: the folders of a package and of everything it asks for or names, each once, the nearest first. A workspace's own folder is not a package.
+"""
+def packages(dir, roots, seen)
+  if dir.nil? or
+      member?(dir, seen) or
+      not path_exists("#{dir}/package.blood") or
+      path_exists("#{dir}/workspace.blood")
+    seen
+  else
+    text = read_file("#{dir}/package.blood")
+    texts = map(read_file, sources(dir, text))
+    reduce(
+      (held, want) -> packages(housed(want, dir, roots), roots, held),
+      append(seen, [dir]),
+      append(wants(text), named_in(texts, roots))
+    )
+  end
+end
+
+@doc """
+packed: a shelf with the files of a program's own package and of the packages it asks for before the rest.
+"""
+def packed(books, path, roots)
+  dirs = packages(home(folder(path)), roots, [])
+  files = flat_map(dirs, (d) -> sources(d, read_file("#{d}/package.blood")))
+  own = shelf_of_lines(index(files))
+  reduce(
+    (m, e) -> assoc(m, e[0], append(e[1], value_or_none(get(books, e[0])))),
+    books,
+    map_entries(own)
   )
 end
 

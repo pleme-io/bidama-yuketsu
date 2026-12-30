@@ -7,8 +7,10 @@ yuketsu: Blood programs run by blue. A Blood file is read, lowered to the tatara
 use("moji", %i[after_first trim])
 use("retsu", %i[first flat_map rest])
 use("settei")
+use("umu", %i[from_nil value_or])
 use("yuketsu/hasei", %i[derive filled])
-use("yuketsu/hon", %i[index shelf value_or_none])
+
+use("yuketsu/hon", %i[index packed shelf value_or_none])
 use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
 use("yuketsu/kumu", [:items])
 use("yuketsu/kura", [:stored])
@@ -202,6 +204,17 @@ end
 @doc """
 finder: brings in the items of the files that write a name, each file once, by a shelf of names.
 """
+def beside(config, books, path)
+  packed(
+    books,
+    path,
+    filter(
+      (r) -> r != "",
+      split(value_or(from_nil(config.run.packages), ""), ":")
+    )
+  )
+end
+
 def finder(config, books)
   seen = cell({})
   fn(key)
@@ -625,7 +638,14 @@ MODEL = {
       false,
       {doc: "say each definition that is refused, and each test as it ends"}
     ),
-    forms: settei::knob(false, {doc: "say each lowered form as it is made"})
+    forms: settei::knob(false, {doc: "say each lowered form as it is made"}),
+    packages: settei::knob(
+      nil,
+      {
+        type: :text,
+        doc: "the folders a package named in a manifest is looked for in, with `:` between them"
+      }
+    )
   },
   store: {
     dir: settei::knob(
@@ -650,17 +670,37 @@ def main(args)
       )
     )
   elsif first(args) == "freeze"
-    freeze(config, args[2], opened(config, args[1]), args[3], args[4] == "main")
+    freeze(
+      config,
+      args[2],
+      beside(config, opened(config, args[1]), args[2]),
+      args[3],
+      args[4] == "main"
+    )
     0
   elsif first(args) == "run"
-    performed_main(config, args[2], opened(config, args[1]), drop(3, args))
+    performed_main(
+      config,
+      args[2],
+      beside(config, opened(config, args[1]), args[2]),
+      drop(3, args)
+    )
   elsif first(args) == "tally"
-    tally(config, args[2], opened(config, args[1]), to_int(args[3]))
+    tally(
+      config,
+      args[2],
+      beside(config, opened(config, args[1]), args[2]),
+      to_int(args[3])
+    )
     0
   else
     books = opened(config, first(args))
     map(
-      (p) -> write_stdout("#{report(config, p, books)}#{line_break}"),
+      fn(p)
+        write_stdout(
+          "#{report(config, p, beside(config, books, p))}#{line_break}"
+        )
+      end,
       rest(args)
     )
     0
