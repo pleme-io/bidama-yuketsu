@@ -8,6 +8,8 @@ use("tsugiki/nagare", [:trap])
 
 HEAP = 268_435_456
 
+WIDE = 1_048_576
+
 @doc """
 fresh: an empty memory with fixed areas, each an address and a size in bytes, that are there from the start and read as 0.
 """
@@ -18,6 +20,7 @@ def fresh(areas)
       {
         words: {},
         pages: {},
+        wide: [],
         sizes: {},
         lent: [],
         next: HEAP,
@@ -37,13 +40,24 @@ def pages_of(at, size)
   range(page(at), page(at + max(size, 1) - 1) + 1)
 end
 
+@doc """
+with_block: a memory with one block more. A block is found by its pages; one of `WIDE` bytes or more is found in a short list instead, so its size costs nothing.
+"""
 def with_block(m, at, size)
-  pages = reduce(
-    (ps, p) -> assoc(ps, p, append(get(ps, p) or [], [[at, size]])),
-    m.pages,
-    pages_of(at, size)
-  )
-  assoc(assoc(m, :pages, pages), :sizes, assoc(m.sizes, at, size))
+  found = if size >= WIDE
+    assoc(m, :wide, cons([at, size], m.wide))
+  else
+    assoc(
+      m,
+      :pages,
+      reduce(
+        (ps, p) -> assoc(ps, p, append(get(ps, p) or [], [[at, size]])),
+        m.pages,
+        pages_of(at, size)
+      )
+    )
+  end
+  assoc(found, :sizes, assoc(m.sizes, at, size))
 end
 
 @doc """
@@ -93,43 +107,64 @@ def freed(mem, at)
   elsif size.nil?
     trap("a free of #{at}, which is no block")
   else
-    pages = reduce(
-      fn(ps, p)
-        left = filter((b) -> b[0] != at, get(ps, p))
-        if length(left) == 0
-          dissoc(ps, p)
-        else
-          assoc(ps, p, left)
-        end
-      end,
-      m.pages,
-      pages_of(at, size)
-    )
-    words = reduce(
-      (ws, w) -> dissoc(ws, w),
-      m.words,
-      range(floor(at / 8), floor((at + size + 7) / 8))
-    )
+    left = if size >= WIDE
+      without_wide(m, at, size)
+    else
+      without_pages(m, at, size)
+    end
     cell_put(
       mem,
-      merged(
-        m,
-        {pages:, words:, sizes: dissoc(m.sizes, at), live: m.live - size}
-      )
+      merged(left, {sizes: dissoc(m.sizes, at), live: m.live - size})
     )
     nil
   end
+end
+
+def without_pages(m, at, size)
+  pages = reduce(
+    fn(ps, p)
+      left = filter((b) -> b[0] != at, get(ps, p))
+      if length(left) == 0
+        dissoc(ps, p)
+      else
+        assoc(ps, p, left)
+      end
+    end,
+    m.pages,
+    pages_of(at, size)
+  )
+  merged(
+    m,
+    {
+      pages:,
+      words: without(m.words, range(floor(at / 8), floor((at + size + 7) / 8)))
+    }
+  )
+end
+
+def without_wide(m, at, size)
+  written = filter(
+    (w) -> 8 * w >= at and 8 * w < at + size,
+    map((kv) -> kv[0], map_entries(m.words))
+  )
+  merged(
+    m,
+    {wide: filter((b) -> b[0] != at, m.wide), words: without(m.words, written)}
+  )
+end
+
+def without(words, gone)
+  reduce((ws, w) -> dissoc(ws, w), words, gone)
 end
 
 @doc """
 inside: traps when `n` bytes at an address are not all in one block.
 """
 def inside(m, addr, n)
+  holds = (b) -> addr >= b[0] and addr + n <= b[0] + b[1]
   if n > 0 and
-      not any?(
-        (b) -> addr >= b[0] and addr + n <= b[0] + b[1],
-        get(m.pages, page(addr)) or []
-      )
+      not any?(holds, get(m.pages, page(addr)) or []) and
+      not any?(holds, m.wide)
     trap("#{n} bytes at #{addr} are in no block")
   end
 end
@@ -367,6 +402,22 @@ test "a block is freed once, and nothing is read outside a block"
   assert stopped(() -> peek(mem, a, 8)) == :guest_trap
   assert freed(mem, 0).nil?
   assert stopped(() -> given(mem, -1)) == :guest_trap
+end
+
+test "a block of any size costs one row, and is freed like any other"
+  mem = fresh([])
+  a = given(mem, 1_073_741_824)
+  poke(mem, a + 1_073_741_816, 8, 7)
+  assert peek(mem, a + 1_073_741_816, 8) == 7
+  assert stopped(() -> peek(mem, a + 1_073_741_817, 8)) == :guest_trap
+  assert [
+    length(cell_get(mem).wide),
+    length(map_entries(cell_get(mem).pages))
+  ] == [1, 0]
+  freed(mem, a)
+  assert stopped(() -> peek(mem, a, 8)) == :guest_trap
+  assert stopped(() -> freed(mem, a)) == :guest_trap
+  assert length(map_entries(cell_get(mem).words)) == 0
 end
 
 test "bytes move over themselves, and compare"

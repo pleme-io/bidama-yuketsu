@@ -6,12 +6,12 @@ jiban (地盤, the ground): the words Blood's own runtime asks of the machine ab
 
 use("kazu", [:min])
 use("moji", %i[after_first before_first])
-use("retsu", %i[first last])
+use("retsu", %i[first flat_map last])
 use("tsugiki/haba", %i[INTS bits_of fit of_bits wrapping])
 
 use("tsugiki/kiokuiki", %i[freed fresh given lent moved order peek peeked poke])
 
-use("tsugiki/nagare", [:trap])
+use("tsugiki/nagare", %i[missing trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
 use("yuketsu/junban", %i[LOOKS looked pump waited])
 use("yuketsu/miyaku", %i[IN_PLACE inside made])
@@ -28,6 +28,9 @@ DEADLINES = [5, 15]
 
 HEAP_ALLOCS = 4
 
+ARENA_CAP = 2
+ARENA_ROOM = 1_073_741_824
+
 GROUND = cell(nil)
 SCOPES = cell({})
 TIMED_OUT = 60
@@ -40,6 +43,7 @@ def ground()
   if cell_get(GROUND).nil?
     mem = fresh([[TLS, 512], [ROOT, 1024], [STATE, 512]])
     map((slot) -> poke(mem, STATE + 8 * slot, 8, -1), DEADLINES)
+    poke(mem, STATE + 8 * ARENA_CAP, 8, ARENA_ROOM)
     cell_put(GROUND, mem)
   end
   cell_get(GROUND)
@@ -140,6 +144,51 @@ def laid(t, xs)
   at = given(ground, n * length(xs))
   map((i) -> write_at(t, at + n * i, xs[i]), range(length(xs)))
   at
+end
+
+@doc """
+address_of: where a value lies: a cell is its own place, a run of bytes is the header Blood gives it, which holds where they lie, how many they are and the room they have, and a struct is its fields, or its one array, whose items are of the type `items`.
+
+    peek(ground, address_of([7, 8], nil) + 8, 8) #=> 2
+"""
+def address_of(a, items)
+  if cell?(a)
+    lent(ground, a)
+  elsif list?(a)
+    laid("u64", header(a))
+  elsif a.o == IN_PLACE
+    lent(ground, a.p[0])
+  elsif items != nil
+    laid(items, a.p[0])
+  else
+    laid(
+      "u64",
+      flat_map(
+        a.p,
+        fn(x)
+          if list?(x)
+            header(x)
+          else
+            [x]
+          end
+        end
+      )
+    )
+  end
+end
+
+def header(xs)
+  [laid("u8", xs), length(xs), length(xs)]
+end
+
+@doc """
+array_in: the type of the items when a struct holds one array of a fixed size and nothing else, else nil; `only` answers the one field of such a struct.
+"""
+def array_in(only, t)
+  field = only(before_first("#{t}<", "<"))
+  if field != nil and field.type[:size] != nil
+    first(field.type.a).n
+  end
 end
 
 @doc """
@@ -293,7 +342,7 @@ end
 @doc """
 ground_word: a word of the runtime on memory, as `[answer]`, or nil when it is not one of these.
 """
-def ground_word(name, ts, xs)
+def ground_word(name, ts, xs, only)
   a = first(xs)
   t = first(ts)
   if name == "rt_tls_addr"
@@ -330,16 +379,8 @@ def ground_word(name, ts, xs)
     [scope_addr(a.parent)]
   elsif name == "atomic_scope_of"
     [get(cell_get(SCOPES), a)]
-  elsif name == "atomic_addr" and map?(a)
-    [
-      if a.o == IN_PLACE
-        lent(ground, a.p[0])
-      else
-        laid("u64", a.p)
-      end
-    ]
   elsif name == "atomic_addr"
-    [lent(ground, a)]
+    [address_of(a, array_in(only, ts[1]))]
   elsif name == "turn_room"
     [tsugiki::kiokuiki::given_on(ground, PAGE, PAGE)]
   elsif name == "turn_store"
@@ -382,6 +423,9 @@ def ground_word(name, ts, xs)
   elsif name == "rt_str_from_parts"
     [raw_text(peeked(ground, a, xs[1]))]
   elsif name == "rt_slice_ptr"
+    if cell?(a)
+      missing("the address of a list lent to be changed")
+    end
     [laid(element_of(ts[1]), a)]
   elsif name == "rt_slice_from_parts" or name == "rt_buf_from_parts"
     base = nth(
@@ -409,7 +453,7 @@ grounded: a table of machine words with memory in front of it: a word on address
 """
 def grounded(f, only)
   fn(name, ts, xs)
-    r = ground_word(name, ts, xs)
+    r = ground_word(name, ts, xs, only)
     if name == "atomic_into_inner" and map?(first(xs))
       worn(only, first(ts), inside(first(xs), 0))
     elsif r.nil?
@@ -425,7 +469,7 @@ end
 @doc """
 worn: a value read at an address as the type that asks for it. A struct of one field takes the same bytes as its field, so it is put on or taken off here; `only` names the one field of such a type, and is nil for any other.
 
-    worn((t) -> if t == "Wrap" "inner" else nil end, "Wrap", 7).p #=> [7]
+    worn((t) -> if t == "Wrap" {name: "inner"} else nil end, "Wrap", 7).p #=> [7]
 """
 def worn(only, t, x)
   want = before_first("#{t}<", "<")
@@ -435,7 +479,7 @@ def worn(only, t, x)
   if own == want or want == ""
     x
   elsif only(want) != nil
-    made(want, nil, 0, [only(want)], [x])
+    made(want, nil, 0, [only(want).name], [x])
   elsif own != nil and only(own) != nil
     worn(only, t, inside(x, 0))
   else
@@ -459,8 +503,12 @@ test "a number is read back by its type"
   assert read_at("bool", at) == true
 end
 
+def none(_t)
+  nil
+end
+
 test "the runtime's words work on one memory"
-  word = (name, ts, xs) -> first(ground_word(name, ts, xs))
+  word = (name, ts, xs) -> first(ground_word(name, ts, xs, none))
   tls = word("rt_tls_addr", ["u64"], [])
   word("rt_store_u64", %w[() u64 u64 u64], [tls, 8, 77])
   assert word("rt_load_u64", %w[u64 u64 u64], [tls, 8]) == 77
@@ -487,7 +535,21 @@ test "the runtime's words work on one memory"
   job = word("rt_job_parts", %w[x fn], [() -> cell_put(ran, 1)])
   system_word("std.rt.JobSys", "run")(job[0], job[1])
   assert cell_get(ran) == 1
-  assert ground_word("rotate_left", [], []).nil?
+  assert ground_word("rotate_left", [], [], none).nil?
+end
+
+test "a value has an address its bytes are read back from"
+  held = cell(5)
+  assert address_of(held, nil) == address_of(held, nil)
+  bytes = address_of([104, 105], nil)
+  assert peek(ground, bytes + 8, 8) == 2
+  assert peeked(ground, peek(ground, bytes, 8), 2) == [104, 105]
+  name = address_of(made("Name", nil, 0, ["bytes"], [[104, 0]]), "u8")
+  assert peeked(ground, name, 2) == [104, 0]
+  pair = address_of(made("Pair", nil, 0, %w[a b], [3, 4]), nil)
+  assert peek(ground, pair + 8, 8) == 4
+  assert (ground_word("rt_slice_ptr", ["u64", "[u8]"], [cell([1])], none) rescue
+    :refused) == :refused
 end
 
 test "the system gives pages, and keeps bytes when a block grows"

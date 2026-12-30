@@ -5192,6 +5192,22 @@ def operation(c, env, p)
   end
 end
 
+@doc """
+spare_layer: the layer that answers a service no one provides: its own default, else the one named `SERVICE.Host`, else none.
+"""
+def spare_layer(c, o)
+  full = if starts_with?(o.service, "std.tasks.")
+    nil
+  elsif o.default != nil
+    resolve(c, :layers, o.op.ns, o.default.n)
+  elsif holds?(c, :layers, "#{o.service}.Host")
+    "#{o.service}.Host"
+  end
+  if full != nil
+    wanted(c, full)
+  end
+end
+
 def perform(c, env, e, o)
   d = o.op
   if length(e.args) != length(d.params)
@@ -5205,12 +5221,7 @@ def perform(c, env, e, o)
     end
     wanted(c, key)
   end
-  spare = if o.default != nil and not starts_with?(o.service, "std.tasks.")
-    full = resolve(c, :layers, d.ns, o.default.n)
-    if full != nil
-      wanted(c, full)
-    end
-  end
+  spare = spare_layer(c, o)
   form = passed(
     c,
     env,

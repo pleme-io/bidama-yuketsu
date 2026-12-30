@@ -352,8 +352,28 @@ def span(from, to, closed)
   end
 end
 
+MOST_ITEMS = 134_217_728
+
+ROOM = cell(MOST_ITEMS)
+
+@doc """
+filled: a list of `n` times one value. blue holds each item as a value of 16 bytes, so a list longer than the run allows is refused by name and only its test ends.
+
+    filled(0, 3) #=> [0, 0, 0]
+"""
 def filled(x, n)
+  if n > cell_get(ROOM)
+    missing("a list of #{n} items, over the #{cell_get(ROOM)} of `run.items`")
+  end
   map((_) -> x, range(n))
+end
+
+test "a list over the room of the run is refused by name"
+  held = cell_get(ROOM)
+  cell_put(ROOM, 2)
+  assert filled(7, 2) == [7, 7]
+  assert (filled(7, 3) rescue :refused) == :refused
+  cell_put(ROOM, held)
 end
 
 def checked(t, op, a, b)

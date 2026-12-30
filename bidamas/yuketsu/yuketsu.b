@@ -21,7 +21,7 @@ use("yuketsu/jiban", %i[grounded system_word])
 use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
 use("yuketsu/kaji", [:quickened])
 use("yuketsu/kumu", %i[items stored])
-use("yuketsu/miyaku", %i[as_result made word words])
+use("yuketsu/miyaku", %i[MOST_ITEMS ROOM as_result made word words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
 
 use(
@@ -138,10 +138,13 @@ def word_of(p, n)
   end
 end
 
+@doc """
+only_field: the one field of a struct that has one, by the struct's name, else nil.
+"""
 def only_field(c, t)
   d = get(yuketsu::utsusu::tables(c, :types), t)
   if d != nil and d.k == :struct and length(d.fields) == 1
-    d.fields[0].name
+    d.fields[0]
   end
 end
 
@@ -261,6 +264,7 @@ end
 loaded: a Blood program ready to run: nothing of it is lowered yet.
 """
 def loaded(config, its, books)
+  cell_put(ROOM, value_or(from_nil(config.run[:items]), MOST_ITEMS))
   over = value_or_none(books["#layers"])
   p = {
     c: program(append(over, its), finder(config, books), config.run.traced),
@@ -794,6 +798,13 @@ MODEL = {
       {doc: "say each definition that is refused, and each test as it ends"}
     ),
     forms: settei::knob(false, {doc: "say each lowered form as it is made"}),
+    items: settei::knob(
+      MOST_ITEMS,
+      {
+        min: 1,
+        doc: "the most items one list may be made with; blue holds an item in 16 bytes, so the default is 2 GiB"
+      }
+    ),
     packages: settei::knob(
       nil,
       {

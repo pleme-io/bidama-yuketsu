@@ -12,6 +12,7 @@ BAD_FILE = 9
 EXISTS = 17
 NOT_DIR = 20
 IS_DIR = 21
+INVALID = 22
 NOT_EMPTY = 66
 
 @doc """
@@ -82,36 +83,48 @@ def status_of(path)
   end
 end
 
+HOWS = {
+  "Read" => ["reads"],
+  "ReadNonBlock" => ["reads"],
+  "ReadNonBlockNoFollow" => ["reads"],
+  "WriteOnly" => ["writes"],
+  "WriteOnlyNoFollow" => ["writes"],
+  "ReadWrite" => %w[reads writes],
+  "ReadWriteNoFollow" => %w[reads writes],
+  "ReadWriteCreate" => %w[reads writes makes],
+  "ReadWriteCreateNoFollow" => %w[reads writes makes],
+  "ReadCreate" => %w[reads makes],
+  "Truncate" => %w[writes makes empties],
+  "Append" => %w[writes makes appends],
+  "CreateNew" => %w[writes makes fresh],
+  "ReadWriteCreateNew" => %w[reads writes makes fresh],
+  "ReadWriteCreateTrunc" => %w[reads writes makes empties]
+}
+
 @doc """
 unlocked: open a file. `how` says what may be done with it, by its name, such as `Read` or `Append`.
 """
 def unlocked(path, how)
+  opened(path, get(HOWS, how))
+end
+
+@doc """
+opened: open a file by what may be done with it: it `reads`, `writes`, `makes` a missing file, wants a `fresh` one, `empties` it, or `appends`.
+
+    opened("/nowhere/at/all", ["reads"]) #=> [2, 0]
+"""
+def opened(path, can)
   there = path_exists(path)
-  makes = member?(
-    how,
-    %w[
-      ReadWriteCreate
-      ReadWriteCreateNoFollow
-      ReadCreate
-      Truncate
-      Append
-      CreateNew
-      ReadWriteCreateNew
-      ReadWriteCreateTrunc
-    ]
-  )
-  empties = member?(how, %w[Truncate ReadWriteCreateTrunc])
-  if there and member?(how, %w[CreateNew ReadWriteCreateNew])
+  if there and member?("makes", can) and member?("fresh", can)
     [EXISTS, 0]
   elsif there and
       is_dir?(path) and
-      not starts_with?(how, "ReadOnly") and
-      how != "Read"
+      (member?("writes", can) or member?("makes", can))
     [IS_DIR, 0]
-  elsif not there and not makes
+  elsif not there and not member?("makes", can)
     [NOT_FOUND, 0]
   else
-    why = if not there or empties
+    why = if not there or member?("empties", can)
       put_whole(path, [])
     else
       0
@@ -122,9 +135,40 @@ def unlocked(path, how)
       t = cell_get(OPEN)
       cell_put(
         OPEN,
-        {next: t.next + 1, held: assoc(t.held, t.next, {path:, how:, at: 0})}
+        {next: t.next + 1, held: assoc(t.held, t.next, {path:, can:, at: 0})}
       )
       [0, t.next]
+    end
+  end
+end
+
+@doc """
+may?: whether an open file allows one thing.
+"""
+def may?(h, t)
+  h != nil and member?(t, h.can)
+end
+
+@doc """
+sought: move the place an open file is read and written at: from its start, from where it is, or from its end.
+"""
+def sought(fd, by, whence)
+  h = held(fd)
+  if h.nil?
+    [BAD_FILE, 0]
+  else
+    from = if whence == 0
+      0
+    elsif whence == 1
+      h.at
+    elsif whence == 2
+      status_of(h.path)[2]
+    end
+    if from.nil? or from + by < 0
+      [INVALID, 0]
+    else
+      keep(fd, assoc(h, :at, from + by))
+      [0, from + by]
     end
   end
 end
@@ -138,6 +182,59 @@ def keep(fd, h)
   cell_put(OPEN, {next: t.next, held: assoc(t.held, fd, h)})
 end
 
+@doc """
+allowed: what an open file may do, as a sum: 1 to read, 2 to write, 4 to append.
+"""
+def allowed(fd)
+  h = held(fd)
+  if h.nil?
+    [BAD_FILE, 0]
+  else
+    one = fn(t, n)
+      if may?(h, t)
+        n
+      else
+        0
+      end
+    end
+    [0, one("reads", 1) + one("writes", 2) + one("appends", 4)]
+  end
+end
+
+@doc """
+entry: the name at the place an open folder is read from, with whether there is one and 1 for a folder. The names are listed once for each reading from the start.
+"""
+def entry(fd)
+  h = held(fd)
+  if h.nil?
+    [BAD_FILE, false, "", 0]
+  elsif not is_dir?(h.path)
+    [NOT_DIR, false, "", 0]
+  else
+    names = if h.at == 0 or h[:names].nil?
+      append(%w[. ..], names_in(h.path)[1])
+    else
+      h.names
+    end
+    keep(fd, assoc(h, :names, names))
+    if h.at >= length(names)
+      [0, false, "", 0]
+    else
+      name = names[h.at]
+      [
+        0,
+        true,
+        name,
+        if is_dir?("#{h.path}/#{name}")
+          1
+        else
+          0
+        end
+      ]
+    end
+  end
+end
+
 def shut(fd)
   t = cell_get(OPEN)
   if get(t.held, fd).nil?
@@ -148,15 +245,29 @@ def shut(fd)
   end
 end
 
+@doc """
+read_from: at most `n` bytes of an open file from a place. A machine's `u64` past the signed half arrives below zero, and asks for all that is left.
+
+    read_from(99, 0, 1) #=> [9, []]
+"""
 def read_from(fd, at, n)
   h = held(fd)
-  if h.nil?
+  if not may?(h, "reads")
     [BAD_FILE, []]
+  elsif at < 0
+    [INVALID, []]
   elsif is_dir?(h.path)
     [IS_DIR, []]
   else
-    bs = read_bytes(h.path, at, n)
-    [0, bs]
+    left = max_of(0, file_size(h.path) - at)
+    [
+      0,
+      if n < 0 or n > left
+        read_bytes(h.path, at, left)
+      else
+        read_bytes(h.path, at, n)
+      end
+    ]
   end
 end
 
@@ -173,8 +284,12 @@ end
 
 def write_over(fd, at, bytes)
   h = held(fd)
-  if h.nil? or starts_with?(h.how, "Read") and not contains?(h.how, "Write")
+  if not may?(h, "writes")
     BAD_FILE
+  elsif at < 0
+    INVALID
+  elsif length(bytes) == 0
+    0
   else
     old = read_bytes(h.path)
     gap = map((_) -> 0, range(max_of(0, at - length(old))))
@@ -201,7 +316,7 @@ def write_next(fd, bytes)
   if h.nil?
     BAD_FILE
   else
-    at = if h.how == "Append"
+    at = if may?(h, "appends")
       file_size(h.path)
     else
       h.at
@@ -387,6 +502,10 @@ WORDS = {
   "host_write" => put_whole,
   "host_status" => status_of,
   "host_open" => (p, how) -> unlocked(p, how.v),
+  "host_opened" => opened,
+  "host_seek" => sought,
+  "host_allowed" => allowed,
+  "host_entry" => entry,
   "host_path" => fn(fd)
     if held(fd).nil?
       ""
@@ -437,6 +556,55 @@ test "a file is written, read back by number and removed"
   assert shut(r[1]) == BAD_FILE
   assert gone(path) == 0
   assert gone(path) == NOT_FOUND
+end
+
+test "an open file does only what it was opened for, and its place moves"
+  dir = temp_dir("yado")
+  path = "#{dir}/a"
+  assert opened(path, ["reads"]) == [NOT_FOUND, 0]
+  w = opened(path, %w[writes makes fresh])[1]
+  assert write_next(w, [1, 2, 3]) == 0
+  assert read_from(w, 0, 1) == [BAD_FILE, []]
+  assert opened(path, %w[writes makes fresh]) == [EXISTS, 0]
+  assert opened(dir, ["writes"]) == [IS_DIR, 0]
+  r = opened(path, ["reads"])[1]
+  assert write_over(r, 0, [9]) == BAD_FILE
+  assert sought(r, -1, 2) == [0, 2]
+  assert read_next(r, 9) == [0, [3]]
+  assert sought(r, 1, 1) == [0, 4]
+  assert sought(r, -1, 0) == [INVALID, 0]
+  assert sought(r, 0, 7) == [INVALID, 0]
+  assert sought(99, 0, 0) == [BAD_FILE, 0]
+  assert read_from(r, -1, 1) == [INVALID, []]
+  assert read_from(r, 1, -1) == [0, [2, 3]]
+  assert read_from(r, 9, 4) == [0, []]
+  assert write_over(w, 9, []) == 0
+  assert whole(path) == [0, [1, 2, 3]]
+  a = opened(path, %w[writes appends])[1]
+  assert allowed(a) == [0, 6]
+  assert allowed(99) == [BAD_FILE, 0]
+  assert write_next(a, [4]) == 0
+  assert whole(path) == [0, [1, 2, 3, 4]]
+end
+
+test "an open folder gives its names one at a time, from any place"
+  dir = temp_dir("yado")
+  put_whole("#{dir}/a", [1])
+  mkdir("#{dir}/b")
+  d = opened(dir, ["reads"])[1]
+  assert entry(d) == [0, true, ".", 1]
+  sought(d, 2, 0)
+  assert entry(d) == [0, true, "a", 0]
+  sought(d, 1, 1)
+  assert entry(d) == [0, true, "b", 1]
+  sought(d, 1, 1)
+  assert entry(d) == [0, false, "", 0]
+  assert entry(99) == [BAD_FILE, false, "", 0]
+  assert entry(opened("#{dir}/a", ["reads"])[1]) == [NOT_DIR, false, "", 0]
+end
+
+test "a way to open a file is known by its name"
+  assert HOWS["ReadWriteCreateTrunc"] == %w[reads writes makes empties]
 end
 
 test "a directory refuses what only a file does"
