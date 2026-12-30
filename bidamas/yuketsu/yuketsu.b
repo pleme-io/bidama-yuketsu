@@ -16,6 +16,7 @@ use("tsugiki/yado", %i[given host_word])
 use("umu", %i[from_nil value_or])
 use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index packed shelf value_or_none])
+use("yuketsu/jiban", %i[grounded system_word])
 use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
 use("yuketsu/kaji", [:quickened])
 use("yuketsu/kumu", %i[items stored])
@@ -90,6 +91,13 @@ ALL = reduce(
 
 PLAIN = %w[std.Option std.Result]
 
+@doc """
+addressed?: whether a run asked for memory with addresses.
+"""
+def addressed?(config)
+  config[:at] != nil and config.at.memory == "addressed"
+end
+
 def word_of(p, n)
   f = if n == "quoted"
     fn(id, vs)
@@ -112,6 +120,12 @@ def word_of(p, n)
         f2 = live(p, wanted(p.c, own))
         f2(*cons(x, args))
       end
+    end
+  elsif addressed?(p.config) and (n == "intrinsic" or n == "atomic-word")
+    grounded(get(ALL, n))
+  elsif addressed?(p.config) and n == "perform"
+    fn(service, op, args, spare, base)
+      performed(service, op, args, spare, base or system_word(service, op))
     end
   else
     get(ALL, n)

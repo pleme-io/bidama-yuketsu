@@ -13,7 +13,7 @@ AXES: each axis with blue's default first, then the positions a language may ask
 """
 AXES = {
   numbers: {all: %w[vm native], built: %w[vm native]},
-  memory: {all: %w[values addressed], built: ["values"]},
+  memory: {all: %w[values addressed], built: %w[values addressed]},
   tasks: {all: %w[turns processes], built: ["turns"]},
   text: {all: %w[utf8 bytes], built: ["utf8"]}
 }
@@ -107,9 +107,9 @@ test "nothing asked is blue's own defaults, one per axis"
 end
 
 test "an axis set by hand wins over the profile"
-  profiles = {tiny: {memory: "addressed"}}
-  assert positions(profiles, "tiny", {memory: "values"}).short == []
-  assert positions(profiles, "tiny", {}).short == [:memory]
+  profiles = {tiny: {tasks: "processes"}}
+  assert positions(profiles, "tiny", {tasks: "turns"}).short == []
+  assert positions(profiles, "tiny", {}).short == [:tasks]
 end
 
 test "a wrong name is refused with the ones there are"

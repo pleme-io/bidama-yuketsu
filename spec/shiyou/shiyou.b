@@ -1,7 +1,7 @@
 @moduledoc """
 shiyou (仕様): what yuketsu keeps and what it owes. This is the one place to change first; `spec/check.b` holds it against the code.
 
-    size(promises) #=> 22
+    size(promises) #=> 27
 """
 
 use("retsu", [:size])
@@ -91,6 +91,26 @@ def promises()
     {
       name: "a program reads the host through its layer",
       says: "the host is reached only through a layer that can be replaced"
+    },
+    {
+      name: "nothing asked is blue's own defaults, one per axis",
+      says: "Blood's way of running is asked for: one setting for all of it, or one axis at a time"
+    },
+    {
+      name: "a forged program answers as the slow way does, and a trap is no answer",
+      says: "with `at.numbers: native` a typed loop runs as machine code on x86-64 Linux, and any trap is reported by the VM"
+    },
+    {
+      name: "a Blood loop on numbers is forged with what it calls, and the rest is not",
+      says: "a function that is not on numbers stays on the VM and still runs"
+    },
+    {
+      name: "the runtime's words work on one memory",
+      says: "with `at.memory: addressed` Blood's own runtime runs on addresses"
+    },
+    {
+      name: "a block is freed once, and nothing is read outside a block",
+      says: "a wrong address is a trap, never an answer"
     }
   ]
 end
@@ -109,7 +129,7 @@ def owed()
     },
     {
       name: "a frozen number loop reaches blue's native code",
-      says: "the frozen program runs on the VM; native doors take numbers and flat lists only",
+      says: "`at.numbers` and `at.memory` hold for a run from source; a frozen program runs on the VM, on values",
       after: []
     },
     {

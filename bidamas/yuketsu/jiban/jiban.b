@@ -1,0 +1,410 @@
+@moduledoc """
+jiban (地盤, the ground): the words Blood's own runtime asks of the machine about memory, answered on a `tsugiki/kiokuiki` when `at.memory` is `addressed`. Blood's runtime then runs as written, on addresses. A text or a list blue holds has no address of its own, so asking for one makes a copy in memory.
+
+    width_of("u32") #=> 4
+"""
+
+use("kazu", [:min])
+use("moji", [:after_first])
+use("retsu", %i[first last])
+use("tsugiki/haba", %i[INTS bits_of fit of_bits wrapping])
+
+use("tsugiki/kiokuiki", %i[freed fresh given lent moved order peek peeked poke])
+
+use("tsugiki/nagare", [:trap])
+use("yuketsu/junban", %i[pump waited])
+use("yuketsu/miyaku", [:made])
+
+TLS = 65536
+
+ROOT = 131_072
+
+STATE = 196_608
+
+PAGE = 16384
+
+DEADLINES = [5, 15]
+
+HEAP_ALLOCS = 4
+
+GROUND = cell(nil)
+
+@doc """
+ground: the one memory of this run.
+"""
+def ground()
+  if cell_get(GROUND).nil?
+    mem = fresh([[TLS, 512], [ROOT, 1024], [STATE, 512]])
+    map((slot) -> poke(mem, STATE + 8 * slot, 8, -1), DEADLINES)
+    cell_put(GROUND, mem)
+  end
+  cell_get(GROUND)
+end
+
+@doc """
+width_of: how many bytes a type takes in memory; a value that is not a number takes one word.
+"""
+def width_of(t)
+  spec = get(INTS, t)
+  if spec != nil
+    min(8, floor(spec[0] / 8))
+  elsif t == "bool"
+    1
+  else
+    8
+  end
+end
+
+@doc """
+stored_as: a value as it lies in memory.
+
+    [stored_as("bool", true), stored_as("f64", 1.0)] #=> [1, 4607182418800017408]
+"""
+def stored_as(t, x)
+  if t == "bool" or x == true or x == false
+    if x == true
+      1
+    else
+      0
+    end
+  elsif t == "f64"
+    bits_of(x)
+  else
+    x
+  end
+end
+
+@doc """
+read_as: what lies in memory as a value of a type.
+
+    [read_as("bool", 1), read_as("i8", 255)] #=> [true, -1]
+"""
+def read_as(t, x)
+  spec = get(INTS, t)
+  if t == "bool" and integer?(x)
+    x != 0
+  elsif t == "f64" and integer?(x)
+    of_bits(x)
+  elsif spec != nil and spec[0] <= 64 and integer?(x)
+    fit(spec[0], spec[1], x)
+  else
+    x
+  end
+end
+
+def read_at(t, addr)
+  read_as(t, peek(ground, addr, width_of(t)))
+end
+
+def write_at(t, addr, x)
+  poke(ground, addr, width_of(t), stored_as(t, x))
+end
+
+@doc """
+element_of: the type of the items of a list type, by its name.
+
+    element_of("Vec<u16>") #=> "u16"
+"""
+def element_of(t)
+  if contains?(t, "<")
+    inner = after_first(t, "<")
+    join(take(length(chars(inner)) - 1, chars(inner)), "")
+  elsif starts_with?(t, "[")
+    after_first(replace(t, "]", ""), "[")
+  else
+    "u8"
+  end
+end
+
+@doc """
+laid: a list copied into memory, and where it lies.
+"""
+def laid(t, xs)
+  n = width_of(t)
+  at = given(ground, n * length(xs))
+  map((i) -> write_at(t, at + n * i, xs[i]), range(length(xs)))
+  at
+end
+
+@doc """
+stepped: one atomic step at an address: the value before it, with the value after it stored.
+"""
+def stepped(name, t, addr, x)
+  old = read_at(t, addr)
+  write_at(
+    t,
+    addr,
+    if contains?(name, "swap") or contains?(name, "store")
+      x
+    elsif contains?(name, "add")
+      wrapping(t, "add", old, x)
+    elsif contains?(name, "sub")
+      wrapping(t, "sub", old, x)
+    elsif contains?(name, "and")
+      bit_and(old, x)
+    else
+      bit_or(old, x)
+    end
+  )
+  old
+end
+
+TRAPS = %w[
+  integer_overflow
+  division_by_zero
+  shift_out_of_bounds
+  bounds_check
+  requires_violation
+  ensures_violation
+  arena_out_of_memory
+  step_budget_exceeded
+  assertion_failed
+  utf8_boundary
+  heap_budget_exceeded
+  callback_off_thread
+  host_memory_limit
+  host_depth_limit
+  buffer_copy_budget_exceeded
+  host_step_limit
+  empty_read
+  use_after_free
+  double_free
+  change_under_view
+  deadlock
+]
+
+@doc """
+trap_name: a trap of Blood's runtime by its number, the fatal bit left out.
+
+    trap_name(7) #=> "arena_out_of_memory"
+"""
+def trap_name(kind)
+  n = bit_and(kind, 127)
+  if n >= 1 and n <= length(TRAPS)
+    TRAPS[n - 1]
+  else
+    "trap #{kind}"
+  end
+end
+
+@doc """
+system_word: what the system answers about memory, as `[f]`, or nil when it is another matter: pages come from the one memory, and an optional symbol is one that is not there.
+"""
+def system_word(service, op)
+  if service == "std.rt.JobSys" and op == "run"
+    (code, _env) -> peek(ground, code, 8)()
+  elsif op == "issetugid"
+    () -> 0
+  elsif op == "hook"
+    () -> made("std.ffi.CFn", "", 0, ["addr"], [0])
+  elsif service == "std.rt.ThreadSys" and op == "yield_now"
+    fn()
+      pump
+      0
+    end
+  elsif service == "std.rt.ThreadSys" and op == "config"
+    (_name) -> 1
+  elsif service == "std.rt.ThreadSys" and op == "self_id"
+    () -> 1
+  elsif op == "mmap"
+    fn(_hint, size, _prot, _flags, _fd, _off)
+      tsugiki::kiokuiki::given_on(ground, size, PAGE)
+    end
+  elsif op == "munmap"
+    fn(at, size)
+      if get(cell_get(ground).sizes, at) == size
+        freed(ground, at)
+      end
+      0
+    end
+  elsif op == "mprotect" or op == "madvise"
+    (_at, _size, _how) -> 0
+  elsif op == "dlsym"
+    (_handle, _name) -> 0
+  elsif op == "dlerror" or op == "pthread_is_threaded"
+    () -> 0
+  elsif op == "getpagesize"
+    () -> PAGE
+  elsif op == "calloc"
+    (count, size) -> given(ground, count * size)
+  elsif op == "realloc"
+    fn(at, size)
+      made = given(ground, size)
+      if at != 0
+        moved(ground, made, at, min(size, get(cell_get(ground).sizes, at)))
+        freed(ground, at)
+      end
+      made
+    end
+  elsif op == "posix_memalign"
+    fn(out, align, size)
+      cell_put(out, tsugiki::kiokuiki::given_on(ground, size, align))
+      0
+    end
+  end
+end
+
+@doc """
+ground_word: a word of the runtime on memory, as `[answer]`, or nil when it is not one of these.
+"""
+def ground_word(name, ts, xs)
+  a = first(xs)
+  t = first(ts)
+  if name == "rt_tls_addr"
+    [TLS]
+  elsif name == "rt_root_addr"
+    [ROOT]
+  elsif name == "rt_state_get"
+    [peek(ground, STATE + 8 * a, 8)]
+  elsif name == "rt_trap"
+    trap(trap_name(a))
+  elsif name == "rt_state_set"
+    [poke(ground, STATE + 8 * a, 8, xs[1])]
+  elsif name == "rt_alloc"
+    [given(ground, a)]
+  elsif name == "rt_free"
+    [freed(ground, a)]
+  elsif starts_with?(name, "rt_load_u")
+    [peek(ground, a + xs[1], width_of(after_first(name, "rt_load_")))]
+  elsif starts_with?(name, "rt_store_u")
+    [poke(ground, a + xs[1], width_of(after_first(name, "rt_store_")), xs[2])]
+  elsif name == "rt_memcpy" or name == "rt_memmove"
+    [moved(ground, a + xs[1], xs[2] + xs[3], xs[4])]
+  elsif name == "rt_memcmp"
+    [order(ground, a, xs[1], xs[2])]
+  elsif name == "rt_atomic_load_u64"
+    [peek(ground, a + xs[1], 8)]
+  elsif name == "rt_atomic_store_u64"
+    [poke(ground, a + xs[1], 8, xs[2])]
+  elsif name == "rt_atomic_add_i64"
+    [stepped("add", "i64", a + xs[1], xs[2])]
+  elsif name == "atomic_addr" and map?(a)
+    [laid("u64", a.p)]
+  elsif name == "atomic_addr"
+    [lent(ground, a)]
+  elsif name == "rt_job_parts"
+    at = given(ground, 8)
+    poke(ground, at, 8, a)
+    [[at, at, 1]]
+  elsif name == "park_u32"
+    waited(() -> peek(ground, a, 4) != xs[1], nil)
+    [nil]
+  elsif name == "wake_one_u32" or name == "wake_all_u32"
+    [nil]
+  elsif name == "atomic_load_at" or name == "cell_load_at"
+    [read_at(t, a)]
+  elsif name == "cell_store_at" or name == "atomic_store_at"
+    write_at(ts[2], a, xs[1])
+    [nil]
+  elsif name == "atomic_compare_exchange_at"
+    old = read_at(ts[2], a)
+    if old == xs[1]
+      write_at(ts[2], a, xs[2])
+    end
+    [[old, old == xs[1]]]
+  elsif starts_with?(name, "atomic_") and ends_with?(name, "_at")
+    [stepped(name, ts[2], a, xs[1])]
+  elsif name == "rt_str_parts"
+    bytes = text_bytes(a)
+    [[laid("u8", append(bytes, [0])), length(bytes), 0]]
+  elsif name == "rt_str_from_parts"
+    [bytes_text(peeked(ground, a, xs[1]))]
+  elsif name == "rt_slice_ptr"
+    [laid(element_of(ts[1]), a)]
+  elsif name == "rt_slice_from_parts" or name == "rt_buf_from_parts"
+    base = nth(
+      length(xs) -
+        if name == "rt_buf_from_parts"
+          3
+        else
+          2
+        end,
+      xs
+    )
+    own = element_of(t)
+    n = width_of(own)
+    count = if name == "rt_buf_from_parts"
+      xs[1]
+    else
+      last(xs)
+    end
+    [map((i) -> read_at(own, base + n * i), range(count))]
+  end
+end
+
+@doc """
+grounded: a table of machine words with memory in front of it: a word on addresses is answered there, and any other as before.
+"""
+def grounded(f)
+  fn(name, ts, xs)
+    r = ground_word(name, ts, xs)
+    if r.nil?
+      f(name, ts, xs)
+    else
+      first(r)
+    end
+  end
+end
+
+test "a word that is not on memory goes to the table behind"
+  f = grounded((name, _ts, _xs) -> name)
+  assert f("rotate_left", [], []) == "rotate_left"
+  assert f("rt_tls_addr", ["u64"], []) == TLS
+end
+
+test "a number is read back by its type"
+  at = given(ground, 16)
+  write_at("i8", at, -3)
+  assert [read_at("i8", at), read_at("u8", at)] == [-3, 253]
+  write_at("f64", at + 8, 2.5)
+  assert read_at("f64", at + 8) == 2.5
+  write_at("bool", at, true)
+  assert read_at("bool", at) == true
+end
+
+test "the runtime's words work on one memory"
+  word = (name, ts, xs) -> first(ground_word(name, ts, xs))
+  tls = word("rt_tls_addr", ["u64"], [])
+  word("rt_store_u64", %w[() u64 u64 u64], [tls, 8, 77])
+  assert word("rt_load_u64", %w[u64 u64 u64], [tls, 8]) == 77
+  assert word("rt_state_get", %w[u64 u8], [5]) == -1
+  word("rt_state_set", %w[() u8 u64], [HEAP_ALLOCS, 3])
+  assert word("rt_state_get", %w[u64 u8], [HEAP_ALLOCS]) == 3
+  at = word("rt_alloc", %w[u64 u64], [32])
+  word("atomic_store_at", %w[() u64 u32 O], [at, 5, nil])
+  assert word("atomic_fetch_add_at", %w[u32 u64 u32 O], [at, 2, nil]) == 5
+  assert word(
+    "atomic_compare_exchange_at",
+    ["(u32, bool)", "u64", "u32", "u32", "O", "O"],
+    [at, 7, 9, nil, nil]
+  ) == [7, true]
+  assert word("atomic_load_at", %w[u32 u64 O], [at, nil]) == 9
+  parts = word("rt_str_parts", %w[x str], ["hey"])
+  assert word("rt_str_from_parts", %w[str u64 u64 u64], parts) == "hey"
+  assert word(
+    "rt_slice_from_parts",
+    ["[u16]", "u64", "u64"],
+    [laid("u16", [1, 2, 300]), 3]
+  ) == [1, 2, 300]
+  ran = cell(0)
+  job = word("rt_job_parts", %w[x fn], [() -> cell_put(ran, 1)])
+  system_word("std.rt.JobSys", "run")(job[0], job[1])
+  assert cell_get(ran) == 1
+  assert ground_word("rotate_left", [], []).nil?
+end
+
+test "the system gives pages, and keeps bytes when a block grows"
+  at = system_word("std.rt.RtSys", "mmap")(0, 40000, 3, 34, -1, 0)
+  assert at % PAGE == 0
+  poke(ground, at + 39992, 8, 5)
+  assert system_word("std.rt.RtSys", "munmap")(at, 40000) == 0
+  a = system_word("std.rt.RtSys", "calloc")(2, 8)
+  poke(ground, a + 8, 8, 6)
+  b = system_word("std.rt.RtSys", "realloc")(a, 64)
+  assert peek(ground, b + 8, 8) == 6
+  out = cell(0)
+  assert system_word("std.rt.RtSys", "posix_memalign")(out, 64, 10) == 0
+  assert cell_get(out) % 64 == 0
+  assert system_word("std.rt.RtSys", "dlsym")(0, "malloc_trim") == 0
+  assert system_word("std.rt.RtSys", "fork").nil?
+end
