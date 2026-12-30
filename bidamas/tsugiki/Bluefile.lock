@@ -6,9 +6,13 @@
     "name": "tsugiki",
     "version": "0.1.0",
     "needs": {
+      "junjo": "^0.1.0",
+      "kaaneru": "^0.1.0",
       "kazu": "^0.1.0",
+      "kikaigo": "^0.1.0",
       "retsu": "^0.1.0",
-      "seikika": "^0.1.0"
+      "seikika": "^0.1.0",
+      "shisutemu": "^0.1.0"
     },
     "when": "anytime",
     "sources": {},

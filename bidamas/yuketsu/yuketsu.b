@@ -10,12 +10,14 @@ use("retsu", %i[first flat_map rest])
 use("settei")
 use("tsugiki/kura")
 use("tsugiki/kurai")
+use("tsugiki/tanzou", [:runs_here?])
 use("tsugiki/touketsu", %i[reached tried valued written])
 use("tsugiki/yado", %i[given host_word])
 use("umu", %i[from_nil value_or])
 use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index packed shelf value_or_none])
 use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
+use("yuketsu/kaji", [:quickened])
 use("yuketsu/kumu", %i[items stored])
 use("yuketsu/miyaku", %i[as_result made word words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
@@ -178,7 +180,7 @@ def ready(p, n, held)
     if p.config.run.forms
       write_stderr("#{n} #{to_s(d.form)}#{line_break}")
     end
-    f = live(p, d.form)
+    f = quickened(p, n, d.form, live(p, d.form))
     cell_put(
       held,
       if d.fixed
@@ -706,7 +708,14 @@ def placed(config)
     end,
     out.short
   )
-  out.at
+  if out.at.numbers == "native" and not runs_here?
+    write_stderr(
+      "yuketsu: `numbers` stays on the VM: machine code is made for x86-64 Linux only#{line_break}"
+    )
+    assoc(out.at, :numbers, "vm")
+  else
+    out.at
+  end
 end
 
 MODEL = {
@@ -715,6 +724,20 @@ MODEL = {
     memory: axis_knob(:memory, "what a pointer is"),
     tasks: axis_knob(:tasks, "what a task runs on"),
     text: axis_knob(:text, "what a text may hold")
+  },
+  native: {
+    small_cycles: settei::knob(
+      100_000,
+      {
+        doc: "a call that takes fewer processor cycles than this is small: its function moves to the VM, where starting costs nothing"
+      }
+    ),
+    start_ms: settei::knob(
+      5,
+      {
+        doc: "what starting a native program costs, in milliseconds: a small function whose call on the VM takes longer goes back to machine code for good"
+      }
+    )
   },
   library: {
     dir: settei::knob(
@@ -765,8 +788,8 @@ MODEL = {
 }
 
 def main(args)
-  config = settei::settled("yuketsu", MODEL, {mode: :enforce})
-  placed(config)
+  settled = settei::settled("yuketsu", MODEL, {mode: :enforce})
+  config = assoc(settled, :at, placed(settled))
   if first(args) == "index"
     layers = map((p) -> "#layers\t#{p}#{line_break}", drop(2, args))
     write_stdout(
@@ -878,4 +901,19 @@ end
 test "without a library in the settings, `-` is refused by name"
   none = {library: {dir: nil, layers: nil}, store: {dir: nil}}
   assert kind_of(() -> opened(none, "-")) == :bad_option
+end
+
+test "Blood's profile runs its loops as machine code where the machine can", {
+  kind: :integration,
+  allow: [:process]
+}
+  at = (like, own) -> placed({run: {like:}, at: own})
+  assert at("blue", {}).numbers == "vm"
+  assert at("blood", {numbers: "vm"}).numbers == "vm"
+  want = if runs_here?
+    "native"
+  else
+    "vm"
+  end
+  assert at("blood", {}).numbers == want
 end

@@ -12,7 +12,7 @@ AXES: each axis with blue's default first, then the positions a language may ask
     first(AXES.memory.all) #=> "values"
 """
 AXES = {
-  numbers: {all: %w[vm native], built: ["vm"]},
+  numbers: {all: %w[vm native], built: %w[vm native]},
   memory: {all: %w[values addressed], built: ["values"]},
   tasks: {all: %w[turns processes], built: ["turns"]},
   text: {all: %w[utf8 bytes], built: ["utf8"]}
