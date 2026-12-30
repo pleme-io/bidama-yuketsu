@@ -4505,6 +4505,8 @@ def spread_layers(c, env, l)
     )
     if member?(quiet, QUIET)
       [{quiet:}]
+    elsif d.nil? and resolve(c, :services, ns_of(env), p) != nil
+      [{quiet:}]
     elsif d.nil?
       refuse("the layer `#{p}`")
     elsif d.k == :bundle

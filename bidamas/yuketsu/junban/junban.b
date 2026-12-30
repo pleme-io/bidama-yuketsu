@@ -248,6 +248,50 @@ def locked(m, body)
 end
 
 @doc """
+trapped: what a run that must stop reports, in Blood's own words for a trap, or an empty text when the run ends by itself. Blood asks this of a forked child; here the run happens in place and its trap is caught.
+
+    trapped(() -> 1) #=> ""
+    trapped(() -> trap("index 4 is outside a list of 2")) #=> "blood trap: bounds_check in index 4 is outside a list of 2"
+"""
+def trapped(f)
+  f()
+  ""
+rescue :blood_assert as e
+  "blood trap: #{asserted(e.message)} in #{e.message}"
+rescue :blood_trap as e
+  "blood trap: #{label_of(e.message)} in #{e.message}"
+end
+
+def asserted(why)
+  if member?(why, %w[requires ensures])
+    "#{why}_violation"
+  else
+    "assertion_failed"
+  end
+end
+
+LABELS = [
+  %w[overflow integer_overflow],
+  ["division by zero", "division_by_zero"],
+  ["shift by", "shift_out_of_bounds"],
+  ["is outside a list", "bounds_check"],
+  ["splits a character", "utf8_boundary"],
+  ["a value that is not there", "empty_read"],
+  ["mutex poisoned", "std.sync.mutex_trap_unrecoverable"],
+  ["mutex re-entered", "std.sync.mutex_trap_deadlock"],
+  %w[deadlock deadlock]
+]
+
+def label_of(why)
+  row = find(LABELS, (r) -> contains?(why, r[0]))
+  if row.nil?
+    "trap"
+  else
+    row[1]
+  end
+end
+
+@doc """
 turn_word: one word of the tasks layer.
 """
 def turn_word(name, xs)
@@ -285,6 +329,8 @@ def turn_word(name, xs)
     waited(a, nil)
   elsif name == "turn_with"
     locked(a, xs[1])
+  elsif name == "turn_trapped"
+    trapped(a)
   elsif name == "turn_yield"
     pump
     nil

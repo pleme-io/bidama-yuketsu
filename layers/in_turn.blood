@@ -332,3 +332,24 @@ fn thread_faults(options: Thread.Options) -> i32 {
 pub fn Thread.join<T>(move t: Thread<T>) -> T { turn_joined<T>(t.task).unwrap() }
 pub fn Thread.id<T>(t: Thread<T>) -> ThreadId { t.id }
 pub fn Thread.is_finished<T>(t: Thread<T>) -> bool { turn_ended<T>(t.task) }
+
+namespace std.test
+
+fn trapped(run: || -> ()) -> str = @intrinsic("turn_trapped")
+
+pub fn std.test.expect_trap(run: || -> ()) needs { std.test.Asserts } {
+    let msg: str = trapped(run)
+    std.test.assert_msg(msg.len() > 0, "expect_trap: the run ended by itself")
+}
+pub fn std.test.expect_trap_msg(needle: str, run: || -> ()) needs { std.test.Asserts } {
+    let msg: str = trapped(run)
+    std.test.assert_msg(msg.contains(needle), "expect_trap_msg(${needle}): ${msg}")
+}
+pub fn std.test.expect_trap_kind(kind: TrapKind, run: || -> ()) needs { std.test.Asserts } {
+    let msg: str = trapped(run)
+    std.test.assert_msg(trap_report_has_kind(msg, kind.label()), "expect_trap_kind(${kind.label()}): ${msg}")
+}
+pub fn std.test.expect_clean(run: || -> ()) needs { std.test.Asserts } {
+    let msg: str = trapped(run)
+    std.test.assert_msg(msg.len() == 0, "expect_clean: ${msg}")
+}
