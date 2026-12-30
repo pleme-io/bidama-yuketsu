@@ -278,3 +278,12 @@ pub fn std.bytes.Bytes.write_spare(mut b: std.bytes.Bytes, max_add: u64, f: |mut
 pub fn std.Vec.write_spare_u8(mut v: Vec<u8>, max_add: u64, f: |mut std.bytes.SpareWriter| -> () fails E) -> u64 fails E {
     std.bytes.Bytes.write_spare(mut v, max_add, f)?
 }
+
+fn bytes_extend_buf(mut b: std.bytes.Bytes, max_add: u64, f: |mut buf<u8>, u64, u64| -> u64 fails E) fails E {
+    let base: u64 = b.len()
+    let raw: Vec<u8> = b.view_of().to_vec()
+    raw.resize(base + max_add, 0u8)
+    let end: u64 = f(mut raw, base, base + max_add)?
+    raw.truncate(end)
+    b = raw
+}
