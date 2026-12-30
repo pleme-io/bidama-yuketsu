@@ -125,10 +125,29 @@ def known(p, n)
     f = if p.traced
       (*xs) -> named_break(n, () -> apply(ready(p, n, held), xs))
     else
-      (*xs) -> apply(ready(p, n, held), xs)
+      stub(p, n, held)
     end
     cell_put(p.made, assoc(cell_get(p.made), n, f))
     f
+  end
+end
+
+@doc """
+stub: what stands for a definition until it is called, taking as many values as the definition does; a call after the first costs one read of a cell.
+"""
+def stub(p, n, held)
+  d = get(yuketsu::utsusu::tables(p.c, :fns), get(cell_get(p.c.asked), n).full)
+  size = if d != nil
+    length(d.params)
+  end
+  if size == 1
+    (a) -> (cell_get(held) or ready(p, n, held))(a)
+  elsif size == 2
+    (a, b) -> (cell_get(held) or ready(p, n, held))(a, b)
+  elsif size == 3
+    (a, b, x) -> (cell_get(held) or ready(p, n, held))(a, b, x)
+  else
+    (*xs) -> apply(cell_get(held) or ready(p, n, held), xs)
   end
 end
 
@@ -148,6 +167,9 @@ end
 def ready(p, n, held)
   if cell_get(held).nil?
     d = definition(p.c, get(cell_get(p.c.asked), n))
+    if getenv("YUKETSU_FORMS") == "on"
+      write_stderr("#{n} #{to_s(d.form)}#{line_break}")
+    end
     f = live(p, d.form)
     cell_put(
       held,

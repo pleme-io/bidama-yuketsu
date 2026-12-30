@@ -98,14 +98,22 @@ end
 count_loop: a loop over whole numbers that holds no list of them; `to` may be the largest a `u64` holds.
 """
 def count_loop(from, to, closed, body, other)
-  stop = if to < 0 and from >= 0
+  counted(from, stop_of(from, to, closed), body, other)
+end
+
+@doc """
+stop_of: the first number past a range.
+
+    [stop_of(0, 3, false), stop_of(0, 3, true)] #=> [3, 4]
+"""
+def stop_of(from, to, closed)
+  if to < 0 and from >= 0
     9_223_372_036_854_775_807
   elsif closed
     to + 1
   else
     to
   end
-  counted(from, stop, body, other)
 end
 
 def counted(i, n, body, other)
@@ -2493,6 +2501,7 @@ def words()
     "while-loop" => while_loop,
     "for-loop" => for_loop,
     "count-loop" => count_loop,
+    "stop-of" => stop_of,
     "same-members" => same_members?,
     "each-of" => each_of,
     "edited" => edited,

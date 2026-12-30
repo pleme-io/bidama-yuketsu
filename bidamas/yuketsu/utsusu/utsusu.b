@@ -1707,10 +1707,14 @@ def operate(c, op, a, b, t)
       call_rt("shr", [spec[0], spec[1], a, b])
     elsif cell_get(c.wraps) and op != "/" and op != "%"
       wrapped_step(n, get(NAMES, op), a, b)
+    elsif n == "u64" and member?(op, %w[+ - *])
+      whole_step(c, op, a, b)
     elsif n == "u64"
       call_rt("#{get(NAMES, op)}-u64", [a, b])
     elsif op == "%"
       call_rt("rem-in", [a, b])
+    elsif member?(op, %w[+ - *]) and (spec[0] < 64 or op != "*")
+      held_step(c, op, spec[0], l, a, b)
     else
       call_rt("#{get(NAMES, op)}-in", [l[0], l[1], a, b])
     end
@@ -1718,16 +1722,157 @@ def operate(c, op, a, b, t)
   end
 end
 
+@doc """
+once: a step built on two values that are each worked out once: a value that is more than a name or a number gets a name first.
+"""
+def once(c, a, b, build)
+  held_as(c, a, (x) -> held_as(c, b, (y) -> build(x, y)))
+end
+
+def held_as(c, form, build)
+  if list?(form)
+    s = fresh(c, "n")
+    let_in(s, form, build(s))
+  else
+    build(form)
+  end
+end
+
+@doc """
+small: the test that a value lies from 0 to below `top`, or from 0 when `top` is nil; nil when it is a number that does.
+"""
+def small(x, top)
+  if integer?(x) and x >= 0 and (top.nil? or x < top)
+    nil
+  elsif top.nil?
+    [sym(">="), x, 0]
+  else
+    if_of([sym(">="), x, 0], [sym("<"), x, top], false)
+  end
+end
+
+def when_all(tests, yes, no)
+  reduce(
+    (form, t) -> if_of(t, form, no),
+    yes,
+    reverse(filter((t) -> not t.nil?, tests))
+  )
+end
+
+@doc """
+whole_step: one step on two `u64`: in place for the numbers most programs count with, and by the exact word for the rest.
+"""
+def whole_step(c, op, a, b)
+  slow = "#{get(NAMES, op)}-u64"
+  once(
+    c,
+    a,
+    b,
+    fn(x, y)
+      exact = call_rt(slow, [x, y])
+      if op == "+"
+        when_all(
+          [small(x, nil), small(y, nil)],
+          [sym("wrapping_add"), x, y],
+          exact
+        )
+      elsif op == "-"
+        when_all([small(y, nil), [sym(">="), x, y]], [sym("-"), x, y], exact)
+      else
+        when_all(
+          [small(x, 2_147_483_648), small(y, 2_147_483_648)],
+          [sym("*"), x, y],
+          exact
+        )
+      end
+    end
+  )
+end
+
+def below_step(c, a, b)
+  once(
+    c,
+    a,
+    b,
+    fn(x, y)
+      when_all(
+        [small(x, nil), small(y, nil)],
+        [sym("<"), x, y],
+        call_rt("below", [x, y])
+      )
+    end
+  )
+end
+
+@doc """
+held_step: one step on two numbers of a type narrower than 64 bits, or a sum of two `i64`, checked in place against the type's limits; the exact word says what went wrong.
+"""
+def held_step(c, op, bits, l, a, b)
+  once(
+    c,
+    a,
+    b,
+    fn(x, y)
+      r = fresh(c, "r")
+      exact = call_rt("#{get(NAMES, op)}-in", [l[0], l[1], x, y])
+      if bits < 64
+        let_in(
+          r,
+          [sym(op), x, y],
+          when_all([[sym("<="), l[0], r], [sym("<="), r, l[1]]], r, exact)
+        )
+      else
+        let_in(
+          r,
+          [sym("wrapping_#{get(NAMES, op)}"), x, y],
+          if_of(
+            [
+              sym("equal?"),
+              if op == "+"
+                [sym("<"), r, x]
+              else
+                [sym(">"), r, x]
+              end,
+              [sym("<"), y, 0]
+            ],
+            r,
+            exact
+          )
+        )
+      end
+    end
+  )
+end
+
+@doc """
+count_walk: a loop over a range that nothing leaves early, as a plain `while`.
+"""
+def count_walk(c, ends, x, body)
+  i = fresh(c, "i")
+  stop = fresh(c, "stop")
+  [
+    sym("let*"),
+    [[i, ends[0]], [stop, call_rt("stop-of", [i, ends[1], ends[2]])]],
+    [
+      sym("while"),
+      [sym("<"), i, stop],
+      let_in(x, i, body),
+      [sym("set!"), i, [sym("+"), i, 1]]
+    ],
+    nil
+  ]
+end
+
 def compared(c, op, a, b, t)
   if t != nil and t.n == "u64"
     if op == "<"
-      call_rt("below", [a, b])
+      below_step(c, a, b)
     elsif op == ">"
-      call_rt("below", [b, a])
+      below_step(c, b, a)
     elsif op == "<="
-      [sym("not"), call_rt("below", [b, a])]
+      [sym("not"), below_step(c, b, a)]
     else
-      [sym("not"), call_rt("below", [a, b])]
+      [sym("not"), below_step(c, a, b)]
     end
   elsif int?(t) or fraction?(t) or t != nil and t.n == "lit"
     [sym(op), a, b]
@@ -4506,7 +4651,7 @@ def for_items(c, env, e, s, want)
       ]
     else
       walk = if e.source.k == :range
-        call_rt("count-loop", append(rest(s[0]), [f, thunk(nil)]))
+        count_walk(c, rest(s[0]), x, wrapped(p.binds, b[0]))
       else
         call_rt("each-of", [s[0], f])
       end
