@@ -1792,8 +1792,10 @@ def intrinsic(name, ts, xs)
     now_here
   elsif name == "buf_new"
     []
-  elsif name == "str_from_utf8_unchecked" or name == "buf_into_str_unchecked"
+  elsif name == "str_from_utf8_unchecked"
     as_text(a)
+  elsif name == "buf_into_str_unchecked"
+    as_text(take(b, a))
   elsif name == "slice_swap" or name == "buf_swap"
     cell_put(a, list_edit("swap", cell_get(a), [b, xs[2]])[0])
     nil
