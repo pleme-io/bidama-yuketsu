@@ -13,6 +13,7 @@ use("yuketsu/kumu", [:items])
 use("yuketsu/kura", [:stored])
 use("yuketsu/miyaku", %i[as_result made word words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
+use("yuketsu/touketsu", %i[reached tried written])
 use("yuketsu/utsusu", %i[definition method_fn program test_form tests wanted])
 
 use("yuketsu/yado", [:host_word])
@@ -248,10 +249,14 @@ def called(p, full, xs)
 end
 
 def outcome(p, t)
+  played(t, () -> live(p, test_form(p.c, t.d)))
+end
+
+def played(t, body)
   if t.left != nil
     {name: t.name, state: :skip, why: t.left}
   else
-    f = live(p, test_form(p.c, t.d))
+    f = body()
     map(
       fn(seed)
         f(
@@ -312,11 +317,14 @@ def passed(outs)
 end
 
 def report(path, books)
-  outs = ran(read_file(path), books)
-  lost = filter((o) -> o.state != :pass, outs)
-  "#{path}: #{passed(outs)} of #{length(outs)}#{join(map((o) -> "#{line_break}  #{o.state} #{o.name}: #{o.why}", lost), "")}"
+  told(path, ran(read_file(path), books))
 rescue e
   "#{path}: not run: #{e.kind}: #{e.message}"
+end
+
+def told(path, outs)
+  lost = filter((o) -> o.state != :pass, outs)
+  "#{path}: #{passed(outs)} of #{length(outs)}#{join(map((o) -> "#{line_break}  #{o.state} #{o.name}: #{o.why}", lost), "")}"
 end
 
 @doc """
@@ -359,6 +367,102 @@ def opened(path)
   )
 end
 
+@doc """
+frozen: a file of Blood tests as the text of one form: its definitions, then the list of its tests, each with its name, whether it takes seeds, why it is left out, and its body.
+"""
+def frozen(p)
+  bodies = map((t) -> tried((_n) -> test_form(p.c, t.d), t.name), p.tests)
+  asked = reached(
+    flat_map(bodies, symbols),
+    symbols,
+    fn(n)
+      if starts_with?(n, "rt-")
+        [first(read_forms("thaw-of")), after_first(n, "rt-")]
+      else
+        d = definition(p.c, get(cell_get(p.c.asked), n))
+        if d.fixed
+          [first(read_forms("thaw-held")), d.form]
+        else
+          d.form
+        end
+      end
+    end
+  )
+  told_tests = map(
+    fn(i)
+      t = p.tests[i]
+      "(list #{written(t.name)} #{written(t.seeded)} #{written(t.left)} #{written(bodies[i])})"
+    end,
+    range(length(bodies))
+  )
+  unlines(
+    [
+      "(lambda (thaw-of thaw-held thaw-lost) (begin",
+      join(
+        map((kv) -> "(define #{kv[0]} #{kv[1]})", map_entries(asked)),
+        line_break
+      ),
+      "(list #{join(told_tests, line_break)})))"
+    ]
+  )
+end
+
+@doc """
+freeze: writes a file of Blood tests as a blue program beside its forms: `OUT.b` and `OUT-HASH.forms`. The hash is in the program's text, so blue compiles it again when the forms change.
+"""
+def freeze(path, books, out)
+  text = frozen(loaded(items(read_file(path)), books))
+  forms = "#{out}-#{join(take(16, chars(blake3_hex(text))), "")}.forms"
+  write_file(forms, text)
+  write_program(
+    "#{out}.b",
+    unlines(
+      [
+        "use(\"yuketsu\", [:thawed])",
+        "",
+        "defmacro absorbed()",
+        "  nth(0, read_forms(read_file(#{json_write(forms)})))",
+        "end",
+        "",
+        "def main()",
+        "  thawed(#{json_write(path)}, absorbed())",
+        "end"
+      ]
+    )
+  )
+end
+
+@doc """
+thawed: runs a frozen file of tests and says how each ended.
+"""
+def thawed(path, program)
+  outs = map(
+    (t) -> played({name: t[0], seeded: t[1], left: t[2]}, () -> t[3]),
+    program(frozen_word, kept, lost)
+  )
+  write_stdout("#{told(path, outs)}#{line_break}")
+end
+
+def frozen_word(n)
+  if n == "quoted"
+    (_id, _vs) -> lost("unabsorbed", "a quote in a frozen program")
+  elsif n == "word"
+    fn(name, x, args)
+      if map?(x) and x[:s] != nil and not member?(x.s, PLAIN)
+        lost("unabsorbed", "the word `#{name}` of `#{x.s}` in a frozen program")
+      else
+        word(name, x, args)
+      end
+    end
+  else
+    get(ALL, n)
+  end
+end
+
+def lost(kind, message)
+  raise(first(read_forms(":#{kind}")), message)
+end
+
 def main(args)
   if first(args) == "index"
     layers = map((p) -> "#layers\t#{p}#{line_break}", drop(2, args))
@@ -369,6 +473,8 @@ def main(args)
         )
       )
     )
+  elsif first(args) == "freeze"
+    freeze(args[2], opened(args[1]), args[3])
   elsif first(args) == "tally"
     tally(args[2], opened(args[1]), to_int(args[3]))
   else
