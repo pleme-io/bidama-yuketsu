@@ -237,7 +237,7 @@ def housed(want, dir, roots)
     first(
       filter(
         (d) -> path_exists("#{d}/package.blood"),
-        map((r) -> "#{r}/#{want.name}", roots)
+        map((r) -> "#{r}/#{replace(want.name, ".", "/")}", roots)
       )
     )
   else
@@ -252,7 +252,15 @@ def named_in(texts, roots)
     flat_map(
       texts,
       fn(t)
-        map((part) -> last(split(part, " ")), split(replace(t, "(", " "), "."))
+        heads = split(replace(t, "(", " "), ".")
+        words = map((part) -> last(split(part, " ")), heads)
+        append(
+          words,
+          map(
+            (i) -> "#{words[i]}.#{first(split(heads[i + 1], " "))}",
+            range(length(words) - 1)
+          )
+        )
       end
     )
   )
@@ -260,11 +268,22 @@ def named_in(texts, roots)
     fn(w)
       w != "" and
         not contains?(w, "/") and
-        any?((r) -> path_exists("#{r}/#{w}/package.blood"), roots)
+        any?(
+          (r) -> path_exists("#{r}/#{replace(w, ".", "/")}/package.blood"),
+          roots
+        )
     end,
     map(first, map_entries(words))
   )
   map((w) -> {name: w, path: nil}, names)
+end
+
+@doc """
+many?: whether a folder is a workspace of other packages, and no package itself.
+"""
+def many?(dir)
+  path_exists("#{dir}/workspace.blood") and
+    not contains?(read_file("#{dir}/workspace.blood"), "\".\"")
 end
 
 @doc """
@@ -274,7 +293,7 @@ def packages(dir, roots, seen)
   if dir.nil? or
       member?(dir, seen) or
       not path_exists("#{dir}/package.blood") or
-      path_exists("#{dir}/workspace.blood")
+      many?(dir)
     seen
   else
     text = read_file("#{dir}/package.blood")

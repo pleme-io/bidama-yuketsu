@@ -371,6 +371,47 @@ def turn_word(name, xs)
 end
 
 @doc """
+slot_word: a table of values kept by number, for a program that hands a number to a host and gets it back. A slot is idle, or busy while its value is out.
+
+    slot_word("atomic_slot_state", [0]) #=> 0
+"""
+def slot_word(name, xs)
+  id = first(xs)
+  rows = cell_get(SLOTS)
+  if name == "atomic_slot_new"
+    raw = length(map_entries(rows)) + 1
+    cell_put(SLOTS, assoc(rows, raw, {state: 2, v: id}))
+    raw
+  elsif name == "atomic_slot_state"
+    row = get(rows, id)
+    if row.nil?
+      0
+    else
+      row.state
+    end
+  else
+    row = get(rows, id)
+    cell_put(
+      SLOTS,
+      assoc(
+        rows,
+        id,
+        if name == "atomic_slot_take"
+          {state: 1, v: nil}
+        elsif name == "atomic_slot_give"
+          {state: 2, v: xs[1]}
+        else
+          {state: 0, v: nil}
+        end
+      )
+    )
+    row.v
+  end
+end
+
+SLOTS = cell({})
+
+@doc """
 atomic_word: a word on a cell that tasks share. Tasks run in turn, so each is one step already.
 
     atomic_word("atomic_load", ["u64"], [cell(3)]) #=> 3
@@ -379,6 +420,8 @@ def atomic_word(name, ts, xs)
   a = first(xs)
   if name == "atomic_new"
     cell(a)
+  elsif starts_with?(name, "atomic_slot_")
+    slot_word(name, xs)
   elsif name == "atomic_fence"
     nil
   elsif name == "atomic_addr"

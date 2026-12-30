@@ -6,7 +6,7 @@ kura: parsed Blood files kept in a directory, each under the hash of its text, s
 
 use("yuketsu/kumu", [:items])
 
-FORM = "8"
+FORM = "10"
 
 NAMES = reduce(
   (m, n) -> assoc(m, to_s(n), n),
@@ -193,6 +193,7 @@ def stored(dir, path)
       its = items(text)
       kept = json_write(its)
       if alive(json_read(kept)) == its
+        mkdir_p(dir)
         own = "#{held}.#{blake3_hex(path)}"
         write_file(own, kept)
         rename_file(own, held)

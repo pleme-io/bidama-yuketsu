@@ -392,3 +392,104 @@ pub fn std.os.current_pid() -> u32 { host_self() }
 namespace std.sys
 
 pub fn std.rt.temp_nonce_bytes(pid: i32, hint: [u8]) -> u64 { std.rt.monotonic_ns() ^ pid.to_i64().to_u64() }
+
+namespace std.tasks
+
+pub fn par_for<T>(items: [T], f: |T| -> ()) { for x in items { f(x) } }
+pub fn par_map<T, U>(items: [T], f: |T| -> U) -> Vec<U> {
+    let mut out: Vec<U> = []
+    for x in items { out.push(f(x)) }
+    out
+}
+pub fn par_map_dynamic<T, U>(items: [T], chunk_len: u64, f: |T| -> U) -> Vec<U> requires chunk_len > 0u64 { par_map<T, U>(items, f) }
+pub fn par_for_chunks_mut<T>(mut items: [T], chunk_len: u64, f: |u64, mut [T]| -> ()) requires chunk_len > 0u64 {
+    let n = items.len()
+    let mut at = 0u64
+    let mut i = 0u64
+    while at < n {
+        let end = if n - at < chunk_len { n } else { at + chunk_len }
+        f(i, mut items[at..end])
+        at = end
+        i = i + 1u64
+    }
+}
+
+namespace std
+
+fn sigpipe_ignore_permanent() {}
+pub fn std.sys.ignore_sigpipe_scoped() -> std.sys.SigpipeGuard { std.sys.SigpipeGuard { active: false, is_owned: false } }
+
+namespace std.os
+
+fn host_read(path: str) -> (i32, Vec<u8>) = @intrinsic("host_read")
+fn host_put(fd: i32, bytes: [u8]) -> i32 = @intrinsic("host_put")
+fn host_arg(i: u64) -> (bool, str) = @intrinsic("host_arg")
+pub fn read_stdin(mut into: std.bytes.Bytes) fails { std.os.Errno } {
+    let (code, bytes) = host_read("/dev/stdin")
+    if code != 0 { fail std.os.Errno { code } }
+    into.push_bytes(bytes)
+}
+pub fn write_raw_all(raw: i32, bytes: [u8]) fails { std.os.Errno } {
+    let code = host_put(raw, bytes)
+    if code != 0 { fail std.os.Errno { code } }
+}
+pub fn self_path() -> str fails { std.os.Errno } {
+    let (_, path) = host_arg(0u64)
+    path
+}
+
+namespace std.hot
+
+fn slot_new<T>(move v: T) -> u64 = @intrinsic("atomic_slot_new")
+fn slot_state(raw: u64) -> u64 = @intrinsic("atomic_slot_state")
+fn slot_take<T>(raw: u64) -> T = @intrinsic("atomic_slot_take")
+fn slot_give<T>(raw: u64, move v: T) = @intrinsic("atomic_slot_give")
+fn slot_free(raw: u64) = @intrinsic("atomic_slot_free")
+
+pub struct BoxKey<T> {}
+pub linear struct BoxTicket<T> { raw: u64 }
+pub linear struct BoxLease<T> { raw: u64 }
+pub fn box_key<T>() -> BoxKey<T> { BoxKey<T> {} }
+pub fn box_new<T>(move value: T) -> u64 { slot_new<T>(value) }
+pub fn box_new_shared<T>(move value: T) -> u64 { slot_new<T>(value) }
+pub fn try_box_new<T>(move value: T) -> Result<u64, T> { .Ok(slot_new<T>(value)) }
+pub fn try_box_new_shared<T>(move value: T) -> Result<u64, T> { .Ok(slot_new<T>(value)) }
+pub fn try_box_new_shared_with_key<T>(move value: T, key: BoxKey<T>) -> Result<u64, T> { .Ok(slot_new<T>(value)) }
+pub fn box_take<T>(raw: u64) -> T requires slot_state(raw) == 2u64 { slot_take<T>(raw) }
+pub fn box_put<T>(raw: u64, move value: T) requires slot_state(raw) == 1u64 { slot_give<T>(raw, value) }
+pub fn try_box_take<T>(raw: u64) -> Option<T> { if slot_state(raw) == 2u64 { .Some(slot_take<T>(raw)) } else { .None } }
+pub fn try_box_put<T>(raw: u64, move value: T) -> Option<T> {
+    if slot_state(raw) == 1u64 { slot_give<T>(raw, value); .None } else { .Some(value) }
+}
+pub fn try_box_claim<T>(raw: u64) -> BoxClaim<T> {
+    let state = slot_state(raw)
+    if state == 0u64 { .Invalid } else if state == 1u64 { .Busy } else { .Claimed(slot_take<T>(raw)) }
+}
+pub fn try_box_ticket<T>(raw: u64, key: BoxKey<T>) -> BoxClaim<BoxTicket<T>> {
+    let state = slot_state(raw)
+    if state == 0u64 { .Invalid } else if state == 1u64 { .Busy } else { .Claimed(BoxTicket<T> { raw }) }
+}
+pub fn box_open<T>(move ticket: BoxTicket<T>) -> (BoxLease<T>, T) { (BoxLease<T> { raw: ticket.raw }, slot_take<T>(ticket.raw)) }
+pub fn try_box_lease<T>(raw: u64, key: BoxKey<T>) -> BoxClaim<(BoxLease<T>, T)> {
+    let state = slot_state(raw)
+    if state == 0u64 { .Invalid } else if state == 1u64 { .Busy } else { .Claimed((BoxLease<T> { raw }, slot_take<T>(raw))) }
+}
+pub fn box_restore<T>(move lease: BoxLease<T>, move value: T) { slot_give<T>(lease.raw, value) }
+pub fn box_retire<T>(move lease: BoxLease<T>) { slot_free(lease.raw) }
+pub fn box_retire_wipe<T>(move lease: BoxLease<T>) { slot_free(lease.raw) }
+pub fn try_box_drop<T>(raw: u64) -> bool {
+    let idle = slot_state(raw) == 2u64
+    if idle { slot_free(raw) }
+    idle
+}
+pub fn box_drop<T>(raw: u64) requires slot_state(raw) == 2u64 { slot_free(raw) }
+pub fn with_box<T, R>(raw: u64, f: |T| -> R) -> R requires slot_state(raw) == 2u64 {
+    let v: T = slot_take<T>(raw)
+    defer slot_give<T>(raw, v)
+    f(v)
+}
+pub fn with_box_mut<T, R>(raw: u64, f: |mut T| -> R) -> R requires slot_state(raw) == 2u64 {
+    let mut v: T = slot_take<T>(raw)
+    defer slot_give<T>(raw, v)
+    f(mut v)
+}

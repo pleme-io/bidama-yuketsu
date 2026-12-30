@@ -782,7 +782,7 @@ def climb(p, left, floor)
     left
   else
     pow = get(POWER, o[0])
-    starts = peek(p).nl and o[0] == "-"
+    starts = peek(p).nl and (o[0] == "-" or o[0] == "..")
     if pow < floor or starts
       left
     else
@@ -814,6 +814,7 @@ end
 def moves?(p)
   n = ahead(p, 1)
   n.t == :id or
+    n.t == :str or
     op?(n, "(") or
     op?(n, "$") or
     n.gap and (op?(n, "[") or op?(n, ".") or op?(n, "{"))
@@ -1367,9 +1368,11 @@ def symbol(p, t)
       until_close(p, "|", closure_param)
     end
     if eat(p, "->")
-      read_type(p)
+      gives = read_type(p)
+      {k: :closure, params:, gives:, body: expr(p, 0)}
+    else
+      {k: :closure, params:, body: expr(p, 0)}
     end
-    {k: :closure, params:, body: expr(p, 0)}
   elsif t.s == "$"
     {k: :hole, e: hole(p)}
   elsif t.s == ".."

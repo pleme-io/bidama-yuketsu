@@ -1024,6 +1024,24 @@ fused: `a * b + c` with one rounding, from the exact error of the product and of
     fused("f64", 2.0, 3.0, 1.0) #=> 7.0
 """
 def fused(t, a, b, c)
+  if t == "f64" and
+      finite_all?([a, b, c]) and
+      (abs(a * b) == INFINITE or abs(a * b + c) == INFINITE)
+    fused_once(t, a * 0.5, b, c * 0.5) * 2.0
+  elsif t == "f64" and abs(a) > 1.0e290 and finite_all?([a, b])
+    fused_once(t, a / two_to(60), b * two_to(60), c)
+  elsif t == "f64" and abs(b) > 1.0e290 and finite_all?([a, b])
+    fused_once(t, a * two_to(60), b / two_to(60), c)
+  else
+    fused_once(t, a, b, c)
+  end
+end
+
+def finite_all?(xs)
+  not any?((x) -> x != x or abs(x) == INFINITE, xs)
+end
+
+def fused_once(t, a, b, c)
   near = narrowed(t, a * b + c)
   if near != near or
       abs(near) == INFINITE or
@@ -1278,6 +1296,8 @@ def shown_in(kind, fs, x)
     "[#{join(map(first(fs), x), ", ")}]"
   elsif kind == "()"
     "(#{join(map((i) -> fs[i](x[i]), range(length(fs))), ", ")})"
+  elsif kind == "Map"
+    "[#{join(map((p) -> "#{fs[0](p[0])}: #{fs[1](p[1])}", x), ", ")}]"
   elsif length(x.p) == 0
     show(x)
   else

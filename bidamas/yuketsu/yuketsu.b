@@ -165,7 +165,7 @@ named_break: a call whose fault, when it is blue's own and not Blood's, says whi
 def named_break(n, body)
   body()
 rescue e
-  if starts_with?(to_s(e.kind), "blood_")
+  if starts_with?(to_s(e.kind), "blood_") and e.kind != :blood_missing
     raise(e)
   else
     raise(e.kind, "#{e.message} < #{n}")

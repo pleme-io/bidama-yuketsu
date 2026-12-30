@@ -1612,7 +1612,7 @@ says_itself?: whether a type, or a type inside it, has a `Show` a program wrote.
 def says_itself?(c, t, seen)
   if t.nil? or member?(type_text(t), seen)
     false
-  elsif own_word(c, t, "show") != nil
+  elsif t.n == "Map" or own_word(c, t, "show") != nil
     true
   elsif t.n == "Vec" or t.n == "()" or t.n == "std.Option"
     any?((x) -> says_itself?(c, x, seen), value_or(t.a, []))
@@ -1637,7 +1637,7 @@ display: how a type whose `Show` a program wrote, or that holds one, is written 
 def display(c, t)
   if not says_itself?(c, t, [])
     nil
-  elsif t.n == "Vec" or t.n == "std.Option" or t.n == "()"
+  elsif member?(t.n, %w[Vec Map std.Option ()])
     x = fresh(c, "x")
     fs = map(
       fn(a)
@@ -2790,7 +2790,15 @@ def user_call(c, env, f, args, targs, want)
       v = acc[0]
       a = bare(all[i])
       if length(d.tparams) == 0 or a.k == :closure or a.k == :make and a.of.nil?
-        [v, append(acc[1], [all[i]])]
+        written = d.params[i].type
+        [
+          if a[:gives] != nil and written != nil and written.n == "fn"
+            unify(d.tparams, written.r, typed(c, env, a.gives), v)
+          else
+            v
+          end,
+          append(acc[1], [all[i]])
+        ]
       else
         r = low(c, env, a, settle(c, d.ns, d.params[i].type, v))
         kept = if known?(r[1]) and
