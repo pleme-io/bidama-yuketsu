@@ -6,7 +6,7 @@ miyaku: what a lowered Blood program calls. Blood's numbers, failures, control f
 
 use("junjo", [:sort_with])
 use("kazu", %i[abs max min])
-use("moji", %i[after_first before_first lines trim])
+use("moji", %i[after_first before_first lines strip_suffix trim])
 use("retsu", %i[first last rest])
 
 use(
@@ -368,6 +368,13 @@ def filled(x, n)
   map((_) -> x, range(n))
 end
 
+test "a split at nothing is the text whole, and a line ends before its `\\r`"
+  assert text_word("split", "ab", [""]) == ["ab"]
+  assert text_word("split", "", [""]) == [""]
+  assert text_word("lines", join_lines(["a\r", "b\r"]), []) == %w[a b]
+  assert text_word("lines", "", []) == []
+end
+
 test "a replace of nothing changes nothing"
   assert text_word("replace", "aaa", ["", "x"]) == "aaa"
 end
@@ -697,9 +704,13 @@ def text_word(name, s, args)
   elsif name == "trim"
     trim(s)
   elsif name == "lines"
-    lines(s)
+    map((l) -> strip_suffix(l, "\r"), lines(s))
   elsif name == "split"
-    split(s, a)
+    if a == ""
+      [s]
+    else
+      split(s, a)
+    end
   elsif name == "split_once"
     if contains?(s, a)
       made(
