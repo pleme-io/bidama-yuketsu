@@ -513,3 +513,11 @@ test "no task is an answer too"
   assert pump == false
   assert scoped(() -> 4) == 4
 end
+
+test "a trap report names its kind and the function whose contract broke"
+  broke = trapped(() -> raise(:guest_assert, "requires std.hot.take"))
+  assert broke == "blood trap: requires_violation in std.hot.take (expr 0)"
+  said = trapped(() -> raise(:guest_assert, "a == b"))
+  assert said == "blood trap: assertion_failed in a == b (expr 0)"
+  assert trapped(() -> 1) == ""
+end

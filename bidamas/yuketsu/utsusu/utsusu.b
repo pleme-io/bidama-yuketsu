@@ -2964,7 +2964,7 @@ EDITS = {
   ],
   "Set" => %w[insert remove clear],
   "Map" => %w[insert remove clear with_value_mut],
-  "str" => %w[push push_str push_char push_byte push_u64 push_i64 clear]
+  "str" => %w[push push_str push_char push_byte push_u64 push_i64 reserve clear]
 }
 
 ALIASES = {
@@ -3132,6 +3132,8 @@ def own_name(t)
     "std.text.Char"
   elsif t.n == "()" and length(t.a) > 0
     "tuple#{length(t.a)}"
+  elsif t.n == "Vec" and t[:size] != nil and t.size.k == :num
+    "array#{t.size.s}"
   else
     t.n
   end
@@ -3140,6 +3142,8 @@ end
 def filed(own)
   if starts_with?(own, "tuple") and not contains?(own, ".")
     "()"
+  elsif starts_with?(own, "array") and not contains?(own, ".")
+    "Vec"
   else
     last(split(own, "."))
   end
@@ -5419,4 +5423,27 @@ end
 test "a number with no size yet takes one, inside a tuple too"
   assert sized(ty("()", [LIT, ty("str", [])])) == ty("()", [U64, ty("str", [])])
   assert sized(nil).nil?
+end
+
+test "an array's trait methods are filed by its length, and a list's by none"
+  four = {n: "Vec", a: [U64], size: {k: :num, s: "4"}}
+  assert own_name(four) == "array4"
+  assert own_name(ty("Vec", [U64])) == "Vec"
+  assert filed("array4") == "Vec"
+  assert filed("app.array4") == "array4"
+end
+
+test "a contract names its function in full"
+  assert named_in({ns: "std.hash", name: "load"}) == "std.hash.load"
+  assert named_in({ns: "std", name: "std.Map.new"}) == "std.Map.new"
+  assert named_in({ns: "", name: "main"}) == "main"
+end
+
+test "only Blood's labelled assertion has a label"
+  said = {k: :str, parts: ["broke"]}
+  tag = {k: :call, f: {k: :id, n: "std.test.fail_msg_tag"}, args: [said]}
+  empty = {k: :str, parts: []}
+  assert failure_label({k: :bin, op: "==", l: tag, r: empty}) == said
+  assert failure_label({k: :bin, op: "==", l: empty, r: empty}).nil?
+  assert failure_label({k: :id, n: "ok"}).nil?
 end

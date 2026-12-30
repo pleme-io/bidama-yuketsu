@@ -1,8 +1,22 @@
 namespace std
 
-pub fn Map.with_capacity<K, V>(n: u64) -> Map<K, V> { Map.new<K, V>() }
-pub fn Map.capacity<K, V>(m: Map<K, V>) -> u64 { m.len() }
-pub fn Map.reserve<K, V>(mut m: Map<K, V>, additional: u64) {}
+fn map_max_load(cap: u64) -> u64 { if cap < 262144u64 { cap - (cap >> 2u64) } else { cap - (cap >> 3u64) } }
+fn capacity_for(n: u64) -> u64 requires n < 0xE000_0000u64 {
+    let c: u64 = 16u64
+    if c - (c >> 2u64) <= n {
+        c = 32u64
+        while map_max_load(c) <= n { c = if c < 65536u64 { c * 4u64 } else { c * 2u64 } }
+    }
+    c
+}
+fn room_for(held: u64) -> u64 { if held == 0u64 { 0u64 } else { capacity_for(held) } }
+fn room_asked(held: u64, more: u64) { if more > 0u64 { let _ = capacity_for(if more > 0xE000_0000u64 { more } else { held + more }) } }
+pub fn Map.with_capacity<K, V>(n: u64) -> Map<K, V> {
+    room_asked(0u64, n)
+    Map.new<K, V>()
+}
+pub fn Map.capacity<K, V>(m: Map<K, V>) -> u64 { room_for(m.len()) }
+pub fn Map.reserve<K, V>(mut m: Map<K, V>, additional: u64) { room_asked(m.len(), additional) }
 pub fn Map.shrink_to_fit<K, V>(mut m: Map<K, V>) {}
 pub fn Map.from_vec<K, V>(move xs: Vec<(K, V)>) -> Map<K, V> {
     let out: Map<K, V> = Map.new<K, V>()
@@ -67,9 +81,12 @@ pub fn Map.for_each_mut<K, V>(mut m: Map<K, V>, f: |K, mut V| -> () fails E) fai
     }
 }
 
-pub fn Set.with_capacity<T>(n: u64) -> Set<T> { Set.new<T>() }
-pub fn Set.capacity<T>(s: Set<T>) -> u64 { s.len() }
-pub fn Set.reserve<T>(mut s: Set<T>, additional: u64) {}
+pub fn Set.with_capacity<T>(n: u64) -> Set<T> {
+    room_asked(0u64, n)
+    Set.new<T>()
+}
+pub fn Set.capacity<T>(s: Set<T>) -> u64 { room_for(s.len()) }
+pub fn Set.reserve<T>(mut s: Set<T>, additional: u64) { room_asked(s.len(), additional) }
 pub fn Set.items<T>(s: Set<T>) -> Vec<T> {
     let out: Vec<T> = []
     for x in s { out.push(x) }
