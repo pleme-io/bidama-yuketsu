@@ -374,6 +374,17 @@ def keep(c, kind, name, it)
   end
 end
 
+@doc """
+self_type: a written type, with `Self` read as the type its implementation is for.
+"""
+def self_type(d, t)
+  if t != nil and t.n == "Self" and d[:self] != nil and length(t.a) == 0
+    d.self
+  else
+    t
+  end
+end
+
 def impl_fns(c, i)
   t = settle(c, i.ns, i.target, {})
   if t.nil?
@@ -530,6 +541,8 @@ def low_plain(c, env, e, want)
   k = e.k
   if k == :low
     e.r
+  elsif k == :within
+    low(c, assoc(env, "#ns", e.ns), e.e, want)
   elsif k == :window
     o = low(c, e.env, e.o, nil)
     [call_rt("cut", [o[0], e.from, e.to]), o[1]]
@@ -2043,7 +2056,18 @@ def static_fn(c, env, e, p, want)
     end
   elsif not starts_with?(p, "std.") and
       resolve(c, :types, ns_of(env), owner) != nil
-    typed(c, env, ty(owner, value_or(targs_of(e.f.o), [])))
+    typed(
+      c,
+      env,
+      ty(
+        owner,
+        if e.f.k == :field
+          value_or(targs_of(e.f.o), [])
+        else
+          []
+        end
+      )
+    )
   end
   if known?(t)
     f = trait_fn(c, t, name)
@@ -2284,7 +2308,7 @@ def user_call(c, env, f, args, targs, want)
         if x.nil?
           refuse("`#{f}` without its argument `#{d.params[i].name}`")
         end
-        x
+        {k: :within, ns: d.ns, e: x}
       end,
       range(length(given), n)
     )
@@ -2310,7 +2334,10 @@ def user_call(c, env, f, args, targs, want)
         else
           all[i]
         end
-        [unify(d.tparams, d.params[i].type, r[1], v), append(acc[1], [kept])]
+        [
+          unify(d.tparams, self_type(d, d.params[i].type), r[1], v),
+          append(acc[1], [kept])
+        ]
       end
     end,
     [open, []],
@@ -2346,16 +2373,19 @@ def user_call(c, env, f, args, targs, want)
     end
   )
   cell_put(c.fallible, fails?(d))
-  retsu::flat_map(
-    filter((k) -> k.kind == "fails", value_or(d[:checks], [])),
-    fn(k)
-      map(
-        (t) -> noted_fault(c, settle(c, d.ns, t, vars)),
-        value_or(k[:types], [])
-      )
-    end
-  )
+  note_fails(c, d, vars)
   [form, ret]
+end
+
+@doc """
+note_fails: remember each type a definition says it can fail with, for the `catch` around its call.
+"""
+def note_fails(c, d, vars)
+  types = retsu::flat_map(
+    filter((k) -> k.kind == "fails", value_or(d[:checks], [])),
+    (k) -> value_or(k[:types], [])
+  )
+  map((t) -> noted_fault(c, settle(c, d.ns, t, vars)), types)
 end
 
 def noted_fault(c, t)
@@ -2913,7 +2943,9 @@ def built_method_plain(c, env, e, r, name, _want)
     )
     [form, edit_type(t, name)]
   else
-    kind = if int?(t) or n == "lit" or n == "bool"
+    kind = if n != nil and name == "to_owned"
+      "same"
+    elsif int?(t) or n == "lit" or n == "bool"
       "number"
     elsif fraction?(t)
       "float"
@@ -4565,6 +4597,7 @@ def perform(c, env, e, o)
     (xs) -> call_rt("perform", [o.service, d.name, list_of(xs), spare, base])
   )
   cell_put(c.fallible, fails?(d))
+  note_fails(c, d, {"#open" => d.tparams})
   [form, settle(c, d.ns, d.ret, {"#open" => d.tparams})]
 end
 

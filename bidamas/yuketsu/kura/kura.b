@@ -6,7 +6,7 @@ kura: parsed Blood files kept in a directory, each under the hash of its text, s
 
 use("yuketsu/kumu", [:items])
 
-FORM = "5"
+FORM = "6"
 
 NAMES = reduce(
   (m, n) -> assoc(m, to_s(n), n),

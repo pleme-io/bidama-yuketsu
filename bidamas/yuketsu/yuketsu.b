@@ -11,9 +11,9 @@ use("yuketsu/hon", %i[index shelf value_or_none])
 use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
 use("yuketsu/kumu", [:items])
 use("yuketsu/kura", [:stored])
-use("yuketsu/miyaku", %i[as_result made words])
+use("yuketsu/miyaku", %i[as_result made word words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
-use("yuketsu/utsusu", %i[definition program test_form tests wanted])
+use("yuketsu/utsusu", %i[definition method_fn program test_form tests wanted])
 
 use("yuketsu/yado", [:host_word])
 
@@ -78,6 +78,8 @@ ALL = reduce(
   ]
 )
 
+PLAIN = %w[std.Option std.Result]
+
 def word_of(p, n)
   f = if n == "quoted"
     fn(id, vs)
@@ -88,6 +90,18 @@ def word_of(p, n)
         ["ast"],
         [filled(cell_get(p.c.quotes)[id], vs)]
       )
+    end
+  elsif n == "word"
+    fn(name, x, args)
+      own = if map?(x) and x[:s] != nil and not member?(x.s, PLAIN)
+        method_fn(p.c, {n: x.s, a: []}, name)
+      end
+      if own.nil?
+        word(name, x, args)
+      else
+        f2 = live(p, wanted(p.c, own))
+        f2(*cons(x, args))
+      end
     end
   else
     get(ALL, n)

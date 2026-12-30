@@ -109,7 +109,7 @@ end
 
 def entry(path, ns, line)
   if starts_with?(line, "namespace ")
-    cell_put(ns, trim(name_in(after_first(line, " "))))
+    cell_put(ns, trim(name_in(replace(after_first(line, " "), "r#", ""))))
     nil
   elsif line == "" or not member?(char_at(line, 0), %w[p f s e t c i l @])
     nil

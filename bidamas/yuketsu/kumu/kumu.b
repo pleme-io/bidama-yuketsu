@@ -5,7 +5,7 @@ kumu: Blood tokens as a tree. Every node is a map whose `k` names its kind. Patt
 """
 
 use("kazu", [:min])
-use("retsu", [:first])
+use("retsu", %i[first last])
 use("yuketsu/yomu", [:tokens])
 
 POWER = {
@@ -1074,7 +1074,7 @@ def postfix(p, e)
     postfix(p, {k: :cast, e:, type: read_type(p)})
   elsif t.t == :str and not t.gap and path_like?(e)
     advance(p)
-    {k: :unabsorbed, what: "a tagged string"}
+    postfix(p, tagged(e, map(part, t.parts)))
   else
     e
   end
@@ -1250,6 +1250,79 @@ def part(x)
       refuse(q, "the end of a hole")
     end
     e
+  end
+end
+
+@doc """
+tagged: a string with a tag, `sql"id = $id"`, as Blood's builder steps: `begin` with the count of holes and of plain bytes, a `lit` for each plain part and a `val` for each hole, one after the other, then `finish`.
+"""
+def tagged(tag, parts)
+  steps = alternating(parts)
+  plain = filter(string?, steps)
+  b = {k: :id, n: "#tagged"}
+  num = (n) -> {k: :num, s: to_s(n)}
+  call = fn(o, name, args)
+    {k: :call, f: {k: :field, o:, n: name}, args:, targs: []}
+  end
+  first_step = {
+    k: :let,
+    pattern: b,
+    type: nil,
+    value: call(
+      tag,
+      "begin",
+      [
+        num(length(steps) - length(plain)),
+        num(reduce((n, s) -> n + length(text_bytes(s)), 0, plain))
+      ]
+    ),
+    other: nil
+  }
+  {
+    k: :block,
+    body: append(
+      cons(
+        first_step,
+        map(
+          fn(s)
+            if string?(s)
+              call(b, "lit", [{k: :str, parts: [s]}])
+            else
+              call(b, "val", [s])
+            end
+          end,
+          steps
+        )
+      ),
+      [call(b, "finish", [])]
+    )
+  }
+end
+
+@doc """
+alternating: the parts of a string with plain text before, between and after its holes, empty where there is none.
+
+    alternating([]) #=> [""]
+"""
+def alternating(parts)
+  steps = reduce(
+    fn(acc, x)
+      both = string?(last(acc)) == string?(x)
+      if string?(x) and both
+        append(take(length(acc) - 1, acc), ["#{last(acc)}#{x}"])
+      elsif both
+        append(acc, ["", x])
+      else
+        append(acc, [x])
+      end
+    end,
+    [""],
+    parts
+  )
+  if string?(last(steps))
+    steps
+  else
+    append(steps, [""])
   end
 end
 
@@ -1537,4 +1610,12 @@ test "a brace after a name is a value, a closure or a block"
   assert expression("Point { x: 1 }").k == :make
   assert expression("v.each { x => x }").k == :call
   assert expression("if p { a }").yes.k == :block
+end
+
+test "a tagged string is its builder's steps, plain text and holes by turns"
+  assert alternating([]) == [""]
+  assert alternating(["a", {k: :id}, {k: :id}]) ==
+    ["a", {k: :id}, "", {k: :id}, ""]
+  e = expression("sql.Q\"id = $id\"")
+  assert map((x) -> x[:value] or x.f.n, e.body)[1] == "lit"
 end
