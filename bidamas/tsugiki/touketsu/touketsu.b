@@ -15,7 +15,7 @@ def written(form)
   if list?(form)
     "(#{join(map(written, form), " ")})"
   elsif string?(form)
-    json_write(form)
+    "\"#{replace(replace(form, "\\", "\\\\"), "\"", "\\\"")}\""
   elsif form.nil?
     "()"
   elsif form == true
@@ -88,4 +88,9 @@ end
 
 def word_named(name)
   first(read_forms(name))
+end
+
+test "a text comes back from its form, control characters too"
+  text = bytes_text(append(range(0, 128), [195, 169]))
+  assert first(read_forms(written(text))) == text
 end
