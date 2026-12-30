@@ -1,0 +1,145 @@
+@moduledoc """
+namamoji (生文字, raw characters): text that may hold any byte, for a guest language whose text is bytes. A blue string is always UTF-8, so a byte that is not is carried as one reserved character, U+10FF00 plus the byte, and is given back as that byte wherever bytes are asked for. Real text that uses a reserved character is carried byte by byte too, so nothing is mistaken. It is off until `carried(true)`: then text that is not UTF-8 is nil, as in blue.
+
+    raw_text([195, 169]) #=> "é"
+"""
+
+CARRIED = cell(false)
+BASE = 1_113_856
+
+@doc """
+carried: whether text holds stray bytes from here on.
+
+    carried(false) #=> nil
+"""
+def carried(yes)
+  cell_put(CARRIED, yes)
+  nil
+end
+
+def carrier(b)
+  bytes_text([244, 143, 188 + shift_right_logical(b, 6), 128 + bit_and(b, 63)])
+end
+
+def carrier?(ch)
+  bs = text_bytes(ch)
+  length(bs) == 4 and bs[0] == 244 and bs[1] == 143 and bs[2] >= 188
+end
+
+@doc """
+raw_bytes: the bytes a text stands for.
+
+    raw_bytes("é") #=> [195, 169]
+"""
+def raw_bytes(s)
+  bs = text_bytes(s)
+  if cell_get(CARRIED) and member?(244, bs)
+    flat_map(
+      chars(s),
+      fn(ch)
+        if carrier?(ch)
+          c = text_bytes(ch)
+          [shift_left(c[2] - 188, 6) + c[3] - 128]
+        else
+          text_bytes(ch)
+        end
+      end
+    )
+  else
+    bs
+  end
+end
+
+@doc """
+raw_text: the text of some bytes, or nil when they are not UTF-8 and stray bytes are not carried.
+
+    raw_text([255]) #=> nil
+"""
+def raw_text(bs)
+  whole = bytes_text(bs)
+  if not cell_get(CARRIED)
+    whole
+  elsif whole != nil and not any?(carrier?, chars(whole))
+    whole
+  else
+    join(pieces(bs, 0, length(bs), []), "")
+  end
+end
+
+def pieces(bs, at, n, acc)
+  if at >= n
+    reverse(acc)
+  else
+    size = length_at(bs[at])
+    ch = if at + size <= n
+      bytes_text(map((i) -> bs[at + i], range(size)))
+    end
+    if ch.nil? or carrier?(ch)
+      pieces(bs, at + 1, n, cons(carrier(bs[at]), acc))
+    else
+      pieces(bs, at + size, n, cons(ch, acc))
+    end
+  end
+end
+
+def length_at(b)
+  if b < 192
+    1
+  elsif b < 224
+    2
+  elsif b < 240
+    3
+  else
+    4
+  end
+end
+
+@doc """
+raw_joined: two texts as one, where the end of the first and the start of the second may be halves of one character.
+
+    raw_joined("a", "b") #=> "ab"
+"""
+def raw_joined(a, b)
+  whole = "#{a}#{b}"
+  if cell_get(CARRIED) and member?(244, text_bytes(whole))
+    raw_text(raw_bytes(whole))
+  else
+    whole
+  end
+end
+
+def carrying(f)
+  carried(true)
+  out = begin
+    [f()]
+  rescue e
+    carried(false)
+    raise(e)
+  end
+  carried(false)
+  out[0]
+end
+
+test "every byte comes back as it was, alone and beside text"
+  all = range(256)
+  assert carrying(() -> raw_bytes(raw_text(all))) == all
+  mixed = [97, 255, 195, 169, 195, 40, 240, 159, 0]
+  assert carrying(() -> raw_bytes(raw_text(mixed))) == mixed
+  assert carrying(() -> length(chars(raw_text(mixed)))) == 8
+  assert carrying(() -> raw_text([])) == ""
+end
+
+test "real text that uses a reserved character is not mistaken for a byte"
+  own = [244, 143, 191, 191]
+  assert carrying(() -> raw_bytes(raw_text(own))) == own
+  assert carrying(() -> raw_text(own) != raw_text([255]))
+end
+
+test "two halves of a character join to the character"
+  assert carrying(() -> raw_joined(raw_text([195]), raw_text([169]))) == "é"
+end
+
+test "nothing is carried until it is asked for"
+  assert raw_text([255]).nil?
+  assert raw_text([]) == ""
+end

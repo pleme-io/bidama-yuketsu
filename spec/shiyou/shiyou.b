@@ -1,7 +1,7 @@
 @moduledoc """
 shiyou (仕様): what yuketsu keeps and what it owes. This is the one place to change first; `spec/check.b` holds it against the code.
 
-    size(promises) #=> 27
+    size(promises) #=> 28
 """
 
 use("retsu", [:size])
@@ -109,6 +109,10 @@ def promises()
       says: "with `at.memory: addressed` Blood's own runtime runs on addresses"
     },
     {
+      name: "every byte comes back as it was, alone and beside text",
+      says: "with `at.text: bytes` a text holds any byte; without it such a text is refused"
+    },
+    {
       name: "a block is freed once, and nothing is read outside a block",
       says: "a wrong address is a trap, never an answer"
     }
@@ -118,15 +122,10 @@ end
 @doc """
 owed: What yuketsu does not do yet, each with what it waits for.
 
-    size(owed) #=> 8
+    size(owed) #=> 7
 """
 def owed()
   [
-    {
-      name: "a text holds bytes that are not UTF-8",
-      says: "a blue string cannot, so such a Blood text is refused",
-      after: []
-    },
     {
       name: "a frozen number loop reaches blue's native code",
       says: "`at.numbers` and `at.memory` hold for a run from source; a frozen program runs on the VM, on values",
@@ -144,7 +143,7 @@ def owed()
     },
     {
       name: "two tasks wait for each other in the middle of their work",
-      says: "tasks run in turn on one stack, so a task cannot wait for the one that runs it; the program stops with Blood's deadlock report",
+      says: "tasks run in turn on one stack, so a task cannot wait for the one that runs it; the program stops with Blood's deadlock report. Processes can, once a wait inside a built-in's callback parks (blue gap G34)",
       after: []
     },
     {

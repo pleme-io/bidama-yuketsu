@@ -15,7 +15,7 @@ AXES = {
   numbers: {all: %w[vm native], built: %w[vm native]},
   memory: {all: %w[values addressed], built: %w[values addressed]},
   tasks: {all: %w[turns processes], built: ["turns"]},
-  text: {all: %w[utf8 bytes], built: ["utf8"]}
+  text: {all: %w[utf8 bytes], built: %w[utf8 bytes]}
 }
 
 def axes()
@@ -117,8 +117,8 @@ test "a wrong name is refused with the ones there are"
     [:bad_option, "`like` is one of `blue`, not `cobol`"]
   assert refusal(() -> positions({}, "blue", {tasks: "threads"})) ==
     [:bad_option, "`tasks` is one of `turns`, `processes`, not `threads`"]
-  assert refusal(() -> positions({}, "blue", {text: "bytes"})) ==
-    [:bad_option, "`text: bytes` is not built yet"]
+  assert refusal(() -> positions({}, "blue", {tasks: "processes"})) ==
+    [:bad_option, "`tasks: processes` is not built yet"]
 end
 
 test "each axis starts at a built position"

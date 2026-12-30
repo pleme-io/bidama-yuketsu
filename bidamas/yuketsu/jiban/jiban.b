@@ -12,6 +12,7 @@ use("tsugiki/haba", %i[INTS bits_of fit of_bits wrapping])
 use("tsugiki/kiokuiki", %i[freed fresh given lent moved order peek peeked poke])
 
 use("tsugiki/nagare", [:trap])
+use("tsugiki/namamoji", %i[raw_bytes raw_text])
 use("yuketsu/junban", %i[pump waited])
 use("yuketsu/miyaku", [:made])
 
@@ -324,10 +325,10 @@ def ground_word(name, ts, xs)
   elsif starts_with?(name, "atomic_") and ends_with?(name, "_at")
     [stepped(name, ts[2], a, xs[1])]
   elsif name == "rt_str_parts"
-    bytes = text_bytes(a)
+    bytes = raw_bytes(a)
     [[laid("u8", append(bytes, [0])), length(bytes), 0]]
   elsif name == "rt_str_from_parts"
-    [bytes_text(peeked(ground, a, xs[1]))]
+    [raw_text(peeked(ground, a, xs[1]))]
   elsif name == "rt_slice_ptr"
     [laid(element_of(ts[1]), a)]
   elsif name == "rt_slice_from_parts" or name == "rt_buf_from_parts"

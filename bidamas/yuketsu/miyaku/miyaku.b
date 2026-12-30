@@ -82,6 +82,8 @@ use(
   ]
 )
 
+use("tsugiki/namamoji", %i[raw_bytes raw_joined raw_text])
+
 use("yuketsu/yomu", [:code_text])
 
 def assert_true(ok, what)
@@ -302,7 +304,7 @@ end
 
 def cut(xs, from, to)
   ys = if string?(xs)
-    text_bytes(xs)
+    raw_bytes(xs)
   else
     xs
   end
@@ -316,7 +318,7 @@ def cut(xs, from, to)
   end
   part = drop(from, take(stop, ys))
   if string?(xs)
-    bytes_text(part)
+    raw_text(part)
   else
     part
   end
@@ -431,7 +433,7 @@ order_of: below, at or above 0 as `a` comes before, with or after `b`: numbers, 
 """
 def order_of(a, b)
   if string?(a)
-    order_lists(text_bytes(a), text_bytes(b), 0)
+    order_lists(raw_bytes(a), raw_bytes(b), 0)
   elsif list?(a)
     order_lists(a, b, 0)
   elsif value?(a)
@@ -590,7 +592,7 @@ end
 
 def as_bytes(x)
   if string?(x)
-    text_bytes(x)
+    raw_bytes(x)
   else
     x
   end
@@ -600,7 +602,7 @@ def as_text(xs)
   t = if string?(xs)
     xs
   else
-    bytes_text(xs)
+    raw_text(xs)
   end
   if t.nil?
     fail_with(made("std.Malformed", nil, 0, ["at"], [0]))
@@ -615,7 +617,7 @@ def parsed_int(t, text)
   else
     text
   end
-  codes = text_bytes(digits)
+  codes = raw_bytes(digits)
   if length(codes) == 0 or
       any?((c) -> c < 48 or c > 57, codes) or
       neg and t == "u64"
@@ -643,13 +645,13 @@ text_word: a method of a text that leaves it as it is.
 def text_word(name, s, args)
   a = first(args)
   if name == "len"
-    length(text_bytes(s))
+    length(raw_bytes(s))
   elsif name == "is_empty"
     s == ""
   elsif name == "byte"
-    item_at(text_bytes(s), a)
+    item_at(raw_bytes(s), a)
   elsif name == "concat"
-    "#{s}#{a}"
+    raw_joined(s, a)
   elsif name == "trim"
     trim(s)
   elsif name == "lines"
@@ -681,7 +683,7 @@ def text_word(name, s, args)
   elsif name == "chars"
     map((ch) -> code_of_bytes(text_bytes(ch)), chars(s))
   elsif name == "bytes" or name == "as_bytes" or name == "to_vec"
-    text_bytes(s)
+    raw_bytes(s)
   elsif name == "replace"
     replace(s, a, args[1])
   elsif name == "to_upper"
@@ -702,15 +704,15 @@ def text_edit(name, s, args)
   elsif name == "reserve"
     [s, nil]
   elsif name == "push_byte"
-    ["#{s}#{bytes_text([a])}", nil]
+    [raw_joined(s, raw_text([a])), nil]
   elsif integer?(a) and member?(name, %w[push push_char])
     ["#{s}#{code_text(a)}", nil]
   elsif member?(name, %w[push push_str push_char])
-    ["#{s}#{a}", nil]
+    [raw_joined(s, a), nil]
   elsif name == "push_u64"
     ["#{s}#{show_u64(a)}", nil]
   elsif name == "push_i64"
-    ["#{s}#{a}", nil]
+    [raw_joined(s, a), nil]
   else
     missing("the method `#{name}` of a text")
   end
@@ -853,7 +855,7 @@ def list_edit(name, xs, args)
   elsif name == "sort_by_key"
     [sort_with((x, y) -> order_of(a(x), a(y)), xs), nil]
   elsif name == "push_i64"
-    [append(xs, text_bytes(to_s(a))), nil]
+    [append(xs, raw_bytes(to_s(a))), nil]
   elsif name == "replace"
     old = got(xs, a)
     [with_index(xs, a, args[1]), old]
@@ -1273,13 +1275,13 @@ def intrinsic(name, ts, xs)
   elsif name == "cast" or name == "bitcast"
     converted(t, ts[0], a)
   elsif name == "str_byte"
-    item_at(text_bytes(a), b)
+    item_at(raw_bytes(a), b)
   elsif name == "str_len"
-    length(text_bytes(a))
+    length(raw_bytes(a))
   elsif name == "slice_len" or name == "buf_len"
     length(a)
   elsif name == "str_concat"
-    "#{a}#{b}"
+    raw_joined(a, b)
   elsif name == "black_box"
     a
   elsif name == "popcount"
@@ -1334,7 +1336,7 @@ def intrinsic(name, ts, xs)
   elsif name == "buf_get"
     item_at(a, b)
   elsif name == "str_push"
-    cell_put(a, "#{cell_get(a)}#{b}")
+    cell_put(a, raw_joined(cell_get(a), b))
     nil
   elsif name == "carrying_add"
     sum = wrapping(
@@ -1453,7 +1455,7 @@ end
 
 def length_of(x)
   if string?(x)
-    length(text_bytes(x))
+    length(raw_bytes(x))
   elsif list?(x)
     length(x)
   else
@@ -1683,7 +1685,7 @@ end
 
 def filter_text(text, f)
   out = cell([])
-  f(text_bytes(text), out)
+  f(raw_bytes(text), out)
   as_text(cell_get(out))
 end
 

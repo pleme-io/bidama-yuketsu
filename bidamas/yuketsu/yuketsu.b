@@ -10,6 +10,7 @@ use("retsu", %i[first flat_map rest])
 use("settei")
 use("tsugiki/kura")
 use("tsugiki/kurai")
+use("tsugiki/namamoji")
 use("tsugiki/tanzou", [:runs_here?])
 use("tsugiki/touketsu", %i[reached tried valued written])
 use("tsugiki/yado", %i[given host_word])
@@ -722,6 +723,7 @@ def placed(config)
     end,
     out.short
   )
+  tsugiki::namamoji::carried(out.at.text == "bytes")
   if out.at.numbers == "native" and not runs_here?
     write_stderr(
       "yuketsu: `numbers` stays on the VM: machine code is made for x86-64 Linux only#{line_break}"
