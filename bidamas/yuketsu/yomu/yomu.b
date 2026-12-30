@@ -5,7 +5,7 @@ yomu: Blood source text as tokens. A token is a map: `t` its kind, `s` its text,
 """
 
 use("moji", %i[is_alpha is_digit trim])
-use("retsu", [:first])
+use("retsu", %i[first last rest])
 
 OPS3 = %w[..= <<=]
 
@@ -204,16 +204,54 @@ end
 def quoted(cs, n, i, acc, nl, gap)
   if at(cs, n, i + 1) == "\"" and at(cs, n, i + 2) == "\""
     e = block_end(cs, n, i + 3)
-    push(cs, n, e + 3, plain(slice(cs, i + 3, e), nl, gap), acc)
+    push(
+      cs,
+      n,
+      e + 3,
+      assoc(token(:str, "", nl, gap), :parts, block(slice(cs, i + 3, e))),
+      acc
+    )
   else
     r = text_to(cs, n, i + 1, "\"", "", [])
     push(cs, n, r[0], assoc(token(:str, "", nl, gap), :parts, r[1]), acc)
   end
 end
 
+BLOCK_STOP = bytes_text([0])
+
+@doc """
+block: the pieces of a block string: its first line break and its last go, and so does the closing line's margin at the start of each line.
+"""
+def block(text)
+  ls = split(replace(text, unlines(["\r"]), line_break), line_break)
+  body = if length(ls) < 2
+    text
+  else
+    margin = last(ls)
+    join(
+      map((l) -> after_margin(l, margin), take(length(ls) - 2, rest(ls))),
+      line_break
+    )
+  end
+  cs = chars("#{body}#{BLOCK_STOP}")
+  text_to(cs, length(cs), 0, BLOCK_STOP, "", [])[1]
+end
+
+def after_margin(line, margin)
+  if margin != "" and starts_with?(line, margin)
+    join(drop(length(chars(margin)), chars(line)), "")
+  elsif starts_with?(margin, line)
+    ""
+  else
+    line
+  end
+end
+
 def block_end(cs, n, i)
   if i >= n
     raise(:blood_syntax, "a block string does not end")
+  elsif cs[i] == "\\"
+    block_end(cs, n, i + 2)
   elsif cs[i] == "\"" and at(cs, n, i + 1) == "\"" and at(cs, n, i + 2) == "\""
     i
   else
@@ -232,7 +270,7 @@ def text_to(cs, n, i, stop, buf, parts)
     [i + 1, reverse(flush(buf, parts))]
   elsif c == "\\"
     escape(cs, n, i + 1, stop, buf, parts)
-  elsif c == "$" and stop == "\""
+  elsif c == "$" and (stop == "\"" or stop == BLOCK_STOP)
     hole(cs, n, i + 1, stop, buf, parts)
   else
     text_to(cs, n, i + 1, stop, "#{buf}#{c}", parts)
@@ -395,4 +433,12 @@ end
 test "line breaks are kept beside the token after them"
   assert map((t) -> t.nl, tokens(join_lines(["a // b", "c"]))) ==
     [false, true, true]
+end
+
+test "a block string loses its closing line's margin and keeps its holes"
+  text = join_lines(["", "    a", "", "      $b", "    "])
+  t = first(tokens("\"\"\"#{text}\"\"\""))
+  assert length(t.parts) == 2
+  assert first(t.parts) == join_lines(["a", "", "  "])
+  assert block("") == []
 end
