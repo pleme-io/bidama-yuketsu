@@ -1,0 +1,8 @@
+namespace std.tasks
+
+@derive(std.Eq, Copy) pub struct CancelToken { cancel_addr: u64, parent_addr: u64 }
+fn scope_addr(s: Scope) -> u64 = @intrinsic("atomic_scope_addr")
+fn scope_parent(s: Scope) -> u64 = @intrinsic("atomic_scope_parent")
+fn scope_at(addr: u64) -> Scope = @intrinsic("atomic_scope_of")
+fn token_of(s: Scope) -> CancelToken { CancelToken { cancel_addr: scope_addr(s), parent_addr: scope_parent(s) } }
+fn scope_of(tok: CancelToken) -> Scope { scope_at(tok.cancel_addr) }

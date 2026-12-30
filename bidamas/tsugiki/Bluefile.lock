@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "bluefile_b3": "b3:33d8e0d69ff553949e4589cde207bbe6f0b5bd4d4101b86f6aeb8e0b1d8d8d99",
+  "bluefile_b3": "b3:05640966514e5a283782f1bc029441c0fbd0f039bf930a7b963c4f962edc59ae",
   "manifest": {
     "schema": 1,
     "name": "tsugiki",
@@ -10,6 +10,7 @@
       "kaaneru": "^0.1.0",
       "kazu": "^0.1.0",
       "kikaigo": "^0.1.0",
+      "moji": "^0.1.0",
       "retsu": "^0.1.0",
       "seikika": "^0.1.0",
       "shisutemu": "^0.1.0"

@@ -4,6 +4,8 @@ kurai (位, a position): how close a program runs to its own language. Each axis
     positions({}, "blue", {}).at.numbers #=> "vm"
 """
 
+use("junjo", [:sort])
+use("moji", [:after_first])
 use("retsu", [:first])
 
 @doc """
@@ -92,6 +94,43 @@ def held(axis, want, own)
   end
 end
 
+@doc """
+fitting: the layer files of a folder that fit a run, in order. A file `at/AXIS/POSITION` holds only when that axis is at that position; every other file always holds.
+
+    fitting(["l/a.x", "l/at/tasks/turns.x"], "l", {tasks: "processes"}) #=> ["l/a.x"]
+"""
+def fitting(files, root, at)
+  sort(filter((p) -> fits?(split(after_first(p, "#{root}/"), "/"), at), files))
+end
+
+def fits?(parts, at)
+  if parts[0] != "at"
+    true
+  else
+    axis = find(axes, (a) -> to_s(a) == parts[1])
+    if axis.nil? or length(parts) != 3
+      raise(
+        :bad_option,
+        "a layer under `at` is `at/AXIS/POSITION`, with an axis of #{listed(map(to_s, axes))}, not `#{join(parts, "/")}`"
+      )
+    end
+    allowed(axis, split(parts[2], ".")[0]) == get(at, axis)
+  end
+end
+
+@doc """
+layers: the layer files that `path` names for a run: the file itself, or those of the folder that fit where the run stands.
+
+    layers("one.x", ".x", {}) #=> ["one.x"]
+"""
+def layers(path, ending, at)
+  if ends_with?(path, ending)
+    [path]
+  else
+    fitting(filter((p) -> ends_with?(p, ending), walk_dir(path)), path, at)
+  end
+end
+
 def refusal(f)
   f()
   nil
@@ -119,6 +158,18 @@ test "a wrong name is refused with the ones there are"
     [:bad_option, "`tasks` is one of `turns`, `processes`, not `threads`"]
   assert refusal(() -> positions({}, "blue", {tasks: "processes"})) ==
     [:bad_option, "`tasks: processes` is not built yet"]
+end
+
+test "a layer of one position holds only there, and a wrong place is refused"
+  files = %w[l/b.x l/at/memory/values.x l/at/memory/addressed.x l/a.x]
+  assert fitting(files, "l", {memory: "values"}) ==
+    %w[l/a.x l/at/memory/values.x l/b.x]
+  assert fitting(files, "l", {memory: "addressed"}) ==
+    %w[l/a.x l/at/memory/addressed.x l/b.x]
+  assert fitting([], "l", {}) == []
+  assert refusal(() -> fitting(["l/at/heap/on.x"], "l", {}))[0] == :bad_option
+  assert refusal(() -> fitting(["l/at/memory/heap.x"], "l", {}))[1] ==
+    "`memory` is one of `values`, `addressed`, not `heap`"
 end
 
 test "each axis starts at a built position"

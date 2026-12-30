@@ -449,7 +449,10 @@ def opened(config, path)
     books,
     "#layers",
     flat_map(
-      value_or_none(books["#layers"]),
+      flat_map(
+        value_or_none(books["#layers"]),
+        (p) -> tsugiki::kurai::layers(p, ".blood", config.at)
+      ),
       (p) -> stored(config.store.dir, p)
     )
   )
@@ -774,7 +777,7 @@ MODEL = {
       nil,
       {
         type: :text,
-        doc: "the layer files that win over the library, with `:` between them"
+        doc: "the layers that win over the library, with `:` between them: a file, or a folder whose `at/AXIS/POSITION.blood` holds only at that position"
       }
     )
   },

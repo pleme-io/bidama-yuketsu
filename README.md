@@ -22,7 +22,7 @@ git -C blood checkout 63957438838641e0ab7f2f815806e92fcb69530c
 
 ```text
 export YUKETSU_LIBRARY__DIR=$PWD/blood/std          # the switch: unset, nothing of Blood is read
-export YUKETSU_LIBRARY__LAYERS=layers/shapes.blood:layers/in_turn.blood:layers/host.blood:layers/ciphers.blood
+export YUKETSU_LIBRARY__LAYERS=$PWD/layers
 blue run main.b - FILE                          # run the tests of a file
 blue run main.b run - FILE ARGS                 # run a program
 blue run main.b freeze - FILE OUT               # write it as a blue program
@@ -43,7 +43,7 @@ Off by default. They live in `~/.config/yuketsu/yuketsu.yaml`, or in the environ
 | Setting | Default | What it does |
 |---|---|---|
 | `library.dir` | unset | the folder of Blood's own library |
-| `library.layers` | unset | the layers that win over it, with `:` between them |
+| `library.layers` | unset | the layers that win over it, with `:` between them: files, or a folder. In a folder, `at/AXIS/POSITION.blood` holds only at that position of `at` |
 | `store.dir` | unset | keeps each parsed file by its content |
 | `run.packages` | unset | the folder of Blood's own packages |
 | `run.traced` | `false` | names the calls that lead to a refusal |

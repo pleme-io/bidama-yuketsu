@@ -109,6 +109,10 @@ def promises()
       says: "with `at.memory: addressed` Blood's own runtime runs on addresses"
     },
     {
+      name: "a layer of one position holds only there, and a wrong place is refused",
+      says: "in a folder of layers, `at/AXIS/POSITION.blood` is read only when the run is at that position"
+    },
+    {
       name: "every byte comes back as it was, alone and beside text",
       says: "with `at.text: bytes` a text holds any byte; without it such a text is refused"
     },
