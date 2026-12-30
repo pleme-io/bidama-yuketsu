@@ -5,8 +5,9 @@ madoguchi (窓口, the counter where calls arrive): the C library by its own nam
 """
 
 use("kazu", %i[abs min sum])
-use("moji")
+use("moji", %i[after_first before_first])
 use("retsu", [:first])
+use("tsugiki/haken")
 use("tsugiki/mihari")
 use("tsugiki/nagare", %i[fail_with missing trap])
 
@@ -19,6 +20,7 @@ use(
     ended?
     heard_from
     held
+    opened
     patient
     patient?
     piped
@@ -66,7 +68,250 @@ c_word: a function of the C library by its C name, or nil. A Blood program may d
     c_word("labs")(-3) #=> 3
 """
 def c_word(name)
-  stream_word(name) or signal_word(name) or machine_word(name)
+  if starts_with?(name, "-")
+    f = c_word(drop_first(name))
+    if f != nil
+      (*xs) -> quiet(f, xs)
+    end
+  else
+    stream_word(name) or
+      signal_word(name) or
+      child_word(name) or
+      machine_word(name)
+  end
+end
+
+@doc """
+quiet: a C word whose declaration does not say it fails: it answers -1.
+"""
+def quiet(f, xs)
+  f(*xs)
+rescue :guest_fail as _
+  -1
+end
+
+def drop_first(name)
+  replace(name, "-", "")
+end
+
+ASKED = cell({})
+ECHILD = 10
+
+def child_word(name)
+  if name == "posix_spawn_file_actions_init"
+    fn(out)
+      id = length(map_entries(cell_get(ASKED))) + 1
+      cell_put(ASKED, assoc(cell_get(ASKED), to_s(id), []))
+      set_put(out, id)
+      0
+    end
+  elsif name == "posix_spawn_file_actions_addopen"
+    (out, fd, path, flags, _mode) -> also(out, {act: :open, fd:, path:, flags:})
+  elsif name == "posix_spawn_file_actions_adddup2"
+    (out, from, to) -> also(out, {act: :double, fd: to, from:})
+  elsif name == "posix_spawn_file_actions_addchdir_np"
+    (out, path) -> also(out, {act: :dir, path:})
+  elsif name == "posix_spawnattr_setflags" or
+      name == "posix_spawnattr_setpgroup" or
+      name == "posix_spawnattr_setsigmask" or
+      name == "posix_spawnattr_setsigdefault"
+    (_out, _x) -> 0
+  elsif name == "posix_spawn_file_actions_destroy" or
+      name == "posix_spawnattr_init" or
+      name == "posix_spawnattr_destroy"
+    (_out) -> 0
+  elsif name == "posix_spawnp"
+    spawned
+  elsif name == "waitpid"
+    fn(pid, out, options)
+      r = waited_for(pid, bit_and(options, 1) != 0)
+      if r == :running
+        0
+      else
+        v = cell_get(out)
+        raw = if r.signal.nil?
+          r.status * 256
+        else
+          r.signal
+        end
+        cell_put(out, assoc(v, :p, [raw]))
+        tsugiki::haken::let_go(r.pid)
+        r.pid
+      end
+    end
+  elsif name == "waitid"
+    fn(by, id, out, options)
+      r = waited_for(
+        if by == 0
+          -1
+        else
+          id
+        end,
+        bit_and(options, 1) != 0
+      )
+      if r != :running
+        v = cell_get(out)
+        by_signal = r.signal != nil
+        cell_put(
+          out,
+          assoc(
+            v,
+            :p,
+            append(
+              [
+                20,
+                0,
+                if by_signal
+                  2
+                else
+                  1
+                end,
+                r.pid,
+                0,
+                if by_signal
+                  r.signal
+                else
+                  r.status
+                end
+              ],
+              drop(6, v.p)
+            )
+          )
+        )
+        if bit_and(options, 32) == 0
+          tsugiki::haken::let_go(r.pid)
+        end
+      end
+      0
+    end
+  end
+end
+
+def also(out, row)
+  id = to_s(set_of(out))
+  cell_put(
+    ASKED,
+    assoc(cell_get(ASKED), id, append(get(cell_get(ASKED), id) or [], [row]))
+  )
+  0
+end
+
+def waited_for(pid, at_once)
+  look = () -> tsugiki::haken::ended_of(pid)
+  if not at_once
+    waited_outside(() -> look() != :running, (ms) -> sleep_ms(min(ms, 2)))
+  end
+  r = look()
+  if r.nil?
+    c_failed(ECHILD)
+  end
+  r
+end
+
+@doc """
+ways_of: the flags of `open` as what may be done with the file.
+
+    ways_of(1537) #=> ["writes", "makes", "empties"]
+"""
+def ways_of(flags)
+  access = bit_and(flags, 3)
+  append(
+    if access == 0
+      ["reads"]
+    elsif access == 1
+      ["writes"]
+    else
+      %w[reads writes]
+    end,
+    map(
+      (kv) -> kv[1],
+      filter(
+        (kv) -> bit_and(flags, to_int(kv[0])) != 0,
+        [%w[512 makes], %w[1024 empties], %w[8 appends], %w[2048 fresh]]
+      )
+    )
+  )
+end
+
+@doc """
+joined_up: the three streams of a child after what was asked is done in turn: the numbers they are joined to, its folder, the numbers opened on the way, and why it stopped, or 0.
+"""
+def joined_up(rows)
+  reduce(
+    fn(acc, row)
+      if acc.why != 0
+        acc
+      elsif row.act == :dir
+        assoc(acc, :dir, row.path)
+      elsif row.act == :double
+        put_end(
+          acc,
+          row.fd,
+          if row.from >= 0 and row.from < 3
+            acc.ends[row.from]
+          else
+            row.from
+          end
+        )
+      elsif row.path == "/dev/null"
+        put_end(acc, row.fd, nil)
+      else
+        r = opened(row.path, ways_of(row.flags))
+        if r[0] == 0
+          assoc(put_end(acc, row.fd, r[1]), :made, cons(r[1], acc.made))
+        else
+          assoc(acc, :why, r[0])
+        end
+      end
+    end,
+    {ends: [nil, 1, 2], dir: "", made: [], why: 0},
+    rows
+  )
+end
+
+def put_end(acc, fd, to)
+  assoc(
+    acc,
+    :ends,
+    map(
+      fn(i)
+        if i == fd
+          to
+        else
+          acc.ends[i]
+        end
+      end,
+      range(3)
+    )
+  )
+end
+
+def spawned(out, path, actions, _how, args, vars)
+  rows = if actions.v == "Some"
+    get(cell_get(ASKED), to_s(set_of(actions.p[0]))) or []
+  else
+    []
+  end
+  to = joined_up(rows)
+  r = if to.why != 0
+    [to.why, 0]
+  else
+    tsugiki::haken::sent_out(
+      path,
+      drop(1, args),
+      {
+        dir: to.dir,
+        env: map((v) -> [before_first(v, "="), after_first(v, "=")], vars),
+        ends: to.ends
+      }
+    )
+  end
+  map(shut, to.made)
+  if r[0] == 0
+    v = cell_get(out)
+    cell_put(out, assoc(v, :p, [r[1]]))
+  end
+  r[0]
 end
 
 def stream_word(name)
@@ -166,10 +411,17 @@ def signal_word(name)
     sent_here
   elsif name == "kill"
     fn(pid, sign)
-      if pid != SELF
-        missing("a signal to another program")
+      if pid == SELF
+        sent_here(sign)
+      else
+        r = tsugiki::haken::told_off(pid, sign)
+        if r.nil?
+          missing("a signal to another program")
+        elsif r != 0
+          c_failed(r)
+        end
+        0
       end
-      sent_here(sign)
     end
   elsif name == "sigprocmask"
     fn(how, set, old)
@@ -696,4 +948,53 @@ test "the machine says what it is", {kind: :integration, allow: [:process]}
   loads = cell(made("L", nil, 0, ["vals"], [[0.0, 0.0, 0.0]]))
   assert c_word("getloadavg")(loads, 3) == 3
   assert length(cell_get(loads).p[0]) == 3
+end
+
+test "a program sent out answers through a pipe and says how it ended", {
+  kind: :integration,
+  allow: %i[network process]
+}
+  words = (names) -> cell(made("W", nil, 0, ["words"], [zeros(12)]))
+  some = (v) -> made("std.Option", "Some", 1, ["value"], [v])
+  asks = words([])
+  assert c_word("posix_spawn_file_actions_init")(asks) == 0
+  [out, in_end] = piped
+  assert c_word("posix_spawn_file_actions_adddup2")(asks, in_end, 1) == 0
+  assert c_word("posix_spawn_file_actions_adddup2")(asks, 1, 2) == 0
+  assert c_word("posix_spawn_file_actions_addchdir_np")(asks, "/") == 0
+  pid = cell(made("P", nil, 0, ["value"], [0]))
+  run = fn(script)
+    c_word("posix_spawnp")(
+      pid,
+      "/bin/sh",
+      some(cell_get(asks)),
+      made("std.Option", "None", 0, [], []),
+      ["sh", "-c", script],
+      ["A=1"]
+    )
+  end
+  assert run("pwd; echo $A >&2; exit 7") == 0
+  status = cell(made("S", nil, 0, ["value"], [0]))
+  child = cell_get(pid).p[0]
+  assert c_word("waitpid")(child, status, 0) == child
+  assert cell_get(status).p[0] == 1792
+  assert shut(in_end) == 0
+  assert bytes_text(heard_from(out, 64)[1]) == "/#{line_break}1#{line_break}"
+  assert heard_from(out, 64) == [0, []]
+  assert refusal(() -> c_word("waitpid")(child, status, 0)) == ECHILD
+  assert run("sleep 60") == 0
+  other = cell_get(pid).p[0]
+  assert c_word("waitpid")(other, status, 1) == 0
+  assert c_word("kill")(-other, 9) == 0
+  c_word("waitpid")(other, status, 0)
+  assert cell_get(status).p[0] == 9
+  assert c_word("-kill")(other, 0) == -1
+  assert c_word("posix_spawnp")(
+    pid,
+    "/nowhere/at/all",
+    some(cell_get(asks)),
+    nil,
+    ["x"],
+    []
+  ) == 2
 end

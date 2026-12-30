@@ -183,7 +183,7 @@ end
 piped: the two ends of a pipe inside this program, the one to read and the one to write.
 """
 def piped()
-  line = cell({bytes: [], reads: true, writes: true})
+  line = cell({bytes: [], reads: 1, writes: 1})
   map(
     fn(side)
       numbered(
@@ -205,7 +205,7 @@ end
 
 def drawn(line, n)
   l = cell_get(line)
-  if length(l.bytes) == 0 and l.writes
+  if length(l.bytes) == 0 and l.writes > 0
     [LATER, []]
   else
     cell_put(line, assoc(l, :bytes, drop(n, l.bytes)))
@@ -216,7 +216,7 @@ end
 def filled(line, bytes)
   l = cell_get(line)
   room = PIPE_ROOM - length(l.bytes)
-  if not l.reads
+  if l.reads == 0
     [BROKEN, 0]
   elsif room == 0 and length(bytes) > 0
     [LATER, 0]
@@ -233,9 +233,9 @@ flows?: whether an end of a pipe can be read, or written when `out`, without a w
 def flows?(line, out)
   l = cell_get(line)
   if out
-    not l.reads or length(l.bytes) < PIPE_ROOM
+    l.reads == 0 or length(l.bytes) < PIPE_ROOM
   else
-    not l.writes or length(l.bytes) > 0
+    l.writes == 0 or length(l.bytes) > 0
   end
 end
 
@@ -243,9 +243,138 @@ end
 wire_of: the open socket or pipe end of a number, nil when the number is a file or nothing.
 """
 def wire_of(fd)
+  carry
   h = held(fd)
   if h != nil and (h[:wire] != nil or h[:line] != nil)
     h
+  end
+end
+
+CARRIED = cell([])
+CHUNK = 65536
+
+@doc """
+doubled: another number for the same open file or end of a pipe, for a program this one starts. An end of a pipe is shut when every number for it is.
+
+    doubled(99).nil? #=> true
+"""
+def doubled(fd)
+  h = held(fd)
+  if h != nil
+    if h[:line] != nil
+      l = cell_get(h.line)
+      cell_put(h.line, assoc(l, h.side, get(l, h.side) + 1))
+    end
+    numbered(assoc(h, :apart, true))
+  end
+end
+
+@doc """
+carried: from now on, what an open number gives goes to a wire when `way` is `:to`, and what the wire gives goes to the number when it is `:from`. The number is shut at the end. The streams 1 and 2 are this program's own, and no number at all is an empty place.
+"""
+def carried(wire, fd, way)
+  cell_put(CARRIED, append(cell_get(CARRIED), [{wire:, fd:, way:}]))
+  carry
+end
+
+@doc """
+carry: one turn over all that is carried: every byte that can move now does.
+
+    carry.nil? #=> true
+"""
+def carry()
+  rows = cell_get(CARRIED)
+  if length(rows) > 0
+    cell_put(CARRIED, [])
+    left = filter(
+      fn(row)
+        if row.way == :to
+          fed?(row)
+        else
+          drained?(row)
+        end
+      end,
+      rows
+    )
+    cell_put(CARRIED, append(left, cell_get(CARRIED)))
+  end
+  nil
+end
+
+def carried_out(row)
+  tcp_close(row.wire)
+  if row.fd != nil and row.fd > 2
+    shut(row.fd)
+  end
+  false
+end
+
+def fed?(row)
+  h = if row.fd != nil
+    held(row.fd)
+  end
+  bytes = if h.nil?
+    []
+  elsif h[:line] != nil
+    take(CHUNK, cell_get(h.line).bytes)
+  else
+    read_from(row.fd, h.at, CHUNK)[1]
+  end
+  if length(bytes) == 0
+    if h != nil and h[:line] != nil and cell_get(h.line).writes > 0
+      true
+    else
+      carried_out(row)
+    end
+  else
+    n = wired(() -> tcp_write(row.wire, bytes))
+    if n[0] != 0
+      carried_out(row)
+    elsif n[1] == 0
+      true
+    else
+      if h[:line] != nil
+        drawn(h.line, n[1])
+      else
+        keep(row.fd, assoc(h, :at, h.at + n[1]))
+      end
+      fed?(row)
+    end
+  end
+end
+
+def drained?(row)
+  h = if row.fd != nil
+    held(row.fd)
+  end
+  l = if h != nil and h[:line] != nil
+    cell_get(h.line)
+  end
+  room = if l.nil?
+    CHUNK
+  else
+    PIPE_ROOM - length(l.bytes)
+  end
+  if l != nil and l.reads == 0
+    carried_out(row)
+  elsif room == 0
+    true
+  else
+    r = wired(() -> [tcp_read(row.wire, room)])
+    if r[0] != 0 or r[1][0].nil?
+      carried_out(row)
+    elsif r[1][0] == []
+      true
+    else
+      if l != nil
+        filled(h.line, r[1][0])
+      elsif h != nil
+        write_next(row.fd, r[1][0])
+      elsif row.fd != nil
+        sent(row.fd, r[1][0])
+      end
+      drained?(row)
+    end
   end
 end
 
@@ -293,6 +422,8 @@ end
 
 @doc """
 heard_from: at most `n` bytes from a connection: none with 0 when the peer has closed, none with `LATER` when nothing is there yet.
+
+    heard_from(99, 8) #=> [BAD_FILE, []]
 """
 def heard_from(fd, n)
   h = wire_of(fd)
@@ -340,6 +471,12 @@ def there_now(fd)
 end
 
 def told_to(fd, bytes)
+  r = put_on(fd, bytes)
+  carry
+  r
+end
+
+def put_on(fd, bytes)
   h = wire_of(fd)
   if h.nil?
     [BAD_FILE, 0]
@@ -412,9 +549,9 @@ def ended?(fd, out)
   elsif h[:line] != nil
     l = cell_get(h.line)
     if out
-      not l.reads
+      l.reads == 0
     else
-      not l.writes
+      l.writes == 0
     end
   else
     h.port.nil? and not out and rested(fd, false, 0) and there_now(fd)[1] == 0
@@ -470,10 +607,18 @@ def held(fd)
 end
 
 @doc """
-open_numbers: every open number, in the order they were opened.
+open_numbers: every open number of the guest's own, in the order they were opened.
+
+    member?(99, open_numbers) #=> false
 """
 def open_numbers()
-  map(first, sort_by((kv) -> kv[0], map_entries(cell_get(OPEN).held)))
+  map(
+    first,
+    sort_by(
+      (kv) -> kv[0],
+      filter((kv) -> kv[1][:apart].nil?, map_entries(cell_get(OPEN).held))
+    )
+  )
 end
 
 def keep(fd, h)
@@ -547,9 +692,11 @@ def shut(fd)
     if h[:wire] != nil
       tcp_close(h.wire)
     elsif h[:line] != nil
-      cell_put(h.line, assoc(cell_get(h.line), h.side, false))
+      l = cell_get(h.line)
+      cell_put(h.line, assoc(l, h.side, get(l, h.side) - 1))
     end
     cell_put(OPEN, {next: t.next, held: dissoc(t.held, fd)})
+    carry
     0
   end
 end
@@ -1028,4 +1175,38 @@ test "input, random bytes and the terminal answer", {
   stdin_pop
   assert length(host_word("host_random", [4])) == 4
   assert host_word("host_tty", [9]) == false
+end
+
+test "what a pipe and a wire carry reaches the other side", {
+  kind: :integration,
+  allow: [:network]
+}
+  before = length(open_numbers)
+  door = listening("127.0.0.1:0")
+  [_code, near] = dialled("127.0.0.1:#{port_at(door[1])[1]}", 1000)
+  net_wait([[held(door[1]).wire, :read]], 1000)
+  far = tcp_accept(held(door[1]).wire)
+  [out, in_end] = piped
+  other = doubled(in_end)
+  assert drop(before, open_numbers) == [door[1], near, out, in_end]
+  carried(far, other, :from)
+  told_to(near, [1, 2, 3])
+  net_wait([[far, :read]], 1000)
+  assert heard_from(out, 8) == [0, [1, 2, 3]]
+  assert shut(in_end) == 0
+  assert heard_from(out, 8) == [LATER, []]
+  shut(near)
+  net_wait([[far, :read]], 1000)
+  assert heard_from(out, 8) == [0, []]
+  assert shut(out) == 0
+  shut(door[1])
+  assert length(open_numbers) == before
+end
+
+test "ran"
+  assert ran("/nowhere/at/all", [], "", [], false, 0)[0] == 2
+end
+
+test "given"
+  assert given(["a"]) == ["a"]
 end

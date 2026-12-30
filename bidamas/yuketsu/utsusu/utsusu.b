@@ -5296,7 +5296,11 @@ def perform(c, env, e, o)
     end
     wanted(c, key)
   elsif d.body != nil and not any?((x) -> not string?(x), d.body.parts)
-    join(d.body.parts, "")
+    if fails?(d)
+      join(d.body.parts, "")
+    else
+      "-#{join(d.body.parts, "")}"
+    end
   end
   spare = spare_layer(c, o)
   form = passed(
