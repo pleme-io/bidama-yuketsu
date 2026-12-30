@@ -169,3 +169,93 @@ pub fn ScratchU64.as_slice_mut(mut s: ScratchU64) -> [u64] { s.items }
 pub fn ScratchU32.as_slice_mut(mut s: ScratchU32) -> [u32] { s.items }
 pub fn ScratchU64.wipe(move s: ScratchU64) {}
 pub fn ScratchU32.wipe(move s: ScratchU32) {}
+
+namespace std
+
+pub fn Map.insert_str_view<V>(mut m: Map<str, V>, key: view str, move val: V) { m.insert(key, val) }
+pub fn Map.into_entries<K, V>(move m: Map<K, V>) -> Vec<(K, V)> { m.entries() }
+pub fn Map.update_or_insert<K, V>(mut m: Map<K, V>, move k: K, make: || -> V fails E, update: |mut V| -> () fails E) -> u64 fails E {
+    if m.lookup(k) is .Some(v) { update(mut v)?; m.insert(k, v) } else { m.insert(k, make()?) }
+    m.index_of_opt(k) ?? 0
+}
+pub fn Map.update_or_insert_str<V>(mut m: Map<str, V>, key: view str, make: || -> V fails E, update: |mut V| -> () fails E) -> u64 fails E {
+    Map.update_or_insert<str, V>(mut m, key, make, update)?
+}
+pub fn Map.modify<K, V>(mut m: Map<K, V>, k: K, f: |mut V| -> () fails E) -> bool fails E {
+    if m.lookup(k) is .Some(v) { f(mut v)?; m.insert(k, v); return true }
+    false
+}
+pub fn Map.index_of_opt<K, V>(m: Map<K, V>, k: K) -> Option<u64> {
+    let ks: Vec<K> = m.keys()
+    for i in 0..ks.len() { if ks[i] == k { return .Some(i) } }
+    .None
+}
+pub fn Map.index_of_str_opt<V>(m: Map<str, V>, key: str) -> Option<u64> { Map.index_of_opt<str, V>(m, key) }
+pub fn Map.pop_at<K, T>(mut m: Map<K, Vec<T>>, i: u64) -> T fails { NotFound } {
+    let v: Vec<T> = m.values_view()[i]
+    if v.len() == 0 { fail NotFound {} }
+    let item: T = v[v.len() - 1]
+    v.truncate(v.len() - 1)
+    m.insert(m.keys_view()[i], v)
+    item
+}
+pub fn Set.contains_str(s: Set<str>, key: str) -> bool { s.contains(key) }
+pub fn Set.contains_bytes(s: Set<str>, key: [u8]) -> bool { for x in s.items() { if x.as_bytes() == key { return true } }
+    false }
+pub fn Set.insert_str_view(mut s: Set<str>, key: view str) -> bool { s.insert(key) }
+pub fn Set.shift_remove<T>(mut s: Set<T>, x: T) -> bool {
+    let had: bool = s.contains(x)
+    let kept: Set<T> = Set.new<T>()
+    for y in s.items() { if y != x { kept.insert(y) } }
+    s = kept
+    had
+}
+
+pub struct OrderedMap<K, V> { rows: Map<K, V> }
+pub fn OrderedMap.new<K, V>() -> OrderedMap<K, V> { OrderedMap<K, V> { rows: Map.new<K, V>() } }
+pub fn OrderedMap.with_capacity<K, V>(n: u64) -> OrderedMap<K, V> { OrderedMap.new<K, V>() }
+pub fn OrderedMap.capacity<K, V>(m: OrderedMap<K, V>) -> u64 { m.rows.len() }
+pub fn OrderedMap.len<K, V>(m: OrderedMap<K, V>) -> u64 { m.rows.len() }
+pub fn OrderedMap.is_empty<K, V>(m: OrderedMap<K, V>) -> bool { m.rows.is_empty() }
+pub fn OrderedMap.clear<K, V>(mut m: OrderedMap<K, V>) { m.rows.clear() }
+pub fn OrderedMap.contains<K, V>(m: OrderedMap<K, V>, k: K) -> bool { m.rows.contains(k) }
+pub fn OrderedMap.get<K, V>(m: OrderedMap<K, V>, k: K) -> V fails { NotFound } { m.rows.get(k)? }
+pub fn OrderedMap.get_cloned<K, V>(m: OrderedMap<K, V>, k: K) -> Option<V> { m.rows.lookup(k) }
+pub fn OrderedMap.get_view<K, V>(m: OrderedMap<K, V>, k: K) -> Option<V> { m.rows.lookup(k) }
+pub fn OrderedMap.insert<K, V>(mut m: OrderedMap<K, V>, move k: K, move v: V) { m.rows.insert(k, v) }
+pub fn OrderedMap.replace<K, V>(mut m: OrderedMap<K, V>, move k: K, move v: V) -> Option<V> {
+    let old: Option<V> = m.rows.lookup(k)
+    m.rows.insert(k, v)
+    old
+}
+pub fn OrderedMap.remove<K, V>(mut m: OrderedMap<K, V>, k: K) -> Option<V> {
+    let rows: Map<K, V> = m.rows
+    let old: Option<V> = Map.shift_remove<K, V>(mut rows, k)
+    m.rows = rows
+    old
+}
+pub fn OrderedMap.keys<K, V>(m: OrderedMap<K, V>) -> Vec<K> { m.rows.keys() }
+pub fn OrderedMap.values<K, V>(m: OrderedMap<K, V>) -> Vec<V> { m.rows.values() }
+pub fn OrderedMap.entries<K, V>(m: OrderedMap<K, V>) -> Vec<(K, V)> { m.rows.entries() }
+pub fn OrderedMap.into_entries<K, V>(move m: OrderedMap<K, V>) -> Vec<(K, V)> { m.rows.entries() }
+pub fn OrderedMap.for_each<K, V>(m: OrderedMap<K, V>, f: |K, V| -> () fails E) fails E { for (k, v) in m.rows.entries() { f(k, v)? } }
+pub fn OrderedMap.for_each_mut<K, V>(mut m: OrderedMap<K, V>, f: |K, mut V| -> () fails E) fails E {
+    for (k, v) in m.rows.entries() {
+        let w: V = v
+        f(k, mut w)?
+        m.rows.insert(k, w)
+    }
+}
+pub fn OrderedMap.at_index<K, V>(m: OrderedMap<K, V>, i: u64) -> (K, V) fails { NotFound } {
+    if i >= m.rows.len() { fail NotFound {} }
+    m.rows.entries()[i]
+}
+pub fn OrderedMap.key_at<K, V>(m: OrderedMap<K, V>, i: u64) -> K fails { NotFound } { OrderedMap.at_index<K, V>(m, i)?.0 }
+pub fn OrderedMap.value_at<K, V>(m: OrderedMap<K, V>, i: u64) -> V fails { NotFound } { OrderedMap.at_index<K, V>(m, i)?.1 }
+pub fn OrderedMap.key_view_at<K, V>(m: OrderedMap<K, V>, i: u64) -> Option<K> { if i < m.rows.len() { .Some(m.rows.keys()[i]) } else { .None } }
+pub fn OrderedMap.value_view_at<K, V>(m: OrderedMap<K, V>, i: u64) -> Option<V> { if i < m.rows.len() { .Some(m.rows.values()[i]) } else { .None } }
+impl<K, V> std.Default for OrderedMap<K, V> { fn default() -> Self { OrderedMap.new<K, V>() } }
+impl<K: std.Eq, V: std.Eq> std.Eq for OrderedMap<K, V> { fn eq(a: Self, b: Self) -> bool { a.rows.entries() == b.rows.entries() } }
+impl<K: std.Show, V: std.Show> std.Show for OrderedMap<K, V> {
+    fn show(m: Self, mut s: str) { std.Show.show(m.rows, mut s) }
+}

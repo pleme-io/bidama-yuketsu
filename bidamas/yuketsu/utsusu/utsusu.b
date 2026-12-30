@@ -896,6 +896,29 @@ def field_read(c, o, name)
     [call_rt("length-of", [o[0]]), U64]
   elsif member?(name, STORES) and o[1] != nil and o[1].n == "Vec"
     o
+  elsif name == "map" and o[1] != nil and o[1].n == "Set"
+    x = fresh(c, "k")
+    [
+      [sym("map"), fun_of([x], [sym("list"), x, nil]), o[0]],
+      ty("Map", [arg(o[1], 0), UNIT])
+    ]
+  elsif member?(name, %w[keys values]) and o[1] != nil and o[1].n == "Map"
+    [
+      call_rt("map-word", [name, o[0], list_of([])]),
+      ty(
+        "Vec",
+        [
+          arg(
+            o[1],
+            if name == "keys"
+              0
+            else
+              1
+            end
+          )
+        ]
+      )
+    ]
   else
     [call_rt("field-of", [o[0], name]), field_type(c, o[1], name)]
   end

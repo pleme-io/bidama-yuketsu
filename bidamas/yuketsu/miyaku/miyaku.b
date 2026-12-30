@@ -975,6 +975,20 @@ def rank(o)
   o.o - 1
 end
 
+@doc """
+filled_hole: a list without the item at `i`, whose place the last one takes, as Blood's maps and sets remove.
+
+    filled_hole([1, 2, 3], 0) #=> [3, 2]
+"""
+def filled_hole(xs, i)
+  n = length(xs) - 1
+  if i == n
+    take(n, xs)
+  else
+    with_index(take(n, xs), i, xs[n])
+  end
+end
+
 def set_edit(name, xs, args)
   a = first(args)
   if name == "insert"
@@ -987,7 +1001,12 @@ def set_edit(name, xs, args)
       not member?(a, xs)
     ]
   elsif name == "remove"
-    [filter((x) -> x != a, xs), member?(a, xs)]
+    i = seat(a, xs)
+    if i.nil?
+      [xs, false]
+    else
+      [filled_hole(xs, i), true]
+    end
   else
     [[], nil]
   end
@@ -1417,7 +1436,7 @@ def map_edit(name, m, args)
     if i.nil?
       [m, NONE]
     else
-      [removed(m, i), some_of(m[i][1])]
+      [filled_hole(m, i), some_of(m[i][1])]
     end
   elsif name == "clear"
     [[], nil]
