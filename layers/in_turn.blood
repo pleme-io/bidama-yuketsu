@@ -191,13 +191,7 @@ pub fn std.sys.ignore_sigpipe_scoped() -> std.sys.SigpipeGuard { std.sys.Sigpipe
 
 namespace std.os
 
-fn host_read(path: str) -> (i32, Vec<u8>) = @intrinsic("host_read")
 fn host_arg(i: u64) -> (bool, str) = @intrinsic("host_arg")
-pub fn read_stdin(mut into: std.bytes.Bytes) fails { std.os.Errno } {
-    let (code, bytes) = host_read("/dev/stdin")
-    if code != 0 { fail std.os.Errno { code } }
-    into.push_bytes(bytes)
-}
 pub fn self_path() -> str fails { std.os.Errno } {
     let (_, path) = host_arg(0u64)
     path
@@ -259,20 +253,6 @@ pub fn with_box_mut<T, R>(raw: u64, f: |mut T| -> R) -> R requires slot_state(ra
     f(mut v)
 }
 
-namespace std.os
-
-fn host_make_dir(path: str) -> i32 = @intrinsic("host_make_dir")
-fn host_remove(path: str) -> i32 = @intrinsic("host_remove")
-fn host_checked(code: i32) fails { std.os.Errno } { if code != 0 { fail std.os.Errno { code } } }
-pub fn mkdir(path: str, mode: u32) fails { std.os.Errno } { host_checked(host_make_dir(path))? }
-pub fn read_file(path: str, mut into: std.bytes.Bytes) fails { std.os.Errno } {
-    let (code, bytes) = host_read(path)
-    host_checked(code)?
-    into.push_bytes(bytes)
-}
-fn host_make_dirs(path: str) -> i32 = @intrinsic("host_make_dirs")
-pub fn mkdir_all(path: str) fails { std.os.Errno } { host_checked(host_make_dirs(path))? }
-
 namespace std
 
 fn host_run(program: str, args: Vec<str>, dir: str, vars: Vec<str>, alone: bool, limit_ms: u64) -> (i32, i32, bool, str, str) = @intrinsic("host_run")
@@ -293,11 +273,3 @@ fn run_child(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         elapsed_ms: (std.rt.monotonic_ns() - start) / 1000000u64,
     }
 }
-
-namespace std.os
-
-fn host_remove_tree(path: str) -> i32 = @intrinsic("host_remove_tree")
-fn host_cwd() -> str = @intrinsic("host_cwd")
-pub fn rmdir(path: str) fails { std.os.Errno } { host_checked(host_remove(path))? }
-pub fn remove_all(path: str) fails { std.os.Errno } { host_checked(host_remove_tree(path))? }
-pub fn std.sys.cwd() -> str fails { std.sys.IoError } { host_cwd() }

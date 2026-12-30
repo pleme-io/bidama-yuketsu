@@ -234,3 +234,383 @@ pub fn std.rt.cell_load_at<T>(addr: u64) -> T = @intrinsic("turn_load")
 pub fn std.rt.cell_store_at<T>(addr: u64, move val: T) = @intrinsic("turn_store")
 pub fn cell_alloc_aligned(bytes: u64, align: u64) -> u64 { room() }
 pub fn cell_free_aligned(cell: u64, align: u64) { free_room(cell) }
+
+namespace std.sys
+
+fn host_status(path: str) -> (i32, u8, u64, i64) = @intrinsic("host_status")
+fn host_stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+    let (code, kind, len, at) = host_status(path)
+    host_checked(code, path)?
+    std.sys.Stat {
+        kind: if kind == 1u8 { std.sys.FileKind.Dir } else { std.sys.FileKind.File },
+        len,
+        modified: std.time.Timestamp { ns: at },
+        inode: 0,
+    }
+}
+fn host_os(path: std.path.OsPath) -> str { std.path.OsPath.to_str_lossy(path) }
+fn host_within(at: u64, len: u64) fails { std.sys.IoError } {
+    if at > std.sys.MAX_FILE_LEN || len > std.sys.MAX_FILE_LEN - at { fail std.sys.io(std.sys.IoKind.Invalid, "") }
+}
+fn host_flow(fd: i32, out: bool) fails { std.sys.IoError } { net_ready(fd, out)? }
+fn host_net_live(fd: i32) -> bool = @intrinsic("host_net_live")
+fn host_text(bytes: [u8]) -> str = @intrinsic("str_from_utf8_unchecked")
+fn host_list(path: str) -> (i32, Vec<str>) = @intrinsic("host_list")
+fn host_rename(from: str, to: str) -> i32 = @intrinsic("host_rename")
+fn host_truncate(fd: i32, n: u64) -> i32 = @intrinsic("host_truncate")
+fn host_write_at(fd: i32, at: u64, bytes: [u8]) -> i32 = @intrinsic("host_write_at")
+fn host_write_next(fd: i32, bytes: [u8]) -> i32 = @intrinsic("host_write_next")
+fn host_read_at(fd: i32, at: u64, n: u64) -> (i32, Vec<u8>) = @intrinsic("host_read_at")
+fn host_read_next(fd: i32, n: u64) -> (i32, Vec<u8>) = @intrinsic("host_read_next")
+fn host_path(fd: i32) -> str = @intrinsic("host_path")
+fn host_open(path: str, how: std.sys.OpenHow) -> (i32, i32) = @intrinsic("host_open")
+fn host_write(path: str, bytes: [u8]) -> i32 = @intrinsic("host_write")
+fn host_exists(path: str) -> (i32, bool) = @intrinsic("host_exists")
+
+pub layer std.sys.SystemFs: std.sys.Fs {
+    fn read(path: str) -> std.Vec<u8> fails { std.sys.IoError } {
+        let (code, bytes) = host_read(path)
+        host_checked(code, path)?
+        bytes
+    }
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let (code, bytes) = host_read(path)
+        host_checked(code, path)?
+        into.push_bytes(bytes)
+    }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        let (code, bytes) = host_read(path)
+        host_checked(code, path)?
+        std.text.from_utf8(bytes)?
+    }
+    fn write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError } { host_checked(host_write(path, bytes), path)? }
+    fn list(dir: str) -> std.Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        let (code, names) = host_list(dir)
+        host_checked(code, dir)?
+        let out: Vec<std.sys.DirEntry> = []
+        for name in names {
+            let kind = try { host_stat("${dir}/${name}")?.kind } catch { std.sys.IoError { .. } => std.sys.FileKind.Other }
+            out.push(std.sys.DirEntry { name: name.clone(), kind, hidden: name.starts_with(".") })
+        }
+        out.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering { a.name.cmp(b.name) })
+        out
+    }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { host_stat(path)? }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { host_stat(host_path(fd.raw))? }
+    fn remove(path: str) fails { std.sys.IoError } { host_checked(host_remove(path), path)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { host_checked(host_rename(from, to), from)? }
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        if path.len == 0 { fail std.sys.io(std.sys.IoKind.NotFound, path) }
+        std.path.normalize(if path.starts_with("/") { path } else { "${host_cwd()}/${path}" })
+    }
+    fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } { host_checked(host_make_dir(path), path)? }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { host_exists(path).1 }
+    fn make_dir_all(path: str) fails { std.sys.IoError } { host_checked(host_make_dirs(path), path)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { host_checked(host_remove_tree(path), path)? }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        let (code, raw) = host_open(path, how)
+        host_checked(code, path)?
+        std.os.from_raw(raw)
+    }
+    fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if host_net_live(fd.raw) { host_flow(fd.raw, false)? }
+        let (code, bytes) = host_read_next(fd.raw, 65536)
+        net_checked(code, "")?
+        into.push_bytes(bytes)
+        bytes.len()
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if !host_net_live(fd.raw) { return host_checked(host_write_next(fd.raw, bytes), "")? }
+        let from: u64 = 0
+        while from < bytes.len {
+            host_flow(fd.raw, true)?
+            let (code, n) = host_net_write(fd.raw, net_piece(bytes, from))
+            net_checked(code, "")?
+            from += n
+        }
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {}
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {}
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { host_stat(host_path(fd.raw))?.len }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        host_within(at, len)?
+        let (code, bytes) = host_read_at(fd.raw, at, len)
+        host_checked(code, "")?
+        into.push_bytes(bytes)
+        bytes.len()
+    }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        host_within(at, bytes.len)?
+        host_checked(host_write_at(fd.raw, at, bytes), "")?
+        bytes.len()
+    }
+    fn native_fd(fd: std.os.Fd) -> std.Option<std.sys.NativeFileFd> { std.Option.Some { value: std.sys.NativeFileFd { inner: fd.borrow() } } }
+    fn temp_seed(leaf: str) -> (i32, u64) { (std.os.current_pid().to_i32(), host_now()) }
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } { host_checked(host_truncate(fd.raw, len), "")? }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { host_checked(host_close(fd.raw), "")? }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let (code, raw) = host_open(host_os(path), how)
+        host_checked(code, host_os(path))?
+        std.os.from_raw(raw)
+    }
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let (code, bytes) = host_read(host_os(path))
+        host_checked(code, host_os(path))?
+        into.push_bytes(bytes)
+    }
+    fn write_os(path: std.path.OsPath, bytes: std.Vec<u8>) fails { std.sys.IoError } {
+        host_checked(host_write(host_os(path), bytes), host_os(path))?
+    }
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { host_stat(host_os(path))? }
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { host_stat(host_os(path))? }
+    fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } { host_exists(host_os(path)).1 }
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } { host_checked(host_remove(host_os(path)), host_os(path))? }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        host_checked(host_rename(host_os(from), host_os(to)), host_os(from))?
+    }
+    fn create_dir_mode_os(path: std.path.OsPath, mode: u32) fails { std.sys.IoError } {
+        host_checked(host_make_dir(host_os(path)), host_os(path))?
+    }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {}
+}
+
+namespace std.os
+
+fn host_ok(code: i32) -> i32 fails { Errno } { if code != 0 { fail Errno { code } }; 0i32 }
+fn host_ways(flags: i32) -> Vec<str> {
+    let ways: Vec<str> = []
+    let access = flags & 3
+    if access != O_WRONLY { ways.push("reads") }
+    if access != O_RDONLY { ways.push("writes") }
+    if flags & O_CREAT != 0 { ways.push("makes") }
+    if flags & O_EXCL != 0 { ways.push("fresh") }
+    if flags & O_TRUNC != 0 { ways.push("empties") }
+    if flags & O_APPEND != 0 { ways.push("appends") }
+    ways
+}
+fn host_opened(path: str, ways: Vec<str>) -> (i32, i32) = @intrinsic("host_opened")
+fn host_seek(fd: i32, by: i64, whence: i32) -> (i32, i64) = @intrinsic("host_seek")
+fn host_raw(path: str, flags: i32) -> i32 fails { Errno } {
+    let (code, raw) = host_opened(path, host_ways(flags))
+    host_ok(code)?
+    if flags & o_directory() != 0 {
+        let (_, kind, _, _) = std.sys.host_status(path)
+        if kind != 1u8 { let _ = std.sys.host_close(raw); fail Errno { code: ENOTDIR } }
+    }
+    raw
+}
+fn host_beside(dir: i32, name: str) -> str fails { Errno } {
+    if name.len == 0 { fail Errno { code: ENOENT } }
+    if dir == AT_FDCWD || name.starts_with("/") { return name }
+    let root = std.sys.host_path(dir)
+    if root.len == 0 { fail Errno { code: EBADF } }
+    let (_, kind, _, _) = std.sys.host_status(root)
+    if kind != 1u8 { fail Errno { code: ENOTDIR } }
+    "${root}/${name}"
+}
+fn host_name(name: std.ffi.CStr) -> str fails { Errno } {
+    try { name.to_str()? } catch { std.Malformed { .. } => fail Errno { code: EINVAL } }
+}
+fn host_fill(mut buf: [u8], bytes: Vec<u8>) -> i64 {
+    for i in 0..bytes.len() { buf[i] = bytes[i] }
+    bytes.len().to_i64()
+}
+fn host_stated(path: str, mut st: std.sys.CStat) -> i32 fails { Errno } {
+    let (code, kind, len, at) = std.sys.host_status(path)
+    host_ok(code)?
+    let mode: u16 = if kind == 1u8 { 16384u16 } else { 32768u16 }
+    st = std.sys.stat_of(mode, len.to_i64())
+    let n = std.sys.stat_layout()
+    st.words[n.mtime_at] = at / 1000000000
+    st.words[n.mtime_at + 1] = at % 1000000000
+    0i32
+}
+fn host_live(fd: i32) -> bool = @intrinsic("host_net_live")
+fn host_rest(fd: i32, out: bool) fails { Errno } {
+    if !std.sys.host_net_waits(fd) { return }
+    if std.sys.turn_outside(|| std.sys.host_net_rest(fd, out, 0), |ms| std.sys.host_net_rest(fd, out, ms)) != 0 { fail Errno { code: ECANCELED } }
+}
+fn host_flowed(fd: i32, buf: [u8]) -> i64 fails { Errno } {
+    host_rest(fd, true)?
+    let (code, n) = std.sys.host_net_write(fd, buf)
+    host_ok(if code == -1 { EAGAIN } else { code })?
+    n.to_i64()
+}
+fn host_read(fd: i32, mut buf: [u8]) -> i64 fails { Errno } {
+    if host_live(fd) { host_rest(fd, false)? }
+    let (code, bytes) = std.sys.host_read_next(fd, buf.len())
+    host_ok(if code == -1 { EAGAIN } else { code })?
+    host_fill(mut buf, bytes)
+}
+fn host_pread(fd: i32, mut buf: [u8], offset: i64) -> i64 fails { Errno } {
+    if offset < 0 { fail Errno { code: EINVAL } }
+    let (code, bytes) = std.sys.host_read_at(fd, offset.to_u64(), buf.len())
+    host_ok(code)?
+    host_fill(mut buf, bytes)
+}
+fn host_write(fd: i32, buf: [u8]) -> i64 fails { Errno } {
+    if host_live(fd) { return host_flowed(fd, buf)? }
+    host_ok(if fd == 1 || fd == 2 { std.sys.host_put(fd, buf) } else { std.sys.host_write_next(fd, buf) })?
+    buf.len().to_i64()
+}
+fn host_fstat(fd: i32, mut st: std.sys.CStat) -> i32 fails { Errno } {
+    let path = std.sys.host_path(fd)
+    if path.len == 0 { fail Errno { code: EBADF } }
+    host_stated(path, mut st)?
+}
+fn host_allowed(fd: i32) -> (i32, i32) = @intrinsic("host_allowed")
+fn host_entry(fd: i32) -> (i32, bool, str, u8) = @intrinsic("host_entry")
+fn host_byte(at: u64, off: u64) -> u8 = @intrinsic("rt_load_u8")
+fn host_cpath(path: RawCPath) -> str fails { Errno } {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while host_byte(path.addr, i) != 0u8 { bytes.push(host_byte(path.addr, i)); i += 1 }
+    try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => fail Errno { code: EINVAL } }
+}
+fn host_under(dir: i32, path: RawCPath) -> str fails { Errno } { host_beside(dir, host_cpath(path)?)? }
+fn host_entries(fd: i32, mut buf: [u8]) -> i64 fails { Errno } {
+    let l = std.sys.dirent_layout()
+    let used: u64 = 0
+    while true {
+        let (code, there, name, kind) = host_entry(fd)
+        host_ok(code)?
+        if !there { break }
+        let size = (l.name_at + name.len + 1 + 7) / 8 * 8
+        if used + size > buf.len() {
+            if used == 0 { fail Errno { code: EINVAL } }
+            break
+        }
+        for i in used..used + size { buf[i] = 0u8 }
+        buf[used] = 1u8
+        buf[used + l.rec_at] = (size & 255).to_u8()
+        buf[used + l.rec_at + 1] = (size >> 8).to_u8()
+        match l.namlen_at {
+            .Some(at) => { buf[used + at] = (name.len & 255).to_u8(); buf[used + at + 1] = (name.len >> 8).to_u8() }
+            .None => {}
+        }
+        buf[used + l.type_at] = if kind == 1u8 { 4u8 } else { 8u8 }
+        let from = used + l.name_at
+        let bytes = name.as_bytes()
+        for i in 0..bytes.len() { buf[from + i] = bytes[i] }
+        used += size
+        let _ = host_seek(fd, 1i64, SEEK_CUR)
+    }
+    used.to_i64()
+}
+fn host_fcntl(fd: i32, cmd: i32, arg: i32) -> i32 fails { Errno } {
+    let (code, can) = host_allowed(fd)
+    host_ok(code)?
+    if cmd == F_GETFL {
+        let access = if can & 3 == 3 { O_RDWR } else if can & 2 != 0 { O_WRONLY } else { O_RDONLY }
+        return access | (if can & 4 != 0 { O_APPEND } else { 0i32 }) | (if std.sys.host_net_waits(fd) { 0i32 } else { O_NONBLOCK })
+    }
+    if cmd == F_SETFL && host_live(fd) { return host_ok(std.sys.host_net_patient(fd, arg & O_NONBLOCK == 0))? }
+    if cmd == 1 { return FD_CLOEXEC }
+    if cmd == F_SETFD || cmd == F_FULLFSYNC || cmd == F_BARRIERFSYNC { return 0i32 }
+    fail Errno { code: ENOTSUP }
+}
+fn host_unlinked(path: str, folder: bool) -> i32 fails { Errno } {
+    let (code, kind, _, _) = std.sys.host_status(path)
+    host_ok(code)?
+    if folder && kind != 1u8 { fail Errno { code: ENOTDIR } }
+    if !folder && kind == 1u8 { fail Errno { code: if linux() { EISDIR } else { EPERM } } }
+    host_ok(std.sys.host_remove(path))?
+}
+
+pub layer FdAtSys.Host: FdAtSys {
+    fn open(path: str, flags: i32, mode: u32) -> i32 fails { Errno } { host_raw(path, flags)? }
+    fn openat(dirfd: i32, name: std.ffi.CStr, flags: i32, mode: u32) -> i32 fails { Errno } {
+        host_raw(host_beside(dirfd, host_name(name)?)?, flags)?
+    }
+    fn close(fd: i32) -> i32 fails { Errno } { host_ok(std.sys.host_close(fd))? }
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { Errno } { host_read(fd, mut buf)? }
+    fn pread(fd: i32, mut buf: [u8], offset: i64) -> i64 fails { Errno } { host_pread(fd, mut buf, offset)? }
+    fn write(fd: i32, buf: [u8]) -> i64 fails { Errno } { host_write(fd, buf)? }
+    fn pwrite(fd: i32, buf: [u8], offset: i64) -> i64 fails { Errno } {
+        if offset < 0 { fail Errno { code: EINVAL } }
+        host_ok(std.sys.host_write_at(fd, offset.to_u64(), buf))?
+        buf.len().to_i64()
+    }
+    fn lseek(fd: i32, offset: i64, whence: i32) -> i64 fails { Errno } {
+        let (code, at) = host_seek(fd, offset, whence)
+        host_ok(code)?
+        at
+    }
+    fn stat(path: str, mut st: std.sys.CStat) -> i32 fails { Errno } { host_stated(path, mut st)? }
+    fn fstat(fd: i32, mut st: std.sys.CStat) -> i32 fails { Errno } { host_fstat(fd, mut st)? }
+    fn fstatat(dirfd: i32, name: std.ffi.CStr, mut st: std.sys.CStat, flags: i32) -> i32 fails { Errno } {
+        host_stated(host_beside(dirfd, host_name(name)?)?, mut st)?
+    }
+    fn getdirentries(fd: i32, mut buf: [u8], mut base: std.sys.DirSeek) -> i64 fails { Errno } { host_entries(fd, mut buf)? }
+    fn getdents64_sys(nr: i64, fd: i64, mut buf: [u8], count: u64) -> i64 fails { Errno } { host_entries(fd.to_i32(), mut buf)? }
+    fn openat_cpath(dirfd: i32, path: RawCPath, flags: i32, mode: u32) -> i32 fails { Errno } { host_raw(host_under(dirfd, path)?, flags)? }
+    fn mkdirat_cpath(dirfd: i32, path: RawCPath, mode: u32) -> i32 fails { Errno } { host_ok(std.sys.host_make_dir(host_under(dirfd, path)?))? }
+    fn fstatat_cpath(dirfd: i32, path: RawCPath, mut st: std.sys.CStat, flags: i32) -> i32 fails { Errno } {
+        host_stated(host_under(dirfd, path)?, mut st)?
+    }
+    fn unlinkat_cpath(dirfd: i32, path: RawCPath, flags: i32) -> i32 fails { Errno } {
+        host_unlinked(host_under(dirfd, path)?, flags & AT_REMOVEDIR != 0)?
+    }
+    fn renameat_cpath(olddir: i32, oldpath: RawCPath, newdir: i32, newpath: RawCPath) -> i32 fails { Errno } {
+        host_ok(std.sys.host_rename(host_under(olddir, oldpath)?, host_under(newdir, newpath)?))?
+    }
+    fn getrlimit(resource: i32, mut rlim: RlimitBuf) -> i32 fails { Errno } {
+        rlim.cur = 9223372036854775807u64
+        rlim.max = 9223372036854775807u64
+        0i32
+    }
+}
+
+pub layer Libc.Host: Libc {
+    fn open(path: str, flags: i32, mode: u32) -> i32 fails { Errno } { host_raw(path, flags)? }
+    fn open_cstr(path: std.ffi.CStr, flags: i32, mode: u32) -> i32 fails { Errno } { host_raw(host_name(path)?, flags)? }
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { Errno } { host_read(fd, mut buf)? }
+    fn pread(fd: i32, mut buf: [u8], offset: i64) -> i64 fails { Errno } { host_pread(fd, mut buf, offset)? }
+    fn write(fd: i32, buf: [u8]) -> i64 fails { Errno } { host_write(fd, buf)? }
+    fn fstat(fd: i32, mut st: std.sys.CStat) -> i32 fails { Errno } { host_fstat(fd, mut st)? }
+    fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32 fails { Errno } { host_fcntl(fd, cmd, arg)? }
+    fn fsync(fd: i32) -> i32 fails { Errno } { 0i32 }
+    fn fdatasync(fd: i32) -> i32 fails { Errno } { 0i32 }
+    fn unlink(path: str) -> i32 fails { Errno } { host_unlinked(path, false)? }
+    fn unlink_cstr(path: std.ffi.CStr) -> i32 fails { Errno } { host_unlinked(host_name(path)?, false)? }
+    fn rename(from: str, to: str) -> i32 fails { Errno } { host_ok(std.sys.host_rename(from, to))? }
+    fn rename_cstr(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 fails { Errno } {
+        host_ok(std.sys.host_rename(host_name(from)?, host_name(to)?))?
+    }
+}
+
+pub layer std.sys.FsSys.Host: std.sys.FsSys {
+    fn mkdir(path: str, mode: u32) -> i32 fails { Errno } { host_ok(std.sys.host_make_dir(path))? }
+    fn rmdir(path: str) -> i32 fails { Errno } { host_unlinked(path, true)? }
+    fn lstat(path: str, mut st: std.sys.CStat) -> i32 fails { Errno } { host_stated(path, mut st)? }
+    fn getdirentries(fd: i32, mut buf: [u8], mut base: std.sys.DirSeek) -> i64 fails { Errno } { host_entries(fd, mut buf)? }
+    fn ftruncate(fd: i32, len: i64) -> i32 fails { Errno } {
+        if len < 0 { fail Errno { code: EINVAL } }
+        host_ok(std.sys.host_truncate(fd, len.to_u64()))?
+    }
+}
+
+namespace std.os
+
+fn host_whole(path: str) -> (i32, Vec<u8>) = @intrinsic("host_read")
+pub fn read_stdin(mut into: std.bytes.Bytes) fails { std.os.Errno } {
+    let (code, bytes) = host_whole("/dev/stdin")
+    if code != 0 { fail std.os.Errno { code } }
+    into.push_bytes(bytes)
+}
+fn host_make_dir(path: str) -> i32 = @intrinsic("host_make_dir")
+fn host_remove(path: str) -> i32 = @intrinsic("host_remove")
+fn host_checked(code: i32) fails { std.os.Errno } { if code != 0 { fail std.os.Errno { code } } }
+pub fn mkdir(path: str, mode: u32) fails { std.os.Errno } { host_checked(host_make_dir(path))? }
+pub fn read_file(path: str, mut into: std.bytes.Bytes) fails { std.os.Errno } {
+    let (code, bytes) = host_whole(path)
+    host_checked(code)?
+    into.push_bytes(bytes)
+}
+fn host_make_dirs(path: str) -> i32 = @intrinsic("host_make_dirs")
+pub fn mkdir_all(path: str) fails { std.os.Errno } { host_checked(host_make_dirs(path))? }
+fn host_remove_tree(path: str) -> i32 = @intrinsic("host_remove_tree")
+fn host_cwd() -> str = @intrinsic("host_cwd")
+pub fn rmdir(path: str) fails { std.os.Errno } { host_checked(host_remove(path))? }
+pub fn remove_all(path: str) fails { std.os.Errno } { host_checked(host_remove_tree(path))? }
+pub fn std.sys.cwd() -> str fails { std.sys.IoError } { host_cwd() }

@@ -16,21 +16,35 @@ use(
   %i[
     LATER
     SELF
+    allowed
     cut_to
+    doubled
     ended?
+    entry
+    folder_made
+    gone
     heard_from
     held
+    keep
     opened
     patient
     patient?
     piped
+    read_from
+    read_next
     rested
+    sent
     shut
     sought
+    there_now
     told_to
+    wired
+    write_next
+    write_over
   ]
 )
 
+use("yuketsu/jiban", [:text_at])
 use("yuketsu/junban", [:waited_outside])
 use("yuketsu/miyaku", [:made])
 
@@ -76,6 +90,8 @@ def c_word(name)
   else
     stream_word(name) or
       signal_word(name) or
+      file_word(name) or
+      path_word(name) or
       child_word(name) or
       machine_word(name)
   end
@@ -92,6 +108,561 @@ end
 
 def drop_first(name)
   replace(name, "-", "")
+end
+
+UMASK = cell(18)
+ALL = 9_223_372_036_854_775_807
+FLOCKS = cell([])
+
+NAMED_TYPES = {
+  file: 32768,
+  dir: 16384,
+  link: 40960,
+  pipe: 4096,
+  socket: 49152,
+  char_device: 8192,
+  block_device: 24576
+}
+
+@doc """
+sure: the value of an answer that starts with an error number, or that error raised as C's.
+"""
+def sure(code)
+  if code != 0
+    c_failed(code)
+  end
+  0
+end
+
+@doc """
+status_or: what the machine keeps about a path, or its error raised as C's.
+"""
+def status_or(path, follow)
+  r = wired(() -> file_status(path, follow))
+  sure(r[0])
+  r[1]
+end
+
+@doc """
+told_by: a small program of the machine that changes a path: 0, or `code` as C's error when it refuses.
+"""
+def told_by(code, *words)
+  if not exec_ok?(*words)
+    c_failed(code)
+  end
+  0
+end
+
+@doc """
+text_path: a path as text, from a text of Blood's or from the address of a C string; an empty one, one with a zero inside or one that is not UTF-8 is C's error.
+
+    text_path("/a/b") #=> "/a/b"
+"""
+def text_path(path)
+  text = if string?(path)
+    path
+  else
+    text_at(path.p[0])
+  end
+  if text.nil?
+    c_failed(92)
+  elsif text == ""
+    c_failed(2)
+  elsif contains?(text, "\u{0}")
+    c_failed(22)
+  end
+  text
+end
+
+def beside(fd, path)
+  text = text_path(path)
+  if starts_with?(text, "/") or fd == -2
+    text
+  elsif held(fd).nil?
+    c_failed(9)
+  elsif file_status(held(fd).path).kind != :dir
+    c_failed(20)
+  else
+    "#{held(fd).path}/#{text}"
+  end
+end
+
+@doc """
+stat_words: a file's status as Darwin's `struct stat`, in words of 64 bits.
+
+    first(stat_words({device: 1, kind: :file, mode: 420, links: 1})) #=> 424016351330305
+"""
+def stat_words(s)
+  part = (k) -> get(s, k) or 0
+  times = retsu::flat_map(
+    %i[accessed modified changed modified],
+    fn(k)
+      ns = part(k)
+      [floor(ns / 1_000_000_000), ns % 1_000_000_000]
+    end
+  )
+  append(
+    [
+      part(:device) +
+        (get(NAMED_TYPES, s.kind) + part(:mode)) * 4_294_967_296 +
+        part(:links) * 281_474_976_710_656,
+      part(:inode),
+      part(:owner) + part(:group) * 4_294_967_296,
+      0
+    ],
+    append(
+      times,
+      [part(:size), floor((part(:size) + 511) / 512), 4096, 0, 0, 0]
+    )
+  )
+end
+
+def stat_put(out, s)
+  v = cell_get(out)
+  words = stat_words(s)
+  cell_put(out, assoc(v, :p, [append(words, drop(length(words), v.p[0]))]))
+  0
+end
+
+def fd_status(fd)
+  h = held(fd)
+  if h.nil? and (fd < 0 or fd > 2)
+    c_failed(9)
+  elsif h.nil?
+    {kind: :char_device, mode: 400}
+  elsif h[:line] != nil
+    {kind: :pipe, mode: 384, size: there_now(fd)[1]}
+  elsif h[:wire] != nil
+    {kind: :socket, mode: 438}
+  else
+    status_or(h.path, true)
+  end
+end
+
+@doc """
+with_mode: give what was just made its permission bits, when the machine would not have.
+"""
+def with_mode(path, mode, plain)
+  wants = bit_and(mode, bit_not(cell_get(UMASK)))
+  if wants != plain
+    told_by(1, "/bin/chmod", octal(wants), path)
+  end
+  0
+end
+
+@doc """
+octal: a number in base 8.
+
+    octal(420) #=> "644"
+"""
+def octal(n)
+  if n < 8
+    to_s(n)
+  else
+    "#{octal(floor(n / 8))}#{n % 8}"
+  end
+end
+
+def c_open(path, flags, *mode)
+  if bit_and(flags, 256) != 0 and
+      wired(() -> file_status(path, false).kind)[1] == :link
+    c_failed(62)
+  end
+  there = path_exists(path)
+  if there
+    kind = file_status(path).kind
+    if bit_and(flags, 1_048_576) != 0 and kind != :dir
+      c_failed(20)
+    elsif kind == :pipe and bit_and(flags, 7) == 5
+      c_failed(6)
+    elsif kind == :pipe and bit_and(flags, 7) != 4
+      missing("a wait on a pipe that has a name")
+    end
+  end
+  r = opened(path, ways_of(flags))
+  sure(r[0])
+  if not there and length(mode) > 0
+    with_mode(path, mode[0], 420)
+  end
+  r[1]
+end
+
+def file_word(name)
+  if name == "open"
+    (path, flags, *mode) -> c_open(text_path(path), flags, *mode)
+  elsif name == "openat"
+    (fd, path, flags, *mode) -> c_open(beside(fd, path), flags, *mode)
+  elsif name == "pread"
+    fn(fd, out, at)
+      if at < 0
+        c_failed(22)
+      end
+      old = cell_get(out)
+      r = read_from(fd, at, length(old))
+      sure(r[0])
+      cell_put(out, append(r[1], drop(length(r[1]), old)))
+      length(r[1])
+    end
+  elsif name == "pwrite"
+    fn(fd, bytes, at)
+      sure(write_over(fd, at, bytes))
+      length(bytes)
+    end
+  elsif name == "fstat"
+    (fd, out) -> stat_put(out, fd_status(fd))
+  elsif name == "stat" or name == "lstat"
+    (path, out) -> stat_put(out, status_or(text_path(path), name == "stat"))
+  elsif name == "fstatat"
+    fn(fd, path, out, how)
+      stat_put(out, status_or(beside(fd, path), bit_and(how, 32) == 0))
+    end
+  elsif name == "getrlimit"
+    fn(_which, out)
+      cell_put(out, assoc(cell_get(out), :p, [ALL, ALL]))
+      0
+    end
+  elsif name == "fsync" or name == "fdatasync"
+    fn(fd)
+      fd_status(fd)
+      0
+    end
+  elsif name == "fchmod"
+    fn(fd, mode)
+      if held(fd).nil?
+        c_failed(9)
+      end
+      told_by(1, "/bin/chmod", octal(bit_and(mode, 4095)), held(fd).path)
+    end
+  elsif name == "flock"
+    locked_whole
+  elsif name == "fcntl"
+    (fd, ask, *arg) -> managed(fd, ask, first(arg) or 0)
+  elsif name == "fclonefileat"
+    (*_xs) -> c_failed(ENOTSUP)
+  elsif name == "__getdirentries64"
+    (fd, out, _base) -> listed(fd, out)
+  end
+end
+
+@doc """
+locked_whole: `flock`: one number holds a file alone, or many share it. A lock goes when its number is shut.
+"""
+def locked_whole(fd, how)
+  h = held(fd)
+  if h.nil?
+    c_failed(9)
+  end
+  s = file_status(h.path)
+  others = filter((l) -> l.fd != fd and held(l.fd) != nil, cell_get(FLOCKS))
+  alone = bit_and(how, 2) != 0
+  if bit_and(how, 8) != 0
+    cell_put(FLOCKS, others)
+  elsif find(others, (l) -> l.inode == s.inode and (alone or l.alone)) != nil
+    if bit_and(how, 4) != 0
+      c_failed(EAGAIN)
+    elsif waited_outside(
+        fn()
+          find(
+            cell_get(FLOCKS),
+            fn(l)
+              l.fd != fd and
+                held(l.fd) != nil and
+                l.inode == s.inode and
+                (alone or l.alone)
+            end
+          ).nil?
+        end,
+        (ms) -> sleep_ms(min(ms, 2))
+      ) != 0
+      c_failed(ECANCELED)
+    end
+    locked_whole(fd, how)
+  else
+    cell_put(FLOCKS, cons({fd:, inode: s.inode, alone:}, others))
+  end
+  0
+end
+
+def managed(fd, ask, arg)
+  h = held(fd)
+  if h.nil? and (fd < 0 or fd > 2)
+    c_failed(9)
+  elsif ask == 1
+    1
+  elsif member?(ask, [2, 51, 85])
+    0
+  elsif ask == 3
+    can = allowed(fd)[1]
+    bit_or(
+      if can % 4 == 3
+        2
+      elsif can % 4 == 2
+        1
+      else
+        0
+      end,
+      bit_or(
+        if can > 3
+          8
+        else
+          0
+        end,
+        if patient?(fd)
+          0
+        else
+          4
+        end
+      )
+    )
+  elsif ask == 4
+    if h != nil and (h[:line] != nil or h[:wire] != nil)
+      sure(patient(fd, bit_and(arg, 4) == 0))
+    end
+    0
+  elsif ask == 0 or ask == 67
+    own = doubled(fd)
+    keep(own, dissoc(held(own), :apart))
+    own
+  else
+    c_failed(ENOTSUP)
+  end
+end
+
+@doc """
+listed: the names in an open folder as Darwin's `struct dirent`, as many as there is room for.
+"""
+def listed(fd, out)
+  old = cell_get(out)
+  bytes = entries_in(fd, length(old), [])
+  cell_put(out, append(bytes, drop(length(bytes), old)))
+  length(bytes)
+end
+
+def entries_in(fd, room, done)
+  [code, there, name, _kind] = entry(fd)
+  sure(code)
+  text = text_bytes(name)
+  size = floor((length(text) + 29) / 8) * 8
+  if not there
+    done
+  elsif length(done) + size > room
+    if length(done) == 0
+      c_failed(22)
+    end
+    done
+  else
+    sought(fd, 1, 1)
+    row = append(
+      [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      append(
+        [
+          size % 256,
+          floor(size / 256),
+          length(text) % 256,
+          floor(length(text) / 256),
+          entry_kind(fd, name)
+        ],
+        text
+      )
+    )
+    entries_in(fd, room, append(done, append(row, zeros(size - length(row)))))
+  end
+end
+
+def entry_kind(fd, name)
+  s = wired(() -> file_status("#{held(fd).path}/#{name}", false).kind)[1]
+  get({dir: 4, link: 10, pipe: 1, socket: 12, char_device: 2}, s) or 8
+end
+
+@doc """
+path_word: a C word on a path. The same meaning has two names: one takes a path, the other, that ends in `at`, takes the number of an open folder too.
+"""
+def path_word(name)
+  if name == "unlink"
+    (path) -> unlinked(text_path(path))
+  elsif name == "rmdir"
+    (path) -> folder_gone(text_path(path))
+  elsif name == "unlinkat"
+    fn(fd, path, how)
+      if bit_and(how, 128) != 0
+        folder_gone(beside(fd, path))
+      else
+        unlinked(beside(fd, path))
+      end
+    end
+  elsif name == "mkdir"
+    (path, mode) -> folder_put(text_path(path), mode)
+  elsif name == "mkdirat"
+    (fd, path, mode) -> folder_put(beside(fd, path), mode)
+  elsif name == "rename"
+    (from, to) -> renamed(text_path(from), text_path(to))
+  elsif name == "renameat"
+    (near, from, far, to) -> renamed(beside(near, from), beside(far, to))
+  elsif name == "renamex_np"
+    (from, to, how) -> renamed_as(text_path(from), text_path(to), how)
+  elsif name == "renameatx_np"
+    fn(near, from, far, to, how)
+      renamed_as(beside(near, from), beside(far, to), how)
+    end
+  elsif name == "link"
+    (from, to) -> linked(text_path(from), text_path(to), false)
+  elsif name == "linkat"
+    fn(near, from, far, to, how)
+      linked(beside(near, from), beside(far, to), bit_and(how, 64) != 0)
+    end
+  elsif name == "symlink"
+    (target, path) -> pointed(text_path(target), text_path(path))
+  elsif name == "symlinkat"
+    (target, fd, path) -> pointed(text_path(target), beside(fd, path))
+  elsif name == "readlink"
+    (path, out) -> link_read(text_path(path), out)
+  elsif name == "readlinkat"
+    (fd, path, out) -> link_read(beside(fd, path), out)
+  elsif name == "faccessat"
+    (fd, path, mode, _how) -> reachable(beside(fd, path), mode)
+  elsif name == "chmod"
+    fn(path, mode)
+      at = text_path(path)
+      status_or(at, true)
+      told_by(1, "/bin/chmod", octal(bit_and(mode, 4095)), at)
+    end
+  elsif name == "mkfifo"
+    fn(path, mode)
+      at = text_path(path)
+      free(at)
+      told_by(2, "/usr/bin/mkfifo", at)
+      with_mode(at, mode, 420)
+    end
+  elsif name == "umask"
+    fn(mask)
+      old = cell_get(UMASK)
+      cell_put(UMASK, bit_and(mask, 511))
+      old
+    end
+  elsif name == "getcwd"
+    fn(out)
+      old = cell_get(out)
+      bytes = append(text_bytes(cwd), [0])
+      if length(bytes) > length(old)
+        0
+      else
+        cell_put(out, append(bytes, drop(length(bytes), old)))
+        1
+      end
+    end
+  end
+end
+
+def unlinked(path)
+  if status_or(path, false).kind == :dir
+    c_failed(1)
+  end
+  sure(wired(() -> rm(path))[0])
+end
+
+def folder_gone(path)
+  if status_or(path, false).kind != :dir
+    c_failed(20)
+  end
+  sure(gone(path))
+end
+
+def folder_put(path, mode)
+  free(path)
+  sure(folder_made(path))
+  with_mode(path, mode, 493)
+end
+
+def linked(from, to, follow)
+  if status_or(from, follow).kind == :dir
+    c_failed(1)
+  end
+  free(to)
+  told_by(
+    1,
+    "/bin/ln",
+    if follow
+      "-L"
+    else
+      "-P"
+    end,
+    from,
+    to
+  )
+end
+
+def pointed(target, path)
+  free(path)
+  told_by(13, "/bin/ln", "-s", target, path)
+end
+
+def link_read(path, out)
+  if status_or(path, false).kind != :link
+    c_failed(22)
+  end
+  old = cell_get(out)
+  bytes = take(
+    length(old),
+    text_bytes(exec_capture("/usr/bin/readlink", "-n", path).stdout)
+  )
+  cell_put(out, append(bytes, drop(length(bytes), old)))
+  length(bytes)
+end
+
+def reachable(path, mode)
+  status_or(path, true)
+  map(
+    fn(kv)
+      if bit_and(mode, kv[0]) != 0
+        told_by(13, "/bin/test", kv[1], path)
+      end
+    end,
+    [[4, "-r"], [2, "-w"], [1, "-x"]]
+  )
+  0
+end
+
+def free(path)
+  r = wired(() -> file_status(path, false))
+  if r[0] == 0
+    c_failed(17)
+  elsif r[0] != 2
+    c_failed(r[0])
+  end
+end
+
+def renamed(from, to)
+  a = status_or(from, false)
+  b = wired(() -> file_status(to, false))
+  if b[0] == 0 and a.kind == :dir and b[1].kind != :dir
+    c_failed(20)
+  elsif b[0] == 0 and a.kind != :dir and b[1].kind == :dir
+    c_failed(21)
+  end
+  placed(from, to)
+end
+
+def placed(from, to)
+  sure(wired(() -> rename_file(from, to))[0])
+end
+
+@doc """
+renamed_as: a rename that refuses a name already taken when `how` holds 4, or that swaps the two when it holds 2.
+"""
+def renamed_as(from, to, how)
+  if bit_and(how, 4) != 0
+    free(to)
+    renamed(from, to)
+  elsif bit_and(how, 2) != 0
+    status_or(from, false)
+    status_or(to, false)
+    aside = "#{to}.#{now_ns}"
+    placed(to, aside)
+    placed(from, to)
+    placed(aside, from)
+  else
+    renamed(from, to)
+  end
 end
 
 ASKED = cell({})
@@ -329,18 +900,27 @@ def stream_word(name)
       0
     end
   elsif name == "write"
-    fn(fd, data, count)
-      c_ready(fd, true)
-      r = told_to(fd, take(count, small_bytes(data)))
-      if r[0] != 0
-        c_failed(r[0])
-      end
-      r[1]
+    fn(fd, data, *count)
+      bytes = small_bytes(data)
+      written(
+        fd,
+        if length(count) == 0
+          bytes
+        else
+          take(count[0], bytes)
+        end
+      )
     end
+  elsif name == "writev"
+    (fd, parts) -> written(fd, retsu::flat_map(parts, (p) -> p))
   elsif name == "read"
-    fn(fd, out, count)
+    fn(fd, out, *asked)
+      count = first(asked) or length(small_bytes(cell_get(out)))
       c_ready(fd, false)
       r = heard_from(fd, count)
+      if r[0] == 9
+        r = read_next(fd, count)
+      end
       if r[0] != 0
         c_failed(r[0])
       end
@@ -383,6 +963,22 @@ def stream_word(name)
       end
     end
   end
+end
+
+def written(fd, bytes)
+  c_ready(fd, true)
+  r = if held(fd).nil? and (fd == 1 or fd == 2)
+    [sent(fd, bytes), length(bytes)]
+  else
+    told_to(fd, bytes)
+  end
+  if r[0] == 9
+    r = [write_next(fd, bytes), length(bytes)]
+  end
+  if r[0] != 0
+    c_failed(r[0])
+  end
+  r[1]
 end
 
 def signal_word(name)
@@ -954,7 +1550,7 @@ test "a program sent out answers through a pipe and says how it ended", {
   kind: :integration,
   allow: %i[network process]
 }
-  words = (names) -> cell(made("W", nil, 0, ["words"], [zeros(12)]))
+  words = (_names) -> cell(made("W", nil, 0, ["words"], [zeros(12)]))
   some = (v) -> made("std.Option", "Some", 1, ["value"], [v])
   asks = words([])
   assert c_word("posix_spawn_file_actions_init")(asks) == 0
@@ -997,4 +1593,70 @@ test "a program sent out answers through a pipe and says how it ended", {
     ["x"],
     []
   ) == 2
+end
+
+test "a file by the C library's names", {
+  kind: :integration,
+  allow: %i[filesystem network process]
+}
+  at = temp_dir("madoguchi")
+  path = "#{at}/a"
+  fd = c_word("open")(path, 1538, 384)
+  assert c_word("write")(fd, [104, 105]) == 2
+  assert c_word("writev")(fd, [[33], [34, 35]]) == 3
+  assert c_word("pwrite")(fd, [72], 0) == 1
+  out = cell(zeros(4))
+  assert c_word("pread")(fd, out, 1) == 4
+  assert cell_get(out) == [105, 33, 34, 35]
+  st = cell(made("std.sys.CStat", nil, 0, ["words"], [zeros(18)]))
+  assert c_word("fstat")(fd, st) == 0
+  assert cell_get(st).p[0][12] == 5
+  assert floor(cell_get(st).p[0][0] / 4_294_967_296) % 65536 == 32768 + 384
+  assert c_word("fsync")(fd) == 0
+  other = c_word("open")(path, 0)
+  assert c_word("flock")(fd, 6) == 0
+  assert refusal(() -> c_word("flock")(other, 5)) == EAGAIN
+  assert c_word("close")(fd) == 0
+  assert c_word("flock")(other, 5) == 0
+  assert c_word("fcntl")(other, 3) == 0
+  assert c_word("close")(other) == 0
+  assert refusal(() -> c_word("fsync")(fd)) == 9
+end
+
+test "names in a folder by the C library's names", {
+  kind: :integration,
+  allow: %i[filesystem network process]
+}
+  at = temp_dir("madoguchi")
+  c_word("mkdir")("#{at}/d", 448)
+  c_word("symlink")("d", "#{at}/l")
+  assert refusal(() -> c_word("symlink")("d", "#{at}/l")) == 17
+  out = cell(zeros(8))
+  assert c_word("readlink")("#{at}/l", out) == 1
+  assert first(cell_get(out)) == 100
+  assert refusal(() -> c_word("readlink")("#{at}/d", out)) == 22
+  assert refusal(() -> c_word("open")("#{at}/l", 256)) == 62
+  assert refusal(() -> c_word("unlink")("#{at}/d")) == 1
+  assert refusal(() -> c_word("rmdir")("#{at}/l")) == 20
+  fd = c_word("open")(at, 1_048_576)
+  names = cell(zeros(200))
+  st = cell(made("std.sys.CStat", nil, 0, ["words"], [zeros(18)]))
+  assert c_word("__getdirentries64")(fd, names, nil) == 96
+  assert cell_get(names)[20 + 48] == 4
+  assert cell_get(names)[20 + 72] == 10
+  assert c_word("__getdirentries64")(fd, names, nil) == 0
+  assert c_word("fstatat")(fd, "l", st, 32) == 0
+  assert floor(cell_get(st).p[0][0] / 4_294_967_296) % 65536 >= 40960
+  assert c_word("mkdirat")(fd, "e", 448) == 0
+  assert refusal(() -> c_word("mkdirat")(fd, "e", 448)) == 17
+  assert c_word("unlinkat")(fd, "e", 128) == 0
+  c_word("close")(fd)
+  assert refusal(() -> c_word("openat")(fd, "d", 0)) == 9
+  assert c_word("renamex_np")("#{at}/d", "#{at}/l", 2) == 0
+  assert file_status("#{at}/l", false).kind == :dir
+  assert refusal(() -> c_word("renamex_np")("#{at}/d", "#{at}/l", 4)) == 17
+  assert c_word("umask")(63) == 18
+  assert c_word("umask")(18) == 63
+  c_word("mkfifo")("#{at}/p", 384)
+  assert file_status("#{at}/p").mode == 384
 end

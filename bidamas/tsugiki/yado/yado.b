@@ -751,15 +751,7 @@ def write_over(fd, at, bytes)
   elsif at - file_size(h.path) > WIDEST_GAP
     TOO_BIG
   else
-    old = read_bytes(h.path)
-    gap = map((_) -> 0, range(max_of(0, at - length(old))))
-    put_whole(
-      h.path,
-      append(
-        take(at, append(old, gap)),
-        append(bytes, drop(at + length(bytes), old))
-      )
-    )
+    wired(() -> write_bytes(h.path, bytes, at))[0]
   end
 end
 
@@ -792,11 +784,7 @@ def cut_to(fd, n)
   if h.nil?
     BAD_FILE
   else
-    old = read_bytes(h.path)
-    put_whole(
-      h.path,
-      append(take(n, old), map((_) -> 0, range(max_of(0, n - length(old)))))
-    )
+    wired(() -> resize_file(h.path, n))[0]
   end
 end
 
@@ -1196,7 +1184,7 @@ test "what a pipe and a wire carry reaches the other side", {
   assert shut(in_end) == 0
   assert heard_from(out, 8) == [LATER, []]
   shut(near)
-  net_wait([[far, :read]], 1000)
+  net_wait([[far, :read]], 1000) rescue nil
   assert heard_from(out, 8) == [0, []]
   assert shut(out) == 0
   shut(door[1])

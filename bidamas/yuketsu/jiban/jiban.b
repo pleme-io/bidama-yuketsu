@@ -349,6 +349,22 @@ def system_word(service, op)
 end
 
 @doc """
+text_at: the text of a C string that starts at an address, up to its zero; nil when its bytes are not UTF-8.
+"""
+def text_at(addr)
+  bytes_text(until_zero(addr, []))
+end
+
+def until_zero(addr, back)
+  b = peek(ground, addr, 1)
+  if b == 0
+    reverse(back)
+  else
+    until_zero(addr + 1, cons(b, back))
+  end
+end
+
+@doc """
 ground_word: a word of the runtime on memory, as `[answer]`, or nil when it is not one of these.
 """
 def ground_word(name, ts, xs, only)
