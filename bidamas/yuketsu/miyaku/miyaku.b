@@ -424,9 +424,7 @@ wrap_add: the low 64 bits of a sum.
     wrap_add(9_223_372_036_854_775_807, 1) == shift_left(1, 63) #=> true
 """
 def wrap_add(a, b)
-  a + b
-rescue _e
-  add_halves(a, b)
+  wrapping_add(a, b)
 end
 
 def add_halves(a, b)
@@ -442,13 +440,11 @@ def wrap_neg(a)
 end
 
 def wrap_sub(a, b)
-  wrap_add(a, wrap_neg(b))
+  wrapping_sub(a, b)
 end
 
 def wrap_mul(a, b)
-  a * b
-rescue _e
-  mul_halves(a, b)
+  wrapping_mul(a, b)
 end
 
 def mul_halves(a, b)
@@ -485,8 +481,8 @@ def below(a, b)
 end
 
 def add_u64(a, b)
-  r = wrap_add(a, b)
-  if below(r, a)
+  r = wrapping_add(a, b)
+  if (a < 0 or b < 0) and below(r, a)
     trap("add overflow")
   end
   r
@@ -500,6 +496,14 @@ def sub_u64(a, b)
 end
 
 def mul_u64(a, b)
+  if a >= 0 and b >= 0 and a < 2_147_483_648 and b < 2_147_483_648
+    a * b
+  else
+    mul_u64_wide(a, b)
+  end
+end
+
+def mul_u64_wide(a, b)
   if mul_overflows?(a, b)
     trap("mul overflow")
   end
@@ -1369,7 +1373,7 @@ place_of: where a key stands in a map, which is a list of key and value pairs in
     place_of([["a", 1]], "a") #=> 0
 """
 def place_of(m, k)
-  seat(k, map(first, m))
+  seat(k, map(car, m))
 end
 
 @doc """
@@ -2480,6 +2484,7 @@ def words()
     "machine" => machine,
     "as-result" => as_result,
     "wrapping" => wrapping,
+    "fit" => fit,
     "wrap-add" => wrap_add,
     "wrap-sub" => wrap_sub,
     "wrap-mul" => wrap_mul,

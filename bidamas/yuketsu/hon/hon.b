@@ -151,6 +151,14 @@ shelf: an index read back: each name with the files that write it.
     get(shelf("f:a.b\tx\nf:a.b\ty"), "f:a.b") #=> ["x", "y"]
 """
 def shelf(text)
+  if starts_with?(text, "{")
+    json_read(text)
+  else
+    shelf_of_lines(text)
+  end
+end
+
+def shelf_of_lines(text)
   reduce(
     fn(m, l)
       k = before_first(l, "\t")

@@ -1475,6 +1475,35 @@ def own_word(c, t, name)
 end
 
 @doc """
+wrapped_step: a wrapping add, sub or mul of a machine type, as the machine's own step and the mask of the type's size.
+"""
+def wrapped_step(n, op, a, b)
+  spec = get(INTS, n)
+  step = [sym("wrapping_#{op}"), a, b]
+  if spec[0] == 64
+    step
+  elsif spec[1]
+    call_rt("fit", [spec[0], true, step])
+  else
+    [sym("bit_and"), step, shift_left(1, spec[0]) - 1]
+  end
+end
+
+@doc """
+number_step: a word of a number type, `wrapping_add`, `wrapping_sub` and `wrapping_mul` as one step.
+"""
+def number_step(n, name, x, more)
+  op = after_first(name, "_")
+  if starts_with?(name, "wrapping_") and
+      member?(op, %w[add sub mul]) and
+      get(INTS, n) != nil
+    wrapped_step(n, op, x, first(more))
+  else
+    call_rt("number-word", [n, name, x, list_of(more)])
+  end
+end
+
+@doc """
 operate: one binary operator on two lowered values of type `t`, exact to that type's size.
 """
 def operate(c, op, a, b, t)
@@ -1539,11 +1568,7 @@ def operate(c, op, a, b, t)
     elsif op == ">>"
       call_rt("shr", [spec[0], spec[1], a, b])
     elsif cell_get(c.wraps) and op != "/" and op != "%"
-      if n == "u64" or n == "i64"
-        call_rt("wrap-#{get(NAMES, op)}", [a, b])
-      else
-        call_rt("wrapping", [n, get(NAMES, op), a, b])
-      end
+      wrapped_step(n, get(NAMES, op), a, b)
     elsif n == "u64"
       call_rt("#{get(NAMES, op)}-u64", [a, b])
     elsif op == "%"
@@ -2926,21 +2951,18 @@ def built_method_plain(c, env, e, r, name, _want)
       )
       forms = args[0]
       form = if kind == "number"
-        call_rt(
-          "number-word",
-          [
-            machine_type(
-              c,
-              if n == "bool"
-                ty("u8", [])
-              else
-                t
-              end
-            ),
-            name,
-            r[0],
-            list_of(forms)
-          ]
+        number_step(
+          machine_type(
+            c,
+            if n == "bool"
+              ty("u8", [])
+            else
+              t
+            end
+          ),
+          name,
+          r[0],
+          forms
         )
       elsif kind == "order"
         call_rt("ordered", cons(r[0], forms))
@@ -3214,10 +3236,7 @@ def known_call_plain(c, env, e, p, want)
     t = ty(parts[0], [])
     xs = lower_all([t, t])
     [
-      call_rt(
-        "number-word",
-        [parts[0], parts[1], first(xs), list_of(rest(xs))]
-      ),
+      number_step(parts[0], parts[1], first(xs), rest(xs)),
       word_type(t, parts[1], [])
     ]
   elsif member?(w, %w[Map.new Set.new Vec.new bytes.Bytes.new])

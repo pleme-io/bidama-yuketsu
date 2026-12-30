@@ -284,18 +284,24 @@ rescue e
 end
 
 @doc """
-tally: each test of each file as one line: file, test, outcome and why.
+tally: each test of a file from the `from`th on, each written as one line when it ends: file, test, outcome and why. A line that starts with `>` names the test that starts, so a run that is stopped says where.
 """
-def tally(path, books)
-  join(
-    map(
-      (o) -> join([path, plain(o.name), to_s(o.state), plain(o.why)], "\t"),
-      ran(read_file(path), books)
-    ),
-    line_break
+def tally(path, books, from)
+  p = loaded(items(read_file(path)), books)
+  map(
+    fn(t)
+      write_stdout(">\t#{plain(t.name)}#{line_break}")
+      o = outcome(p, t)
+      write_stdout(
+        "#{join([path, plain(o.name), to_s(o.state), plain(o.why)], "\t")}#{line_break}"
+      )
+    end,
+    drop(from, p.tests)
   )
 rescue e
-  join([path, "", "unread", plain("#{e.kind}: #{e.message}")], "\t")
+  write_stdout(
+    "#{join([path, "", "unread", plain("#{e.kind}: #{e.message}")], "\t")}#{line_break}"
+  )
 end
 
 def plain(text)
@@ -321,18 +327,14 @@ def main(args)
   if first(args) == "index"
     layers = map((p) -> "#layers\t#{p}#{line_break}", drop(2, args))
     write_stdout(
-      "#{join(layers, "")}#{index(split(trim(read_file(args[1])), line_break))}"
-    )
-  elsif first(args) == "tally"
-    books = opened(args[1])
-    write_stdout(
-      unlines(
-        par_map(
-          (p) -> tally(p, books),
-          split(trim(read_file(args[2])), line_break)
+      json_write(
+        shelf(
+          "#{join(layers, "")}#{index(split(trim(read_file(args[1])), line_break))}"
         )
       )
     )
+  elsif first(args) == "tally"
+    tally(args[2], opened(args[1]), to_int(args[3]))
   else
     books = opened(first(args))
     map((p) -> write_stdout("#{report(p, books)}#{line_break}"), rest(args))
