@@ -244,10 +244,26 @@ seat: where `x` stands in a list, or nil when it is not there.
     [seat(2, [1, 2]), seat(9, [1, 2])] #=> [1, nil]
 """
 def seat(x, xs)
-  i = position(x, xs)
-  if i >= 0
-    i
+  f = cell_get(SAME)
+  if f.nil?
+    i = position(x, xs)
+    if i >= 0
+      i
+    end
+  else
+    cell_put(SAME, nil)
+    found = find(range(length(xs)), (i) -> f(xs[i], x))
+    cell_put(SAME, f)
+    found
   end
+end
+
+@doc """
+kept_by: one word of a list, a set or a map whose items a program compares by its own rule, `f`, instead of field by field.
+"""
+def kept_by(f, word, name, xs, args)
+  cell_put(SAME, f)
+  after(() -> word(name, xs, args), () -> cell_put(SAME, nil))
 end
 
 @doc """
@@ -1016,12 +1032,12 @@ def set_edit(name, xs, args)
   a = first(args)
   if name == "insert"
     [
-      if member?(a, xs)
-        xs
-      else
+      if seat(a, xs).nil?
         append(xs, [a])
+      else
+        xs
       end,
-      not member?(a, xs)
+      seat(a, xs).nil?
     ]
   elsif name == "remove"
     i = seat(a, xs)
@@ -1261,7 +1277,7 @@ def list_word(name, xs, args)
   )
     xs
   elsif name == "contains"
-    member?(a, xs)
+    not seat(a, xs).nil?
   elsif name == "map"
     map(a, xs)
   elsif name == "filter"
@@ -1396,12 +1412,29 @@ def place_of(m, k)
 end
 
 @doc """
+same_lists?: whether two lists hold the same things in the same order, by a rule of the program's own.
+
+    same_lists?((x, y) -> x == y, [1, 2], [1, 2]) #=> true
+"""
+def same_lists?(f, a, b)
+  length(a) == length(b) and
+    not any?((i) -> not f(a[i], b[i]), range(length(a)))
+end
+
+@doc """
+same_sets: two sets as one word that `kept_by` can run.
+"""
+def same_sets(_name, a, args)
+  same_members?(a, args[0])
+end
+
+@doc """
 same_members?: whether two sets or two maps hold the same things, whatever order they came in.
 
     [same_members?([1, 2], [2, 1]), same_members?([1], [2])] #=> [true, false]
 """
 def same_members?(a, b)
-  a == b or length(a) == length(b) and not any?((x) -> not member?(x, b), a)
+  a == b or length(a) == length(b) and not any?((x) -> seat(x, b).nil?, a)
 end
 
 def map_word(name, m, args)
@@ -1951,6 +1984,8 @@ end
 
 AHEAD = cell(0)
 
+SAME = cell(nil)
+
 @doc """
 now_here: the clock a Blood program reads: the machine's, plus the time its sleeps passed at once.
 """
@@ -2485,6 +2520,9 @@ def words()
     "list-word" => list_word,
     "list-edit" => list_edit,
     "map-word" => map_word,
+    "kept-by" => kept_by,
+    "same-lists" => same_lists?,
+    "same-sets" => same_sets,
     "map-edit" => map_edit,
     "word" => word,
     "edit" => edit,

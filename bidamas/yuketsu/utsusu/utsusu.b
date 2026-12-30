@@ -1578,6 +1578,56 @@ def number_step(n, name, x, more)
 end
 
 @doc """
+sameness: the rule a program gives for when two values of a type are equal, as a form that is a function, or nil when they are equal field by field.
+"""
+def sameness(c, t)
+  f = own_word(c, t, "eq")
+  if f != nil
+    wanted(c, "#{t.n}.eq")
+  elsif t != nil and t.n == "Vec" and length(t.a) > 0
+    inner = sameness(c, first(t.a))
+    if inner != nil
+      a = fresh(c, "a")
+      b = fresh(c, "b")
+      fun_of([a, b], call_rt("same-lists", [inner, a, b]))
+    end
+  end
+end
+
+SEEKS = {
+  "Vec" => %w[contains index_of],
+  "Set" => %w[contains insert remove index_of],
+  "Map" => %w[
+    contains
+    contains_key
+    has
+    get
+    lookup
+    get_cloned
+    insert
+    remove
+    index_of_slice_opt
+  ]
+}
+
+@doc """
+kept_word: one word of a list, a set or a map, told the rule its items are compared by when a program gives one.
+"""
+def kept_word(c, t, kind, name, x, args)
+  f = if t != nil and
+      get(SEEKS, t.n) != nil and
+      member?(name, get(SEEKS, t.n)) and
+      length(t.a) > 0
+    sameness(c, first(t.a))
+  end
+  if f.nil?
+    call_rt(kind, [name, x, args])
+  else
+    call_rt("kept-by", [f, sym("rt-#{kind}"), name, x, args])
+  end
+end
+
+@doc """
 operate: one binary operator on two lowered values of type `t`, exact to that type's size.
 """
 def operate(c, op, a, b, t)
@@ -1591,13 +1641,18 @@ def operate(c, op, a, b, t)
       end
     ]
   elsif op == "==" or op == "!="
-    f = own_word(c, t, "eq")
-    same = if t != nil and member?(t.n, %w[Map Set])
+    f = sameness(c, t)
+    inner = if t != nil and t.n == "Set" and length(t.a) > 0
+      sameness(c, first(t.a))
+    end
+    same = if inner != nil
+      call_rt("kept-by", [inner, sym("rt-same-sets"), "eq", a, list_of([b])])
+    elsif t != nil and member?(t.n, %w[Map Set])
       call_rt("same-members", [a, b])
     elsif f.nil?
       [sym("equal?"), a, b]
     else
-      [wanted(c, "#{t.n}.eq"), a, b]
+      [f, a, b]
     end
     [
       if op == "=="
@@ -2998,7 +3053,7 @@ def built_method_plain(c, env, e, r, name, _want)
       fn(xs)
         let_in(
           s,
-          call_rt(kind, [name, r[0], list_of(xs)]),
+          kept_word(c, t, kind, name, r[0], list_of(xs)),
           begin_of(
             append(
               if place?(env, o)
@@ -3074,7 +3129,7 @@ def built_method_plain(c, env, e, r, name, _want)
       elsif kind == "any"
         call_rt("word", [name, r[0], list_of(forms)])
       else
-        call_rt("#{kind}-word", [name, r[0], list_of(forms)])
+        kept_word(c, t, "#{kind}-word", name, r[0], list_of(forms))
       end
       [form, word_type(t, name, args[1])]
     end
@@ -3255,7 +3310,9 @@ def word_type(t, name, arg_ts)
       STR
     end
   elsif t.n == "Vec" or t.n == "Set"
-    if member?(name, %w[get first last])
+    if name == "clone"
+      t
+    elsif member?(name, %w[get first last])
       x
     elsif name == "get_cloned" or name == "get_opt"
       option_type(x)
@@ -3618,7 +3675,10 @@ window_parts: the owner and the bounds a call for a writable slice names, or nil
 def window_parts(e)
   if e.f.k == :field and member?(e.f.n, WINDOWS)
     path = plain_path(e.f.o)
-    if member?(path, %w[std.buf std.slice std.Vec])
+    if member?(
+      path,
+      %w[std.buf std.slice std.Vec buf slice Vec Bytes std.bytes.Bytes]
+    )
       e.args
     else
       cons(e.f.o, e.args)
