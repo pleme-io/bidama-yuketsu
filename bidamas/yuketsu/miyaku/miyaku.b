@@ -1771,8 +1771,8 @@ def quiet(name)
   {name:, services: [], ops: []}
 end
 
-def provider(services, ops)
-  {name: "", services:, ops:}
+def provider(services, ops, rest)
+  {name: "", services:, ops:, rest:}
 end
 
 def serves?(p, service)
@@ -1780,7 +1780,7 @@ def serves?(p, service)
 end
 
 @doc """
-perform: an operation of a service, answered by the nearest provider, with only the ones outside it in force while it runs; else by the service's own default, else by the host.
+perform: an operation of a service, answered by the nearest provider, with only the ones outside it in force while it runs; a provider that ends in `..` passes on what it does not name; else by the service's own default, else by the host.
 """
 def perform(service, op, args, spare, base)
   held = cell_get(LAYERS)
@@ -1793,20 +1793,41 @@ def perform(service, op, args, spare, base)
   row = if p != nil
     find(p.ops, (o) -> o[0] == op)
   end
+  outside = if at.nil?
+    held
+  else
+    drop(at + 1, held)
+  end
   if row != nil
-    outside = if at.nil?
-      held
-    else
-      drop(at + 1, held)
-    end
     cell_put(LAYERS, outside)
     f = row[1]
     after(() -> f(*args), () -> cell_put(LAYERS, held))
+  elsif at != nil and p.rest
+    cell_put(LAYERS, outside)
+    after(
+      () -> perform(service, op, args, spare, base),
+      () -> cell_put(LAYERS, held)
+    )
   elsif base != nil
     base(*args)
   else
     missing("the machine word `#{service}.#{op}`")
   end
+end
+
+test "a layer that ends in `..` passes on what it does not name, and one that does not is asked no further"
+  say = (n, rest) -> provider(["S"], [["who", () -> n]], rest)
+  part = (rest) -> provider(["S"], [["what", () -> "part"]], rest)
+  asked = fn(inner, op)
+    provided(
+      say("whole", false),
+      () -> provided(inner, () -> perform("S", op, [], nil, nil))
+    )
+  end
+  assert asked(part(true), "who") == "whole"
+  assert asked(part(true), "what") == "part"
+  assert (asked(part(false), "who") rescue :missing) == :missing
+  assert cell_get(LAYERS) == []
 end
 
 def type_mark(name, t)

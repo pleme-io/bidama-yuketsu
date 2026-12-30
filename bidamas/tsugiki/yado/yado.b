@@ -4,6 +4,9 @@ yado: the machine under a guest program. The guest's own library holds its servi
     host_word("host_exists", ["/nowhere/at/all"]) #=> [0, false]
 """
 
+use("moji", %i[after_first before_first includes])
+use("retsu", [:first])
+
 OPEN = cell({next: 3, held: {}})
 
 NOT_FOUND = 2
@@ -14,6 +17,9 @@ NOT_DIR = 20
 IS_DIR = 21
 INVALID = 22
 NOT_EMPTY = 66
+LATER = -1
+TOO_LATE = -2
+NO_ANSWER = -3
 
 @doc """
 host_word: a word of the live layers: a file, a stream, the environment or the source of random bytes.
@@ -132,13 +138,188 @@ def opened(path, can)
     if why != 0
       [why, 0]
     else
-      t = cell_get(OPEN)
-      cell_put(
-        OPEN,
-        {next: t.next + 1, held: assoc(t.held, t.next, {path:, can:, at: 0})}
-      )
-      [0, t.next]
+      [0, numbered({path:, can:, at: 0})]
     end
+  end
+end
+
+def numbered(h)
+  t = cell_get(OPEN)
+  cell_put(OPEN, {next: t.next + 1, held: assoc(t.held, t.next, h)})
+  t.next
+end
+
+@doc """
+why_of: the system error number that a refused network word names; `TOO_LATE` when the time ran out, and `IO_FAULT` when it names none.
+
+    why_of("Broken pipe (os error 32)") #=> 32
+"""
+def why_of(said)
+  if includes(said, "(os error ")
+    to_int(before_first(after_first(said, "(os error "), ")"))
+  elsif includes(said, "timed out")
+    TOO_LATE
+  else
+    IO_FAULT
+  end
+end
+
+def wired(f)
+  [0, f()]
+rescue :native_fn as e
+  [why_of(e.message), nil]
+end
+
+def socket(wire, port)
+  [0, numbered({path: "", can: [], at: 0, wire:, port:, waits: true, got: []})]
+end
+
+@doc """
+wire_of: the open socket of a number, nil when the number is a file or nothing.
+"""
+def wire_of(fd)
+  h = held(fd)
+  if h != nil and h[:wire] != nil
+    h
+  end
+end
+
+@doc """
+listening: a socket that takes connections at an address such as `127.0.0.1:0`, where 0 picks a free port.
+"""
+def listening(addr)
+  r = wired(() -> tcp_listen(addr))
+  if r[0] == 0
+    socket(r[1], tcp_port(r[1]))
+  else
+    [r[0], 0]
+  end
+end
+
+def dialled(addr, ms)
+  r = wired(() -> tcp_connect(addr, ms))
+  if r[0] == 0
+    socket(r[1], nil)
+  else
+    [r[0], 0]
+  end
+end
+
+@doc """
+taken: the next connection of a listening socket, `LATER` when none is there yet.
+"""
+def taken(fd)
+  h = wire_of(fd)
+  if h.nil?
+    [BAD_FILE, 0]
+  else
+    r = wired(() -> tcp_accept(h.wire))
+    if r[0] != 0
+      [r[0], 0]
+    elsif r[1].nil?
+      [LATER, 0]
+    else
+      socket(r[1], nil)
+    end
+  end
+end
+
+@doc """
+heard_from: at most `n` bytes from a connection: none with 0 when the peer has closed, none with `LATER` when nothing is there yet.
+"""
+def heard_from(fd, n)
+  h = wire_of(fd)
+  if h.nil?
+    [BAD_FILE, []]
+  elsif length(h.got) > 0
+    keep(fd, assoc(h, :got, drop(n, h.got)))
+    [0, take(n, h.got)]
+  else
+    r = wired(() -> [tcp_read(h.wire, n)])
+    if r[0] != 0
+      [r[0], []]
+    elsif r[1] == [[]]
+      [LATER, []]
+    elsif r[1][0].nil?
+      [0, []]
+    else
+      [0, r[1][0]]
+    end
+  end
+end
+
+@doc """
+there_now: how many bytes a connection holds that a read would give at once.
+"""
+def there_now(fd)
+  h = wire_of(fd)
+  if h.nil?
+    [BAD_FILE, 0]
+  else
+    r = heard_from(fd, 65536)
+    keep(fd, assoc(h, :got, r[1]))
+    [0, length(r[1])]
+  end
+end
+
+def told_to(fd, bytes)
+  h = wire_of(fd)
+  if h.nil?
+    [BAD_FILE, 0]
+  else
+    r = wired(() -> tcp_write(h.wire, bytes))
+    if r[0] == 0
+      r
+    else
+      [r[0], 0]
+    end
+  end
+end
+
+@doc """
+rested: wait up to `ms` until a socket can be read, or written when `out`, and answer whether it can.
+"""
+def rested(fd, out, ms)
+  h = wire_of(fd)
+  if h.nil? or length(h.got) > 0 and not out
+    true
+  else
+    side = if out
+      :write
+    else
+      :read
+    end
+    r = wired(() -> net_wait([[h.wire, side]], ms))
+    r[0] != 0 or length(r[1]) > 0
+  end
+end
+
+@doc """
+patient: say whether a read or write of a socket waits, and `patient?` asks it.
+"""
+def patient(fd, on)
+  h = wire_of(fd)
+  if h.nil?
+    BAD_FILE
+  else
+    keep(fd, assoc(h, :waits, on))
+    0
+  end
+end
+
+def patient?(fd)
+  h = wire_of(fd)
+  h.nil? or h.waits
+end
+
+def port_at(fd)
+  h = wire_of(fd)
+  if h.nil?
+    [BAD_FILE, 0]
+  elsif h.port.nil?
+    [NO_ANSWER, 0]
+  else
+    [0, h.port]
   end
 end
 
@@ -237,9 +418,13 @@ end
 
 def shut(fd)
   t = cell_get(OPEN)
-  if get(t.held, fd).nil?
+  h = get(t.held, fd)
+  if h.nil?
     BAD_FILE
   else
+    if h[:wire] != nil
+      tcp_close(h.wire)
+    end
     cell_put(OPEN, {next: t.next, held: dissoc(t.held, fd)})
     0
   end
@@ -537,7 +722,17 @@ WORDS = {
   "host_wall" => () -> now_ns,
   "host_cwd" => () -> cwd,
   "host_self" => () -> SELF,
-  "host_random" => random_bytes
+  "host_random" => random_bytes,
+  "host_net_listen" => listening,
+  "host_net_dial" => dialled,
+  "host_net_take" => taken,
+  "host_net_port" => port_at,
+  "host_net_read" => heard_from,
+  "host_net_write" => told_to,
+  "host_net_there" => there_now,
+  "host_net_rest" => rested,
+  "host_net_patient" => patient,
+  "host_net_waits" => patient?
 }
 
 test "a file is written, read back by number and removed"
@@ -585,6 +780,47 @@ test "an open file does only what it was opened for, and its place moves"
   assert allowed(99) == [BAD_FILE, 0]
   assert write_next(a, [4]) == 0
   assert whole(path) == [0, [1, 2, 3, 4]]
+end
+
+test "a socket takes a connection, and each side reads what the other wrote"
+  l = listening("127.0.0.1:0")[1]
+  assert taken(l) == [LATER, 0]
+  port = port_at(l)[1]
+  assert listening("127.0.0.1:#{port}")[0] > 0
+  c = dialled("127.0.0.1:#{port}", 1000)[1]
+  assert rested(l, false, 1000)
+  s = taken(l)[1]
+  assert heard_from(c, 9) == [LATER, []]
+  assert not rested(c, false, 0)
+  assert told_to(s, [1, 2, 3]) == [0, 3]
+  assert rested(c, false, 1000)
+  assert there_now(c) == [0, 3]
+  assert heard_from(c, 2) == [0, [1, 2]]
+  assert heard_from(c, 9) == [0, [3]]
+  assert port_at(c) == [NO_ANSWER, 0]
+  assert patient?(c)
+  assert patient(c, false) == 0
+  assert not patient?(c)
+  assert shut(s) == 0
+  assert rested(c, false, 1000)
+  assert heard_from(c, 9) == [0, []]
+  assert shut(c) == 0
+  assert shut(l) == 0
+  assert dialled("127.0.0.1:#{port}", 1000)[0] > 0
+end
+
+test "a number that is no socket is refused, and a file is none"
+  dir = temp_dir("yado")
+  put_whole("#{dir}/a", [1])
+  f = opened("#{dir}/a", ["reads"])[1]
+  assert heard_from(f, 1) == [BAD_FILE, []]
+  assert told_to(99, [1]) == [BAD_FILE, 0]
+  assert taken(99) == [BAD_FILE, 0]
+  assert there_now(99) == [BAD_FILE, 0]
+  assert port_at(99) == [BAD_FILE, 0]
+  assert patient(99, true) == BAD_FILE
+  assert why_of("connection timed out") == TOO_LATE
+  assert why_of("no number") == IO_FAULT
 end
 
 test "an open folder gives its names one at a time, from any place"

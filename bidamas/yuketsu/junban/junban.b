@@ -4,12 +4,12 @@ junban: Blood's tasks, scopes, locks and channels run in turn. A fork waits in a
     turn_word("turn_now", []) >= 0 #=> true
 """
 
-use("kazu", [:max])
+use("kazu", %i[max min])
 use("moji", %i[after_first before_first])
 use("retsu", [:first])
 use("tsugiki/haba", [:wrapping])
 use("tsugiki/nagare", %i[after fail_with missing trap])
-use("yuketsu/miyaku", %i[as_result made now_here pass_time perform])
+use("yuketsu/miyaku", %i[as_result failure made now_here pass_time perform])
 
 ROOT = {
   cancelled: cell(false),
@@ -21,6 +21,9 @@ ROOT = {
 
 HERE = cell(ROOT)
 QUEUE = cell([])
+BENEATH = cell([])
+STEP_MS = 20
+NO_END = 1_000_000_000
 NAMED = cell(0)
 
 @doc """
@@ -150,11 +153,49 @@ waited: whether `ready` came true, running the other tasks in turn until it does
 def waited(ready, ns)
   if ready()
     true
-  elsif pump
+  elsif above(ready, () -> pump)
     waited(ready, ns)
   else
     slept(ns)
     ready()
+  end
+end
+
+@doc """
+above: run something while the wait for `ready` stays under it.
+"""
+def above(ready, f)
+  held = cell_get(BENEATH)
+  cell_put(BENEATH, append(held, [ready]))
+  after(f, () -> cell_put(BENEATH, held))
+end
+
+@doc """
+waited_outside: wait for something outside this program, such as a socket. The other tasks run first; then `rest` waits for real, for the milliseconds it is given. Answers 0 when it came, 1 when the scope was cancelled first. A wait that is met while a task runs on top of it is refused by name: tasks here run in turn, on one stack.
+"""
+def waited_outside(ready, rest)
+  scope = cell_get(HERE)
+  end_scope = nearest_end(scope, nil)
+  left = if end_scope.nil?
+    NO_END
+  else
+    end_scope.deadline - now_here
+  end
+  if ready()
+    0
+  elsif cancelled?(scope)
+    1
+  elsif left <= 0
+    cell_put(end_scope.cancelled, true)
+    cell_put(end_scope.late, true)
+    1
+  elsif above(ready, () -> pump)
+    waited_outside(ready, rest)
+  elsif find(cell_get(BENEATH), (r) -> r()) != nil
+    missing("two tasks that wait for each other in turn on one stack")
+  else
+    rest(min(STEP_MS, floor(left / 1_000_000) + 1))
+    waited_outside(ready, rest)
   end
 end
 
@@ -336,6 +377,8 @@ def turn_word(name, xs)
     waited(a, xs[1])
   elsif name == "turn_ever"
     waited(a, nil)
+  elsif name == "turn_outside"
+    waited_outside(a, xs[1])
   elsif name == "turn_with"
     locked(a, xs[1])
   elsif name == "turn_room"
@@ -499,6 +542,44 @@ def performed(service, op, args, spare, base)
   else
     perform(service, op, args, spare, base)
   end
+end
+
+test "a wait on the outside runs the other tasks first, ends with its scope, and refuses a wait on its own stack"
+  door = cell(false)
+  rests = cell(0)
+  rest = (_ms) -> cell_put(rests, cell_get(rests) + 1)
+  scoped(
+    fn()
+      fork(() -> cell_put(door, true))
+      assert waited_outside(() -> cell_get(door), rest) == 0
+      assert cell_get(rests) == 0
+    end
+  )
+  assert waited_outside(() -> cell_get(rests) == 2, rest) == 0
+  out = timed(
+    30_000_000,
+    () -> waited_outside(() -> false, (ms) -> sleep(ms)),
+    failure("Late")
+  ) rescue
+    :late
+  assert out == :late
+  lock = begin
+    scoped(
+      fn()
+        open = cell(false)
+        fork(
+          fn()
+            cell_put(open, true)
+            waited_outside(() -> false, rest)
+          end
+        )
+        waited_outside(() -> cell_get(open), rest)
+      end
+    )
+  rescue _
+    :stuck
+  end
+  assert lock == :stuck
 end
 
 test "a join runs the task, and a scope runs the rest"

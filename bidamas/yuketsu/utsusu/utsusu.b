@@ -5170,7 +5170,14 @@ def layer_maker(c, d)
     [
       sym("let*"),
       append(given, states[1]),
-      call_rt("provider", [list_of(names), list_of(ops)])
+      call_rt(
+        "provider",
+        [
+          list_of(names),
+          list_of(ops),
+          find(d.members, (m) -> m.k == :rest) != nil
+        ]
+      )
     ]
   )
 end

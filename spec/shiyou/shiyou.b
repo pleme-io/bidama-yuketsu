@@ -1,7 +1,7 @@
 @moduledoc """
 shiyou (仕様): what yuketsu keeps and what it owes. This is the one place to change first; `spec/check.b` holds it against the code.
 
-    size(promises) #=> 28
+    size(promises) #=> 32
 """
 
 use("retsu", [:size])
@@ -93,6 +93,18 @@ def promises()
       says: "the host is reached only through a layer that can be replaced"
     },
     {
+      name: "a layer that ends in `..` passes on what it does not name",
+      says: "a layer may change a part of a service and forward the rest"
+    },
+    {
+      name: "a program serves a socket",
+      says: "the layers listen, accept, dial, read and write over TCP; a wait on a socket runs the other tasks first"
+    },
+    {
+      name: "an open file does only what it was opened for, and its place moves",
+      says: "Blood's own descriptor code runs over blue's file words"
+    },
+    {
       name: "nothing asked is blue's own defaults, one per axis",
       says: "Blood's way of running is asked for: one setting for all of it, or one axis at a time"
     },
@@ -126,7 +138,7 @@ end
 @doc """
 owed: What yuketsu does not do yet, each with what it waits for.
 
-    size(owed) #=> 7
+    size(owed) #=> 9
 """
 def owed()
   [
@@ -136,8 +148,18 @@ def owed()
       after: []
     },
     {
-      name: "a program serves a socket",
-      says: "the layers have files, streams, clock and processes, no sockets",
+      name: "a server task that never ends serves its own client",
+      says: "tasks run in turn on one stack: a server that waits again keeps the client under it from going on, and is refused by name. Processes can, once a wait inside a built-in's callback parks (blue gap G34)",
+      after: []
+    },
+    {
+      name: "a buffer of many small pieces grows without a copy of the whole",
+      says: "blue's `append` copies the list each time, so 16 MiB in pieces of 64 bytes takes minutes",
+      after: []
+    },
+    {
+      name: "a socket sends datagrams, closes one side, and reads its options",
+      says: "blue has words for TCP connections only; the rest is refused by name",
       after: []
     },
     {

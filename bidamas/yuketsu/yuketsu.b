@@ -896,6 +896,56 @@ test "a program reads the host through its layer", {
   assert ALL["host-word"]("host_exists", [], ["/nowhere/at/all"]) == [0, false]
 end
 
+test "a program serves a socket", {
+  kind: :integration,
+  allow: %i[clock entropy filesystem network terminal]
+}
+  text = join_lines(
+    [
+      "fn open_at(a: str) -> (i32, i32) = @intrinsic(\"host_net_listen\")",
+      "fn dial(a: str, ms: i64) -> (i32, i32) = @intrinsic(\"host_net_dial\")",
+      "fn take(fd: i32) -> (i32, i32) = @intrinsic(\"host_net_take\")",
+      "fn port(fd: i32) -> (i32, u16) = @intrinsic(\"host_net_port\")",
+      "fn read(fd: i32, n: u64) -> (i32, Vec<u8>) = @intrinsic(\"host_net_read\")",
+      "fn write(fd: i32, bytes: [u8]) -> (i32, u64) = @intrinsic(\"host_net_write\")",
+      "fn rest(fd: i32, out: bool, ms: i64) -> bool = @intrinsic(\"host_net_rest\")",
+      "fn outside(ready: || -> bool, rest: |i64| -> bool) -> i32 = @intrinsic(\"turn_outside\")",
+      "fn ready(fd: i32) { assert outside(|| rest(fd, false, 0), |ms| rest(fd, false, ms)) == 0 }",
+      "test \"one asks and one answers\" {",
+      "  let l = open_at(\"127.0.0.1:0\").1",
+      "  let c = dial(\"127.0.0.1:${port(l).1}\", 1000).1",
+      "  scope {",
+      "    let t = fork {",
+      "      ready(l)",
+      "      let s = take(l).1",
+      "      ready(s)",
+      "      let _ = write(s, read(s, 9).1)",
+      "    }",
+      "    let _ = write(c, [1u8, 2u8, 3u8])",
+      "    ready(c)",
+      "    assert read(c, 9).1 == [1u8, 2u8, 3u8]",
+      "  }",
+      "}"
+    ]
+  )
+  assert ran(quiet, text, {}) ==
+    [{name: "one asks and one answers", state: :pass, why: ""}]
+end
+
+test "a layer that ends in `..` passes on what it does not name"
+  text = join_lines(
+    [
+      "service S { fn a() -> i64; fn b() -> i64 }",
+      "layer Whole: S { fn a() -> i64 { 1 } fn b() -> i64 { 2 } }",
+      "layer Part: S needs { S } { fn a() -> i64 { 10 }",
+      "  ..",
+      "}",
+      "test \"both\" { provide { Whole } { provide { Part } { assert S.a() + S.b() == 12 } } }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
+
 test "a whole program runs, its names found on a shelf", {
   kind: :integration,
   allow: %i[entropy filesystem]

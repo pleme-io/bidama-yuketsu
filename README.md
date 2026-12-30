@@ -46,13 +46,16 @@ Off by default. They live in `~/.config/yuketsu/yuketsu.yaml`, or in the environ
 | `library.layers` | unset | the layers that win over it, with `:` between them: files, or a folder. In a folder, `at/AXIS/POSITION.blood` holds only at that position of `at` |
 | `store.dir` | unset | keeps each parsed file by its content |
 | `run.packages` | unset | the folder of Blood's own packages |
+| `run.items` | `134217728` | the most items one list may be made with; a longer one ends its test by name |
 | `run.traced` | `false` | names the calls that lead to a refusal |
 | `run.forms` | `false` | prints each lowered form |
 
 ## What it does not do
 
 - ❌ It does not run Blood's checker: it accepts some programs that Blood refuses.
-- ❌ It has no addresses, no sockets and no real threads. A program that needs one stops with the name of what is missing.
+- ❌ It has no real threads: tasks run in turn, and two that wait for each other are refused by name.
+- ❌ Sockets are TCP connections only: no datagrams, no options, no half-close. Files have no permission bits, links or locks.
+- ❌ Addresses are off by default; `YUKETSU_AT__MEMORY=addressed` gives them. A program that needs what is missing stops with its name.
 
 ## Develop
 

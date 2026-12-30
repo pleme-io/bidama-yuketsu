@@ -1,0 +1,116 @@
+namespace std.sys
+
+fn host_net_listen(addr: str) -> (i32, i32) = @intrinsic("host_net_listen")
+fn host_net_dial(addr: str, ms: i64) -> (i32, i32) = @intrinsic("host_net_dial")
+fn host_net_take(fd: i32) -> (i32, i32) = @intrinsic("host_net_take")
+fn host_net_port(fd: i32) -> (i32, u16) = @intrinsic("host_net_port")
+fn host_net_read(fd: i32, n: u64) -> (i32, Vec<u8>) = @intrinsic("host_net_read")
+fn host_net_write(fd: i32, bytes: [u8]) -> (i32, u64) = @intrinsic("host_net_write")
+fn host_net_there(fd: i32) -> (i32, u64) = @intrinsic("host_net_there")
+fn host_net_rest(fd: i32, out: bool, ms: i64) -> bool = @intrinsic("host_net_rest")
+fn host_net_patient(fd: i32, on: bool) -> i32 = @intrinsic("host_net_patient")
+fn host_net_waits(fd: i32) -> bool = @intrinsic("host_net_waits")
+fn turn_outside(ready: || -> bool, rest: |i64| -> bool) -> i32 = @intrinsic("turn_outside")
+
+fn net_checked(code: i32, what: str) fails { std.sys.IoError } {
+    if code == -1 { fail std.sys.io_of(std.os.EAGAIN, what) }
+    if code == -2 { fail std.sys.io_of(std.os.ETIMEDOUT, what) }
+    if code == -3 { fail std.sys.io_of(std.os.ENOTSUP, what) }
+    if code != 0 { fail std.sys.io_of(code, what) }
+}
+fn net_ready(fd: i32, out: bool) fails { std.sys.IoError } {
+    if !host_net_waits(fd) { return }
+    if turn_outside(|| host_net_rest(fd, out, 0), |ms| host_net_rest(fd, out, ms)) != 0 {
+        fail std.sys.io_of(std.os.ECANCELED, "")
+    }
+}
+fn net_piece(bytes: [u8], from: u64) -> [u8] from { bytes } {
+    bytes[from..if bytes.len - from > 65536 { from + 65536 } else { bytes.len }]
+}
+fn net_dialled(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+    let ms = match timeout { .Some(_) => std.os.timeout_ms(timeout), .None => 75000 }
+    let (code, raw) = host_net_dial(addr.text(), ms.to_i64())
+    net_checked(code, addr.text())?
+    std.os.from_raw(raw)
+}
+fn net_taken(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+    let from = listener.raw
+    net_ready(from, false)?
+    let (code, raw) = host_net_take(from)
+    net_checked(code, "")?
+    std.os.from_raw(raw)
+}
+
+pub layer std.sys.Net.Live: std.sys.Net {
+    fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        if options.reuse_port || options.v6_only is .Some(_) { fail std.sys.io_of(std.os.ENOTSUP, addr.text()) }
+        let (code, raw) = host_net_listen(addr.text())
+        net_checked(code, addr.text())?
+        std.os.from_raw(raw)
+    }
+    fn accept(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } { net_taken(listener)? }
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        let fd = net_taken(listener)?
+        let _ = host_net_patient(fd.raw, false)
+        fd
+    }
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } { net_dialled(addr, timeout)? }
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        let fd = net_dialled(addr, .None)?
+        let _ = host_net_patient(fd.raw, false)
+        std.os.TcpConnectStart.Connected { fd }
+    }
+    fn connect_finish(fd: std.os.Fd) fails { std.sys.IoError } { net_checked(host_net_there(fd.raw).0, "")? }
+    fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } { net_checked(host_net_patient(fd.raw, !on), "")? }
+    fn local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError } {
+        let (code, port) = host_net_port(fd.raw)
+        net_checked(code, "")?
+        port
+    }
+    fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        let from: u64 = 0
+        while from < bytes.len {
+            net_ready(fd.raw, true)?
+            let (code, n) = host_net_write(fd.raw, net_piece(bytes, from))
+            net_checked(code, "")?
+            if n == 0 && !host_net_waits(fd.raw) { fail std.sys.io_of(std.os.EAGAIN, "") }
+            from += n
+        }
+    }
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        if from > tx.len() { fail std.sys.io(std.sys.IoKind.Invalid, "") }
+        if from == tx.len() { return 0 }
+        net_ready(fd.raw, true)?
+        let (code, n) = host_net_write(fd.raw, net_piece(tx.view_of(), from))
+        net_checked(code, "")?
+        if n == 0 { fail std.sys.io_of(std.os.EAGAIN, "") }
+        n
+    }
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
+        let both: Vec<u8> = []
+        for x in a { both.push(x) }
+        for x in b { both.push(x) }
+        if both.len() == 0 { return 0 }
+        net_ready(fd.raw, true)?
+        let (code, n) = host_net_write(fd.raw, both)
+        net_checked(code, "")?
+        if n == 0 { fail std.sys.io_of(std.os.EAGAIN, "") }
+        n
+    }
+    fn try_sendfile_os(fd: std.os.Fd, file: std.sys.NativeFileFd, offset: u64, len: u64) -> Option<u64> fails { std.sys.IoError } { .None }
+    fn native_fd(fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        if max_bytes == 0 { return 0 }
+        net_ready(fd.raw, false)?
+        let (code, bytes) = host_net_read(fd.raw, if max_bytes > 65536 { 65536 } else { max_bytes })
+        net_checked(code, "")?
+        into.push_bytes(bytes)
+        bytes.len()
+    }
+    fn readable(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        let (code, n) = host_net_there(fd.raw)
+        net_checked(code, "")?
+        n
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { net_checked(std.sys.host_close(fd.raw), "")? }
+}
