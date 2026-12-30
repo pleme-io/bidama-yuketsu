@@ -5,7 +5,7 @@ madoguchi (窓口, the counter where calls arrive): the C library by its own nam
 """
 
 use("kazu", %i[abs min sum])
-use("moji", %i[after_first before_first])
+use("moji", %i[after_first before_first pad_left])
 use("retsu", [:first])
 use("tsugiki/haken")
 use("tsugiki/mihari")
@@ -17,6 +17,7 @@ use(
     LATER
     SELF
     allowed
+    argument
     cut_to
     doubled
     ended?
@@ -26,12 +27,14 @@ use(
     heard_from
     held
     keep
+    numbered
     opened
     patient
     patient?
     piped
     read_from
     read_next
+    renumbered
     rested
     sent
     shut
@@ -264,13 +267,20 @@ def octal(n)
 end
 
 def c_open(path, flags, *mode)
-  if bit_and(flags, 256) != 0 and
-      wired(() -> file_status(path, false).kind)[1] == :link
+  bare = wired(() -> file_status(path, false))
+  seen = wired(() -> file_status(path))
+  there = seen[0] == 0
+  if not member?(bare[0], [0, 2])
+    c_failed(bare[0])
+  elsif bare[0] == 0 and bit_and(flags, 2560) == 2560
+    c_failed(17)
+  elsif bare[0] == 0 and bare[1].kind == :link and bit_and(flags, 256) != 0
     c_failed(62)
+  elsif not member?(seen[0], [0, 2])
+    c_failed(seen[0])
   end
-  there = path_exists(path)
   if there
-    kind = file_status(path).kind
+    kind = seen[1].kind
     if bit_and(flags, 1_048_576) != 0 and kind != :dir
       c_failed(20)
     elsif kind == :pipe and bit_and(flags, 7) == 5
@@ -285,6 +295,60 @@ def c_open(path, flags, *mode)
     with_mode(path, mode[0], 420)
   end
   r[1]
+end
+
+def doubled_from(fd)
+  if held(fd) != nil
+    doubled(fd)
+  elsif fd >= 0 and fd <= 2
+    numbered({path: "", can: [], at: 0, std: fd, apart: true})
+  else
+    c_failed(9)
+  end
+end
+
+@doc """
+stamped: give a path its times of access and change; a part of -1 is now, and one of -2 leaves the time as it is.
+"""
+def stamped(path, times, follow)
+  status_or(path, follow)
+  map(
+    fn(kv)
+      [seconds, part] = kv[1].p
+      if part != -2
+        words = append(
+          [kv[0]],
+          if follow
+            []
+          else
+            ["-h"]
+          end
+        )
+        at = if part == -1
+          []
+        else
+          ["-d", "#{clock_text(seconds)}.#{pad_left(to_s(part), 9, "0")}Z"]
+        end
+        told_by(1, "/usr/bin/touch", *append(words, append(at, [path])))
+      end
+    end,
+    [["-a", times.p[0]], ["-m", times.p[1]]]
+  )
+  0
+end
+
+def clock_text(seconds)
+  trim(
+    exec_capture(
+      "/bin/date",
+      "-u",
+      "-j",
+      "-f",
+      "%s",
+      to_s(seconds),
+      "+%Y-%m-%dT%H:%M:%S"
+    ).stdout
+  )
 end
 
 def file_word(name)
@@ -320,6 +384,38 @@ def file_word(name)
     fn(_which, out)
       cell_put(out, assoc(cell_get(out), :p, [ALL, ALL]))
       0
+    end
+  elsif name == "futimens"
+    fn(fd, times)
+      fd_status(fd)
+      stamped(held(fd).path, times, true)
+    end
+  elsif name == "utimensat"
+    fn(fd, path, times, how)
+      stamped(beside(fd, path), times, bit_and(how, 32) == 0)
+    end
+  elsif name == "dup"
+    doubled_from
+  elsif name == "dup2"
+    fn(from, to)
+      if from == to
+        fd_status(from)
+        to
+      elsif held(from) != nil and held(from)[:std] == to
+        shut(to)
+        to
+      else
+        renumbered(doubled_from(from), to)
+      end
+    end
+  elsif name == "blood_arg"
+    fn(i)
+      [there, text] = argument(i)
+      if there
+        made("std.Option", "Some", 1, ["value"], [text])
+      else
+        made("std.Option", "None", 0, [], [])
+      end
     end
   elsif name == "fsync" or name == "fdatasync"
     fn(fd)
@@ -654,12 +750,15 @@ def renamed_as(from, to, how)
     free(to)
     renamed(from, to)
   elsif bit_and(how, 2) != 0
-    status_or(from, false)
-    status_or(to, false)
-    aside = "#{to}.#{now_ns}"
-    placed(to, aside)
-    placed(from, to)
-    placed(aside, from)
+    a = status_or(from, false)
+    b = status_or(to, false)
+    if a.inode != b.inode or a.device != b.device
+      aside = "#{to}.#{now_ns}"
+      placed(to, aside)
+      placed(from, to)
+      placed(aside, from)
+    end
+    0
   else
     renamed(from, to)
   end
@@ -967,8 +1066,11 @@ end
 
 def written(fd, bytes)
   c_ready(fd, true)
-  r = if held(fd).nil? and (fd == 1 or fd == 2)
+  h = held(fd)
+  r = if h.nil? and (fd == 1 or fd == 2)
     [sent(fd, bytes), length(bytes)]
+  elsif h != nil and h[:std] != nil
+    [sent(h.std, bytes), length(bytes)]
   else
     told_to(fd, bytes)
   end
@@ -1614,12 +1716,27 @@ test "a file by the C library's names", {
   assert floor(cell_get(st).p[0][0] / 4_294_967_296) % 65536 == 32768 + 384
   assert c_word("fsync")(fd) == 0
   other = c_word("open")(path, 0)
+  fd2 = c_word("open")(path, 0)
+  spec = (n, part) -> made("std.os.Timespec", nil, 0, %w[sec nsec], [n, part])
+  stamps = made(
+    "std.os.FileTimes",
+    nil,
+    0,
+    %w[access modified],
+    [spec(0, -2), spec(1_577_934_245, 7)]
+  )
   assert c_word("flock")(fd, 6) == 0
   assert refusal(() -> c_word("flock")(other, 5)) == EAGAIN
   assert c_word("close")(fd) == 0
   assert c_word("flock")(other, 5) == 0
   assert c_word("fcntl")(other, 3) == 0
   assert c_word("close")(other) == 0
+  again = c_word("dup2")(fd2, 0)
+  assert again == 0
+  assert c_word("read")(0, out) == 4
+  assert c_word("close")(0) == 0
+  assert c_word("futimens")(fd2, stamps) == 0
+  assert file_status(path).modified == 1_577_934_245_000_000_007
   assert refusal(() -> c_word("fsync")(fd)) == 9
 end
 
@@ -1653,6 +1770,8 @@ test "names in a folder by the C library's names", {
   c_word("close")(fd)
   assert refusal(() -> c_word("openat")(fd, "d", 0)) == 9
   assert c_word("renamex_np")("#{at}/d", "#{at}/l", 2) == 0
+  assert c_word("renamex_np")("#{at}/l", "#{at}/l", 2) == 0
+  assert refusal(() -> c_word("open")("#{at}/d", 2562, 384)) == 17
   assert file_status("#{at}/l", false).kind == :dir
   assert refusal(() -> c_word("renamex_np")("#{at}/d", "#{at}/l", 4)) == 17
   assert c_word("umask")(63) == 18

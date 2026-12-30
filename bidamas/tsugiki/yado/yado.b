@@ -621,6 +621,22 @@ def open_numbers()
   )
 end
 
+@doc """
+renumbered: a thing that is open, under another number; what had that number is shut first.
+"""
+def renumbered(from, to)
+  if held(to) != nil
+    shut(to)
+  end
+  t = cell_get(OPEN)
+  h = get(t.held, from)
+  cell_put(
+    OPEN,
+    {next: t.next, held: assoc(dissoc(t.held, from), to, dissoc(h, :apart))}
+  )
+  to
+end
+
 def keep(fd, h)
   t = cell_get(OPEN)
   cell_put(OPEN, {next: t.next, held: assoc(t.held, fd, h)})
