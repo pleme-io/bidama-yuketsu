@@ -706,7 +706,7 @@ def text_edit(name, s, args)
   elsif name == "push_byte"
     [raw_joined(s, raw_text([a])), nil]
   elsif integer?(a) and member?(name, %w[push push_char])
-    ["#{s}#{code_text(a)}", nil]
+    [raw_joined(s, raw_text(text_bytes(code_text(a)))), nil]
   elsif member?(name, %w[push push_str push_char])
     [raw_joined(s, a), nil]
   elsif name == "push_u64"
@@ -1413,7 +1413,7 @@ def intrinsic(name, ts, xs)
     cell_put(a, append(cell_get(a), [b]))
     true
   elsif name == "str_from_char"
-    code_text(a)
+    raw_text(text_bytes(code_text(a)))
   elsif name == "target_linux"
     false
   elsif name == "target_os_enum"

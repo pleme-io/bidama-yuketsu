@@ -1,11 +1,10 @@
 @moduledoc """
-namamoji (生文字, raw characters): text that may hold any byte, for a guest language whose text is bytes. A blue string is always UTF-8, so a byte that is not is carried as one reserved character, U+10FF00 plus the byte, and is given back as that byte wherever bytes are asked for. Real text that uses a reserved character is carried byte by byte too, so nothing is mistaken. It is off until `carried(true)`: then text that is not UTF-8 is nil, as in blue.
+namamoji (生文字, raw characters): text that may hold any byte, for a guest language whose text is bytes. A blue string is always UTF-8, so a byte that is not is carried as one reserved character, U+10F700 plus the byte, and is given back as that byte wherever bytes are asked for. Real text that uses a reserved character is carried byte by byte too, so nothing is mistaken. It is off until `carried(true)`: then text that is not UTF-8 is nil, as in blue.
 
     raw_text([195, 169]) #=> "é"
 """
 
 CARRIED = cell(false)
-BASE = 1_113_856
 
 @doc """
 carried: whether text holds stray bytes from here on.
@@ -18,12 +17,16 @@ def carried(yes)
 end
 
 def carrier(b)
-  bytes_text([244, 143, 188 + shift_right_logical(b, 6), 128 + bit_and(b, 63)])
+  bytes_text([244, 143, 156 + shift_right_logical(b, 6), 128 + bit_and(b, 63)])
 end
 
 def carrier?(ch)
   bs = text_bytes(ch)
-  length(bs) == 4 and bs[0] == 244 and bs[1] == 143 and bs[2] >= 188
+  length(bs) == 4 and
+    bs[0] == 244 and
+    bs[1] == 143 and
+    bs[2] >= 156 and
+    bs[2] < 160
 end
 
 @doc """
@@ -39,7 +42,7 @@ def raw_bytes(s)
       fn(ch)
         if carrier?(ch)
           c = text_bytes(ch)
-          [shift_left(c[2] - 188, 6) + c[3] - 128]
+          [shift_left(c[2] - 156, 6) + c[3] - 128]
         else
           text_bytes(ch)
         end
@@ -130,9 +133,11 @@ test "every byte comes back as it was, alone and beside text"
 end
 
 test "real text that uses a reserved character is not mistaken for a byte"
-  own = [244, 143, 191, 191]
+  own = [244, 143, 159, 191]
   assert carrying(() -> raw_bytes(raw_text(own))) == own
   assert carrying(() -> raw_text(own) != raw_text([255]))
+  last = [244, 143, 191, 191]
+  assert carrying(() -> raw_text(last)) == bytes_text(last)
 end
 
 test "two halves of a character join to the character"
