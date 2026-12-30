@@ -2576,7 +2576,12 @@ def fails?(d)
 end
 
 def intrinsic_call(name, ts, xs)
-  if starts_with?(name, "turn_")
+  bits = if length(ts) > 1
+    get({"u8" => 8, "u16" => 16, "u32" => 32}, ts[1])
+  end
+  if bits != nil and member?(name, %w[rotate_left rotate_right])
+    call_rt("turned", [bits, name == "rotate_left", xs[0], xs[1]])
+  elsif starts_with?(name, "turn_")
     call_rt("turn-word", [name, list_of(xs)])
   else
     call_rt(

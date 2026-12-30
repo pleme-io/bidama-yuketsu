@@ -106,22 +106,33 @@ lanes: an operator over two vectors, or over a vector and one number for every l
     lanes(">>", "u8", false, [240], 4) #=> [15]
 """
 def lanes(op, t, wraps, a, b)
-  map(
-    fn(i)
-      lane(
-        op,
-        t,
-        wraps,
-        a[i],
-        if list?(b)
-          b[i]
-        else
-          b
-        end
-      )
-    end,
-    range(length(a))
-  )
+  step = lane_step(op, t, wraps)
+  if list?(b)
+    map((i) -> step(a[i], b[i]), range(length(a)))
+  else
+    map((x) -> step(x, b), a)
+  end
+end
+
+@doc """
+lane_step: an operator on lanes of one type, chosen once for the whole vector.
+"""
+def lane_step(op, t, wraps)
+  whole = starts_with?(t, "u")
+  if whole and op == "^"
+    bit_xor
+  elsif whole and op == "&"
+    bit_and
+  elsif whole and op == "|"
+    bit_or
+  elsif whole and wraps and op == "+" and t != "u64"
+    mask = shift_left(1, size_bits(t)) - 1
+    (x, y) -> bit_and(x + y, mask)
+  elsif wraps and op == "+" and t == "u64"
+    wrapping_add
+  else
+    (x, y) -> lane(op, t, wraps, x, y)
+  end
 end
 
 @doc """
@@ -130,6 +141,18 @@ inside: the lane type and the lane count a type's text names.
     inside("simd<u8,16>") #=> ["u8", 16]
 """
 def inside(text)
+  known = get(cell_get(READ), text)
+  if known.nil?
+    cell_put(READ, assoc(cell_get(READ), text, read_inside(text)))
+    get(cell_get(READ), text)
+  else
+    known
+  end
+end
+
+READ = cell({})
+
+def read_inside(text)
   if starts_with?(text, "simd<")
     parts = split(replace(replace(text, "simd<", ""), ">", ""), ",")
     [parts[0], to_int(parts[1])]
@@ -196,7 +219,7 @@ def vector_word(name, ts, xs)
     op = replace(name, "simd_sat_", "")
     map((i) -> saturating(t[0], op, a[i], xs[1][i]), range(length(a)))
   elsif starts_with?(name, "rotate_")
-    map((x) -> intrinsic(name, [t[0], t[0]], [x, xs[1]]), a)
+    turned(name, t[0], a, xs[1])
   elsif name == "simd_popcount"
     map((x) -> number_word(t[0], "count_ones", x, []), a)
   elsif name == "simd_alignr"
@@ -246,6 +269,27 @@ def vector_word(name, ts, xs)
     a
   else
     yuketsu::miyaku::missing("the intrinsic `#{name}`")
+  end
+end
+
+def turned(name, t, xs, by)
+  n = size_bits(t)
+  back = bit_and(by, n - 1)
+  k = if name == "rotate_left"
+    back
+  else
+    bit_and(n - back, n - 1)
+  end
+  if starts_with?(t, "u") and n < 64
+    mask = shift_left(1, n) - 1
+    map(
+      fn(x)
+        bit_and(bit_or(shift_left(x, k), shift_right_logical(x, n - k)), mask)
+      end,
+      xs
+    )
+  else
+    map((x) -> intrinsic(name, [t, t], [x, by]), xs)
   end
 end
 
@@ -360,4 +404,22 @@ test "vector words"
     ["simd<u8,2>", "simd<u8,2>", "simd<u8,2>", "u32"],
     [[1, 2], [3, 4], 1]
   ) == [2, 3]
+end
+
+test "a vector turns as its lanes do"
+  assert map(
+    fn(k)
+      vector_word(
+        "rotate_left",
+        ["simd<u32,1>", "simd<u32,1>"],
+        [[2_147_483_649], k]
+      )
+    end,
+    [0, 1, 31, 32]
+  ) == [[2_147_483_649], [3], [3_221_225_472], [2_147_483_649]]
+  assert vector_word(
+    "rotate_right",
+    ["simd<u32,1>", "simd<u32,1>"],
+    [[1], 1]
+  ) == [2_147_483_648]
 end

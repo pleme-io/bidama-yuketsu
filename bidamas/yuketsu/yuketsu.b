@@ -441,7 +441,9 @@ def thawed(path, program)
       began = now_ms
       o = played({name: t[0], seeded: t[1], left: t[2]}, () -> t[3])
       if getenv("YUKETSU_TRACE") == "on"
-        write_stderr("#{o.state} #{now_ms - began} ms #{o.name}#{line_break}")
+        write_stderr(
+          "#{join([path, plain(o.name), to_s(o.state), plain(o.why), to_s(now_ms - began)], "\t")}#{line_break}"
+        )
       end
       o
     end,

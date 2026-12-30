@@ -185,9 +185,19 @@ end
 after: Deliver a copy of msg to pid (this process when omitted) ms from now on the node clock; returns the timer's number. Timers fire in the order of their times, and timers with one time in the order they were set.
 """
 def after(body, last_step)
-  body()
-ensure
+  r = tried(body)
   last_step()
+  if r[0]
+    raise(r[1])
+  else
+    r[1]
+  end
+end
+
+def tried(body)
+  [false, body()]
+rescue e
+  [true, e]
 end
 
 @doc """
@@ -2264,6 +2274,19 @@ def ensured(r, checks)
   r
 end
 
+def turned(bits, left, a, by)
+  back = bit_and(by, bits - 1)
+  k = if left
+    back
+  else
+    bits - back
+  end
+  bit_and(
+    bit_or(shift_left(a, k), shift_right_logical(a, bits - k)),
+    shift_left(1, bits) - 1
+  )
+end
+
 def rotated(t, a, k)
   n = size_bits(t)
   low_bits = fit(n, false, a)
@@ -2502,6 +2525,7 @@ def words()
     "for-loop" => for_loop,
     "count-loop" => count_loop,
     "stop-of" => stop_of,
+    "turned" => turned,
     "same-members" => same_members?,
     "each-of" => each_of,
     "edited" => edited,
@@ -2614,4 +2638,11 @@ test "a division truncates and its remainder keeps the sign"
   assert rem_in(-7, 2) == -1
   assert rem_in(7, -2) == 1
   assert div_in(SMALLEST, LARGEST, SMALLEST, 1) == SMALLEST
+end
+
+test "a number of 32 bits turns within its bits"
+  assert turned(32, true, 2_147_483_649, 1) == 3
+  assert turned(32, false, 1, 1) == 2_147_483_648
+  assert turned(32, false, 7, 0) == 7
+  assert turned(32, true, 7, 32) == 7
 end
