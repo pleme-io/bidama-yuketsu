@@ -5143,6 +5143,24 @@ def layer_form(c, env, l)
 end
 
 @doc """
+at_home: a layer that reads short names where its own name lives: `std.sys.SystemFs`, written in a file of `std`, finds `std.sys.io_of` as `io_of`.
+
+    at_home({ns: "std", name: "std.sys.SystemFs"}).ns #=> "std.sys"
+"""
+def at_home(d)
+  up = if d.nil?
+    ""
+  else
+    join(butlast(split(d.name, ".")), ".")
+  end
+  if up != "" and starts_with?(up, value_or(d.ns, ""))
+    assoc(d, :ns, up)
+  else
+    d
+  end
+end
+
+@doc """
 layer_maker: a layer as a function of its parameters that answers a fresh provider: its services, and each operation over the layer's own state.
 """
 def layer_maker(c, d)
@@ -5417,7 +5435,7 @@ end
 def definition(c, w)
   name = w.full
   d = get(tables(c, :fns), name)
-  l = get(tables(c, :layers), name)
+  l = at_home(get(tables(c, :layers), name))
   r = if d.nil? and l != nil
     lowered(c, () -> layer_maker(c, l), names_for(length(l.params)))
   elsif d.nil?
@@ -5599,4 +5617,8 @@ end
 
 test "int?"
   assert int?(ty("u64", [])) == true
+end
+
+test "at_home"
+  assert at_home({ns: "std", name: "std.sys.SystemFs"}).ns == "std.sys"
 end
