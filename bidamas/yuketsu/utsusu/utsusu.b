@@ -1362,6 +1362,67 @@ def bounds(c, env, r)
 end
 
 def index(c, env, e)
+  if place?(env, e.o) and calls?(e.i)
+    early = settled(c, env, e)
+    r = index_now(c, env, early[1])
+    [let_all(early[0], r[0]), r[1]]
+  else
+    index_now(c, env, e)
+  end
+end
+
+@doc """
+calls?: whether an expression makes a call, so its place in the order of a statement can be seen.
+"""
+def calls?(e)
+  if map?(e)
+    e[:k] == :call or any?((p) -> calls?(p[1]), map_entries(e))
+  elsif list?(e)
+    any?(calls?, e)
+  else
+    false
+  end
+end
+
+def let_all(pairs, form)
+  reduce((f, p) -> let_in(p[0], p[1], f), form, reverse(pairs))
+end
+
+@doc """
+settled: a place whose positions that make calls are worked out first, each once: the pairs to bind, outermost first, and the place that reads them.
+"""
+def settled(c, env, e)
+  if e.k == :index
+    o = settled(c, env, e.o)
+    i = if not calls?(e.i)
+      [[], e.i]
+    elsif e.i.k == :range
+      l = early(c, env, e.i.l)
+      r = early(c, env, e.i.r)
+      [append(l[0], r[0]), assoc(assoc(e.i, :l, l[1]), :r, r[1])]
+    else
+      early(c, env, e.i)
+    end
+    [append(o[0], i[0]), assoc(assoc(e, :o, o[1]), :i, i[1])]
+  elsif e.k == :field
+    o = settled(c, env, e.o)
+    [o[0], assoc(e, :o, o[1])]
+  else
+    [[], e]
+  end
+end
+
+def early(c, env, e)
+  if e.nil?
+    [[], nil]
+  else
+    s = fresh(c, "at")
+    r = low(c, env, e, U64)
+    [[[s, r[0]]], {k: :low, r: [s, r[1]]}]
+  end
+end
+
+def index_now(c, env, e)
   o = low(c, env, e.o, nil)
   if e.i.k == :range
     [call_rt("cut", cons(o[0], bounds(c, env, e.i))), o[1]]
@@ -1677,7 +1738,9 @@ def assign(c, env, e)
   if e.op == "=" and e.l.k == :id and e.l.n == "_"
     low(c, env, e.r, nil)[0]
   else
-    old = low(c, env, e.l, nil)
+    place = settled(c, env, e.l)
+    l = place[1]
+    old = low(c, env, l, nil)
     v = if e.op == "="
       low(c, env, e.r, old[1])[0]
     else
@@ -1686,12 +1749,20 @@ def assign(c, env, e)
         binary(
           c,
           env,
-          {k: :bin, op: replace_end(e.op, "="), l: e.l, r: e.r},
+          {k: :bin, op: replace_end(e.op, "="), l:, r: e.r},
           old[1]
         )
       )
     end
-    put_place(c, env, e.l, v)
+    let_all(
+      place[0],
+      if l.k != :id and calls?(e.r)
+        s = fresh(c, "v")
+        let_in(s, v, put_place(c, env, l, s))
+      else
+        put_place(c, env, l, v)
+      end
+    )
   end
 end
 
