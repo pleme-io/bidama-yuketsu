@@ -13,7 +13,7 @@ use("tsugiki/kiokuiki", %i[freed fresh given lent moved order peek peeked poke])
 
 use("tsugiki/nagare", [:trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
-use("yuketsu/junban", %i[pump waited])
+use("yuketsu/junban", %i[LOOKS looked pump waited])
 use("yuketsu/miyaku", %i[IN_PLACE inside made])
 
 TLS = 65536
@@ -353,9 +353,13 @@ def ground_word(name, ts, xs)
     [nil]
   elsif name == "wake_one_u32" or name == "wake_all_u32"
     [nil]
-  elsif name == "atomic_load_at" or name == "cell_load_at"
+  elsif name == "atomic_load_at"
+    looked
+    [read_at(t, a)]
+  elsif name == "cell_load_at"
     [read_at(t, a)]
   elsif name == "cell_store_at" or name == "atomic_store_at"
+    cell_put(LOOKS, 0)
     write_at(ts[2], a, xs[1])
     [nil]
   elsif name == "atomic_compare_exchange_at"

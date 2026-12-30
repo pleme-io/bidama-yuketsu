@@ -412,6 +412,24 @@ atomic_word: a word on a cell that tasks share. Tasks run in turn, so each is on
 
     atomic_word("atomic_load", ["u64"], [cell(3)]) #=> 3
 """
+LOOKS = cell(0)
+
+@doc """
+MANY_LOOKS: the reads of shared values, with no write between them, after which a task is taken to wait in a loop.
+"""
+MANY_LOOKS = 1000
+
+@doc """
+looked: a read of a shared value. A task that only reads, over and over, waits for another task, so past `MANY_LOOKS` each read lets another task run.
+"""
+def looked()
+  n = cell_get(LOOKS) + 1
+  cell_put(LOOKS, n)
+  if n > MANY_LOOKS
+    pump
+  end
+end
+
 def atomic_word(name, ts, xs)
   a = if map?(first(xs)) and name != "atomic_new"
     first(xs).p[0]
@@ -426,9 +444,13 @@ def atomic_word(name, ts, xs)
     nil
   elsif name == "atomic_addr"
     missing("the address of a value, which blue has none of")
-  elsif name == "atomic_load" or name == "atomic_into_inner"
+  elsif name == "atomic_load"
+    looked
+    cell_get(a)
+  elsif name == "atomic_into_inner"
     cell_get(a)
   elsif name == "atomic_store"
+    cell_put(LOOKS, 0)
     cell_put(a, xs[1])
     nil
   elsif name == "atomic_compare_exchange"
@@ -524,4 +546,16 @@ test "a trap report names its kind and the function whose contract broke"
   said = trapped(() -> raise(:guest_assert, "a == b"))
   assert said == "blood trap: assertion_failed in a == b (expr 0)"
   assert trapped(() -> 1) == ""
+end
+
+test "a task that only reads lets another task run"
+  cell_put(QUEUE, [])
+  done = cell(0)
+  scoped(
+    fn()
+      fork(() -> atomic_word("atomic_store", ["u64"], [done, 1]))
+      map((_i) -> atomic_word("atomic_load", ["u64"], [done]), range(1500))
+      assert cell_get(done) == 1
+    end
+  )
 end
