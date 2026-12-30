@@ -83,7 +83,7 @@ def c_ready(fd, out)
   if patient?(fd)
     limit = yuketsu::sanbashi::limit_of(fd, out)
     if limit.nil?
-      sure_of_wait(() -> rested(fd, out, 0), (ms) -> rested(fd, out, ms))
+      without_limit(fd, out)
     else
       ends = now_ms + limit
       sure_of_wait(
@@ -94,6 +94,12 @@ def c_ready(fd, out)
         c_failed(EAGAIN)
       end
     end
+  end
+end
+
+def without_limit(fd, out)
+  if patient?(fd)
+    sure_of_wait(() -> rested(fd, out, 0), (ms) -> rested(fd, out, ms))
   end
 end
 
@@ -1248,7 +1254,7 @@ def socket_word(name)
     (fd, _) -> sure(yuketsu::sanbashi::listening_at(fd))
   elsif name == "accept"
     fn(fd, addr, size)
-      c_ready(fd, false)
+      without_limit(fd, false)
       r = yuketsu::sanbashi::met(fd)
       sure(r[0])
       address_put(addr, size, r[2])
