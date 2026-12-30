@@ -1,25 +1,48 @@
 {
   "schema": 1,
-  "bluefile_b3": "b3:05f31aaecc9ab699e3fd691fb56019eb3c96ea01aa341d1184e705f93a739cd6",
+  "bluefile_b3": "b3:b6a390eec46a4cb833366fe6307e07a6f7d3160b9abbc70c18bf103e02786d70",
   "manifest": {
     "schema": 1,
-    "name": "yuketsu",
+    "name": "bidama-yuketsu",
     "version": "0.1.0",
     "needs": {},
     "when": "anytime",
-    "sources": {},
+    "sources": {
+      "bidama-tsukiawase": {
+        "url": "github:pleme-io/bidama-tsukiawase",
+        "dir": "bidamas"
+      }
+    },
     "packages": [
-      "bidamas"
+      "bidamas",
+      "spec"
     ],
     "runs": {},
     "tools": [],
-    "checks": {},
+    "checks": {
+      "spec": {
+        "file": "spec/check.b",
+        "inputs": [
+          "bidamas",
+          "spec"
+        ],
+        "stage": "push"
+      }
+    },
     "apps": {
       "yuketsu": {
         "file": "main.b"
       }
     },
-    "catalog": null
+    "catalog": "bidamas/CATALOG.md",
+    "coverage": "gen/test-beside.b"
   },
-  "sources": {}
+  "sources": {
+    "bidama-tsukiawase": {
+      "url": "github:pleme-io/bidama-tsukiawase",
+      "rev": "d86777cf97c16f980d0e4a3dd64041f4dc12a436",
+      "narHash": "sha256-UUzfPPH27L4y1v+hGdbotxtfyKj2zze3VZ6C+gDwZvE=",
+      "storePath": "/nix/store/ngkriwaji4v6hs7b5pk2fxqbw78qfbap-source"
+    }
+  }
 }
