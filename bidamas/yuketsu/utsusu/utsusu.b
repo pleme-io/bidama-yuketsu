@@ -3610,7 +3610,7 @@ def statements(c, env, body, want)
   end
 end
 
-WINDOWS = %w[slice_mut slice_u8_mut as_slice_mut]
+WINDOWS = %w[slice_mut slice_u8_mut as_slice_mut view_of_mut]
 
 @doc """
 window_parts: the owner and the bounds a call for a writable slice names, or nil when a call is anything else.

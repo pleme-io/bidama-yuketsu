@@ -259,3 +259,22 @@ impl<K: std.Eq, V: std.Eq> std.Eq for OrderedMap<K, V> { fn eq(a: Self, b: Self)
 impl<K: std.Show, V: std.Show> std.Show for OrderedMap<K, V> {
     fn show(m: Self, mut s: str) { std.Show.show(m.rows, mut s) }
 }
+
+namespace std.bytes
+
+pub fn std.bytes.Bytes.write_spare(mut b: std.bytes.Bytes, max_add: u64, f: |mut std.bytes.SpareWriter| -> () fails E) -> u64 fails E {
+    let start: u64 = b.len()
+    let end: u64 = start + max_add
+    let raw: Vec<u8> = b.view_of().to_vec()
+    raw.resize(end, 0u8)
+    let w: std.bytes.SpareWriter = std.bytes.SpareWriter { data: raw, start: start, pos: start, cap: end }
+    f(mut w)?
+    let done: Vec<u8> = w.data
+    done.truncate(w.pos)
+    b = done
+    w.pos - start
+}
+
+pub fn std.Vec.write_spare_u8(mut v: Vec<u8>, max_add: u64, f: |mut std.bytes.SpareWriter| -> () fails E) -> u64 fails E {
+    std.bytes.Bytes.write_spare(mut v, max_add, f)?
+}
