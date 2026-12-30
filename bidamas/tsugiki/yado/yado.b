@@ -463,7 +463,7 @@ end
 
 test "input, random bytes and the terminal answer", {
   kind: :integration,
-  allow: %i[entropy terminal]
+  allow: %i[entropy environment terminal]
 }
   stdin_push(["one"])
   assert host_word("host_hear", []) == unlines(["one"])

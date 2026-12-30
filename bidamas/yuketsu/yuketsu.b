@@ -775,7 +775,7 @@ end
 
 test "a program reads the host through its layer", {
   kind: :integration,
-  allow: %i[entropy terminal]
+  allow: %i[entropy filesystem terminal]
 }
   assert ALL["host-word"]("host_exists", [], ["/nowhere/at/all"]) == [0, false]
 end
