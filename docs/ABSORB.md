@@ -1,6 +1,6 @@
 # Absorb the next language
 
-Up: [README](../README.md) · Worked example: `bidamas/yuketsu` (Blood)
+Up: [README](../README.md) · Doctrine: [`theory/TSUGIKI.md`](https://github.com/pleme-io/theory/blob/main/TSUGIKI.md) · Worked example: `bidamas/yuketsu` (Blood)
 
 ```mermaid
 flowchart LR
@@ -45,3 +45,4 @@ flowchart LR
 | Two workers wrote one cache file | a random name, then a rename |
 | A new field in the tree was not in the list of names | each run parsed the file again; raise `FORM` and add the name |
 | A test read the guest's own memory layout | count those tests apart; they are not a gap in the language |
+| Text with control characters froze wrong, so one file gave 55 of 110 frozen and 108 live | run a sample live and frozen before a full count |
