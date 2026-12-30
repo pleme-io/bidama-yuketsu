@@ -10,7 +10,7 @@ use("moji", %i[after_first before_first pad_left])
 use("retsu", [:first])
 use("tsugiki/haken")
 use("tsugiki/mihari")
-use("tsugiki/nagare", %i[fail_with missing trap])
+use("tsugiki/nagare", %i[exit_with fail_with missing trap])
 
 use(
   "tsugiki/yado",
@@ -1263,7 +1263,7 @@ def signal_word(name)
     sent_here
   elsif name == "kill"
     fn(pid, sign)
-      if pid == SELF
+      if pid == cell_get(SELF_HERE)
         sent_here(sign)
       else
         r = tsugiki::haken::told_off(pid, sign)
@@ -1335,7 +1335,21 @@ end
 
 def machine_word(name)
   if name == "getpid"
-    () -> SELF
+    () -> cell_get(SELF_HERE)
+  elsif name == "getppid"
+    fn()
+      if cell_get(SELF_HERE) == SELF
+        1
+      else
+        SELF
+      end
+    end
+  elsif name == "fork"
+    () -> forked
+  elsif name == "_exit" or name == "exit"
+    (status) -> exit_with(status)
+  elsif name == "alarm"
+    (_seconds) -> 0
   elsif name == "usleep"
     fn(us)
       waited(() -> false, us * 1000)
@@ -1462,6 +1476,56 @@ end
 
 def behave(sign, how)
   cell_put(MANNERS, assoc(cell_get(MANNERS), to_s(sign), how))
+end
+
+MANY_HERE = cell(nil)
+SELF_HERE = cell(SELF)
+
+@doc """
+copied: C's `fork`, for a `let` whose value asks for it. `rest` is the rest of the block as a function of that value. It runs first as the copy, where `fork` answered 0, on a state of its own that `kept` puts back, and then here, where `fork` answered the copy's number.
+"""
+def copied(value, rest, kept)
+  mem = yuketsu::jiban::ground
+  back = kept()
+  pid = tsugiki::nagare::after(
+    fn()
+      tsugiki::haken::copied(
+        append(
+          [
+            ASKED,
+            BLOCKED,
+            FLOCKS,
+            MANNERS,
+            SELF_HERE,
+            UMASK,
+            WAITING,
+            mem,
+            tsugiki::yado::VARS,
+            yuketsu::jiban::SCOPES
+          ],
+          yuketsu::junban::held_cells
+        ),
+        fn()
+          yuketsu::junban::alone
+          cell_put(SELF_HERE, SELF + 1)
+          cell_put(MANY_HERE, 0)
+          rest(value())
+        end
+      )
+    end,
+    back
+  )
+  cell_put(MANY_HERE, pid)
+  rest(value())
+end
+
+def forked()
+  n = cell_get(MANY_HERE)
+  if n.nil?
+    missing("a `fork` whose answer no `let` holds")
+  end
+  cell_put(MANY_HERE, nil)
+  n
 end
 
 @doc """
@@ -2001,4 +2065,28 @@ test "a text of C's comes back as an address where the declaration wants a C str
   assert c_word("unsetenv")("MADOGUCHI_X") == 0
   assert c_word("*-getenv")("MADOGUCHI_X") == NONE
   assert refusal(() -> c_word("setenv")("A=B", "1", 1)) == 22
+end
+
+test "a copy of the program answers its own number, and leaves this one as it was", {
+  kind: :integration,
+  allow: %i[network process]
+}
+  me = c_word("getpid")()
+  told = cell([])
+  pid = copied(
+    () -> c_word("fork")(),
+    fn(n)
+      if n == 0
+        cell_put(told, [c_word("getpid")() != me, c_word("getppid")() == me])
+        c_word("umask")(0)
+        c_word("_exit")(1)
+      end
+      n
+    end,
+    () -> () -> nil
+  )
+  assert cell_get(told) == [true, true]
+  assert c_word("getpid")() == me
+  assert waited_for(pid, false).status == 1
+  assert cell_get(UMASK) == 18
 end

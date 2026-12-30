@@ -4,13 +4,32 @@ haken (派遣, sending workers out): the programs a guest starts and does not wa
     ended_of(1) #=> nil
 """
 
+use("moji", [:after_first])
+use("tsugiki/nagare", %i[exit_with missing trap])
+
 use(
   "tsugiki/yado",
-  %i[carried carry doubled heard_from held piped setting shut why_of]
+  %i[
+    carried
+    carry
+    doubled
+    heard_from
+    held
+    piped
+    sent
+    setting
+    shut
+    told_to
+    why_of
+  ]
 )
+
+COPIES = 10_000_000
+ABORTED = 6
 
 SENT = cell([])
 KNOWN = cell([])
+MADE = cell(COPIES)
 NO_CHILD = 3
 
 @doc """
@@ -88,14 +107,64 @@ def ended_of(which)
   if length(mine) == 0
     nil
   else
-    row = find(mine, (r) -> exec_ended(r.child) != nil)
+    row = find(mine, (r) -> end_of(r) != nil)
     if row.nil?
       :running
     else
       carry
-      end_ = exec_ended(row.child)
+      end_ = end_of(row)
       {pid: row.pid, status: end_.status, signal: end_.signal}
     end
+  end
+end
+
+def end_of(r)
+  r[:ended] or exec_ended(r.child)
+end
+
+@doc """
+copied: the number of a copy of the guest that has already run. C's `fork` answers twice, once in each program. Here the whole state of the guest is a value, so the copy runs first, on the state it was given, and then every cell of `cells` is put back. What it wrote into a pipe or a file stays, as it does on a machine. A copy that waits for the program it was copied from is refused by name.
+"""
+def copied(cells, body)
+  pid = cell_get(MADE) + 1
+  cell_put(MADE, pid)
+  was = map(cell_get, cells)
+  earlier = cell_get(SENT)
+  cell_put(SENT, [])
+  ended = tsugiki::nagare::after(
+    () -> tsugiki::yado::lent_to(() -> last_of(body)),
+    fn()
+      map((i) -> cell_put(cells[i], was[i]), range(length(cells)))
+      cell_put(SENT, earlier)
+    end
+  )
+  cell_put(SENT, append(earlier, [{pid:, child: nil, ended:}]))
+  pid
+end
+
+def last_of(body)
+  body()
+  missing("a copy of the program that goes on past the block it was made in")
+rescue :guest_exit as e
+  {status: bit_and(e.data, 255), signal: nil}
+rescue :guest_trap, :guest_assert as e
+  if contains?(e.message, "deadlock")
+    missing("a copy that waits for the program it was copied from")
+  end
+  report = text_bytes("trap: #{e.message}#{line_break}")
+  if held(2).nil?
+    sent(2, report)
+  else
+    told_to(2, report)
+  end
+  {status: -1, signal: signal_in(e.message)}
+end
+
+def signal_in(message)
+  if contains?(message, "ended on signal ")
+    to_int!(after_first(message, "ended on signal "))
+  else
+    ABORTED
   end
 end
 
@@ -122,7 +191,7 @@ def told_off(which, sign)
   here = find(cell_get(SENT), (r) -> r.pid == pid)
   if not member?(pid, cell_get(KNOWN))
     told_beneath(which, sign)
-  elsif here != nil and exec_ended(here.child) != nil and which > 0
+  elsif here != nil and end_of(here) != nil and which > 0
     0
   elsif which > 0 and here.nil?
     NO_CHILD
@@ -149,6 +218,36 @@ def told_beneath(pid, sign)
   else
     NO_CHILD
   end
+end
+
+test "a copy of the program runs on a state of its own, and its end is asked for by its number", {
+  kind: :integration,
+  allow: %i[network process]
+}
+  [out, out_in] = piped
+  state = cell(1)
+  pid = copied(
+    [state],
+    fn()
+      cell_put(state, 2)
+      told_to(out_in, [7])
+      shut(out)
+      exit_with(263)
+    end
+  )
+  assert cell_get(state) == 1
+  assert ended_of(pid) == {pid:, status: 7, signal: nil}
+  assert ended_of(-1).pid == pid
+  let_go(pid)
+  assert ended_of(pid).nil?
+  assert heard_from(out, 8) == [0, [7]]
+  assert shut(out_in) == 0
+  assert heard_from(out, 8) == [0, []]
+  shut(out)
+  trapped = copied([], () -> trap("the program ended on signal 9"))
+  assert ended_of(trapped).signal == 9
+  assert ended_of(copied([], () -> trap("overflow"))).signal == ABORTED
+  assert (copied([], () -> nil) rescue nil).nil?
 end
 
 test "a program that a sent one started takes a signal, and a stranger does not", {

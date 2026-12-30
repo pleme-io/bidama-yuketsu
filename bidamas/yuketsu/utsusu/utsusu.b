@@ -342,6 +342,7 @@ def program(its, finder, traced)
     wraps: cell(false),
     faults: cell([]),
     fallible: cell(false),
+    forks: cell(false),
     asked: cell({}),
     seen: cell({}),
     quotes: cell([]),
@@ -4314,9 +4315,74 @@ def let_statement(c, env, s, more, want)
   end
 end
 
+@doc """
+let_forked: a `let` whose value asks for `fork`, so that what follows it runs once for each program: the rest of the block is a function of that value, and `kept` puts back the names the copy stored to.
+"""
+def let_forked(c, env, x, v, body)
+  pairs = map(
+    (h) -> [fresh(c, "was"), h],
+    filter(
+      (h) -> map?(h) and h[:s] != nil and symbol?(h.s) and h[:window].nil?,
+      map(
+        last,
+        filter((kv) -> not starts_with?(to_s(first(kv)), "#"), map_entries(env))
+      )
+    )
+  )
+  kept = thunk(
+    [
+      sym("let"),
+      map(
+        fn(p)
+          [
+            p[0],
+            if p[1].box
+              [sym("cell_get"), p[1].s]
+            else
+              p[1].s
+            end
+          ]
+        end,
+        pairs
+      ),
+      thunk(
+        begin_of(
+          append(
+            map(
+              fn(p)
+                [
+                  sym(
+                    if p[1].box
+                      "cell_put"
+                    else
+                      "set!"
+                    end
+                  ),
+                  p[1].s,
+                  p[0]
+                ]
+              end,
+              pairs
+            ),
+            [nil]
+          )
+        )
+      )
+    ]
+  )
+  call_rt("copied", [thunk(v), fun_of([x], body), kept])
+end
+
 def let_value(c, env, s, more, want)
   t = typed(c, env, s.type)
+  cell_put(c.forks, false)
   v = low(c, env, s.value, t)
+  joined = if cell_get(c.forks)
+    (x, value, body) -> let_forked(c, env, x, value, body)
+  else
+    let_in
+  end
+  cell_put(c.forks, false)
   vt = either(t, v[1])
   if s.pattern.k == :id and s.pattern.n != "_"
     x = fresh(c, "v_#{s.pattern.n}")
@@ -4326,14 +4392,14 @@ def let_value(c, env, s, more, want)
       later(c, env, s.pattern.n, x, vt, more)
     end
     r = statements(c, bind(env, s.pattern.n, x, guess, false), more, want)
-    [let_in(x, v[0], r[0]), r[1]]
+    [joined(x, v[0], r[0]), r[1]]
   else
     x = fresh(c, "p")
     p = pattern(c, env, s.pattern, x, vt)
     r = statements(c, bound(env, p.binds), more, want)
     body = wrapped(p.binds, r[0])
     [
-      let_in(
+      joined(
         x,
         v[0],
         if p.holds == true
@@ -5337,6 +5403,9 @@ def perform(c, env, e, o)
     end
     wanted(c, key)
   elsif d.body != nil and not any?((x) -> not string?(x), d.body.parts)
+    if member?("fork", d.body.parts)
+      cell_put(c.forks, true)
+    end
     name = if fails?(d)
       join(d.body.parts, "")
     else

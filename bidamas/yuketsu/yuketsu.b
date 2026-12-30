@@ -85,6 +85,7 @@ ALL = reduce(
   [
     ["atomic-word", atomic_word],
     ["flipped", flipped],
+    ["copied", yuketsu::madoguchi::copied],
     ["fork", fork],
     ["host-word", (name, _ts, xs) -> host_word(name, xs)],
     ["lanes", lanes],
@@ -1056,6 +1057,42 @@ test "a program names a C function by a word of its own and talks through a pipe
     ]
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
+
+test "a program that calls `fork` goes on twice, and each one has names of its own", {
+  kind: :integration,
+  allow: %i[network process]
+}
+  text = join_lines(
+    [
+      "struct Ends { r: i32, w: i32 }",
+      "struct One { b: u8 }",
+      "struct Code { raw: i32 }",
+      "extern service Unix {",
+      "  fn pipe(mut ends: Ends) -> i32 = \"pipe\";",
+      "  fn split() -> i32 = \"fork\";",
+      "  fn leave(code: i32) = \"_exit\";",
+      "  fn reap(pid: i32, mut code: Code, how: i32) -> i32 = \"waitpid\";",
+      "  fn shut(fd: i32) -> i32 = \"close\";",
+      "  fn put(fd: i32, x: One, n: u64) -> i64 = \"write\";",
+      "  fn take(fd: i32, mut x: One, n: u64) -> i64 = \"read\";",
+      "}",
+      "fn count(mut n: u8) { n += 1u8 }",
+      "test \"both\" { provide { Unix } {",
+      "  let e = Ends { r: 0, w: 0 }; Unix.pipe(mut e); let n = 4u8; let seen: Vec<u8> = Vec.new()",
+      "  let pid = Unix.split()",
+      "  if pid == 0 { Unix.shut(e.r); count(mut n); seen.push(n); Unix.put(e.w, One { b: seen[0] }, 1); Unix.leave(3) }",
+      "  assert pid > 0; assert n == 4u8 && seen.len() == 0",
+      "  let c = Code { raw: 0 }; assert Unix.reap(pid, mut c, 0) == pid; assert c.raw == 768",
+      "  assert Unix.reap(pid, mut c, 0) == -1; assert Unix.shut(e.w) == 0",
+      "  let x = One { b: 0 }; assert Unix.take(e.r, mut x, 1) == 1; assert x.b == 5",
+      "  assert Unix.take(e.r, mut x, 1) == 0 } }",
+      "test \"stops\" { provide { Unix } { let pid = Unix.split(); if pid == 0 { assert false }",
+      "  let c = Code { raw: 0 }; Unix.reap(pid, mut c, 0); assert c.raw == 6 } }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""]]
 end
 
 test "a layer that ends in `..` passes on what it does not name"

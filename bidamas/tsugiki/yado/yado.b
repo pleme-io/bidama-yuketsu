@@ -7,8 +7,9 @@ yado: the machine under a guest program. The guest's own library holds its servi
 use("junjo", [:sort_by])
 use("moji", %i[after_first before_first includes])
 use("retsu", [:first])
+use("tsugiki/nagare")
 
-OPEN = cell({next: 3, held: {}})
+OPEN = cell({held: {}})
 
 NOT_FOUND = 2
 IO_FAULT = 5
@@ -151,8 +152,22 @@ end
 
 def numbered(h)
   t = cell_get(OPEN)
-  cell_put(OPEN, {next: t.next + 1, held: assoc(t.held, t.next, h)})
-  t.next
+  fd = lowest(t.held, 3)
+  cell_put(OPEN, {held: assoc(t.held, fd, h)})
+  fd
+end
+
+@doc """
+lowest: the first number from `n` on that a table does not hold, as a machine numbers what it opens.
+
+    lowest({"3" => 1}, 3) #=> 3
+"""
+def lowest(held, n)
+  if get(held, n).nil?
+    n
+  else
+    lowest(held, n + 1)
+  end
 end
 
 @doc """
@@ -313,6 +328,40 @@ def doubled(fd)
     end
     numbered(assoc(h, :apart, true))
   end
+end
+
+@doc """
+lent_to: run something with a hold of its own on every open number. What it shuts stays open here, what it opens is shut at its end, and what it writes into a pipe is there to read.
+
+    lent_to(() -> open_numbers) == open_numbers #=> true
+"""
+def lent_to(body)
+  was = cell_get(OPEN)
+  cell_put(
+    OPEN,
+    {
+      held: reduce(
+        (m, kv) -> assoc(m, kv[0], lent(kv[1])),
+        was.held,
+        map_entries(was.held)
+      )
+    }
+  )
+  tsugiki::nagare::after(
+    body,
+    fn()
+      map(shut, open_numbers)
+      cell_put(OPEN, was)
+    end
+  )
+end
+
+def lent(h)
+  if h[:line] != nil
+    l = cell_get(h.line)
+    cell_put(h.line, assoc(l, h.side, get(l, h.side) + 1))
+  end
+  assoc(h, :lent, true)
 end
 
 @doc """
@@ -682,16 +731,13 @@ def renumbered(from, to)
   end
   t = cell_get(OPEN)
   h = get(t.held, from)
-  cell_put(
-    OPEN,
-    {next: t.next, held: assoc(dissoc(t.held, from), to, dissoc(h, :apart))}
-  )
+  cell_put(OPEN, {held: assoc(dissoc(t.held, from), to, dissoc(h, :apart))})
   to
 end
 
 def keep(fd, h)
   t = cell_get(OPEN)
-  cell_put(OPEN, {next: t.next, held: assoc(t.held, fd, h)})
+  cell_put(OPEN, {held: assoc(t.held, fd, h)})
 end
 
 @doc """
@@ -757,13 +803,13 @@ def shut(fd)
   if h.nil?
     BAD_FILE
   else
-    if h[:wire] != nil
+    if h[:wire] != nil and h[:lent].nil?
       tcp_close(h.wire)
     elsif h[:line] != nil
       l = cell_get(h.line)
       cell_put(h.line, assoc(l, h.side, get(l, h.side) - 1))
     end
-    cell_put(OPEN, {next: t.next, held: dissoc(t.held, fd)})
+    cell_put(OPEN, {held: dissoc(t.held, fd)})
     carry
     0
   end

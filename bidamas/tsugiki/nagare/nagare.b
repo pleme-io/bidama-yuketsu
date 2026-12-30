@@ -15,6 +15,13 @@ def missing(what)
   raise(:guest_missing, what)
 end
 
+@doc """
+exit_with: the guest ends here with a status; no cleanup of the guest language runs.
+"""
+def exit_with(status)
+  raise(:guest_exit, "exit #{status}", {data: status})
+end
+
 def fail_with(v)
   raise(:guest_fail, "a failure nothing caught", {data: v})
 end

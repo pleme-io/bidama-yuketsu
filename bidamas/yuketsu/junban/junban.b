@@ -35,6 +35,21 @@ FOREVER = 4_611_686_018_427_387_904
 NAMED = cell(0)
 
 @doc """
+held_cells: the cells that hold where the tasks of a run are.
+"""
+def held_cells()
+  [HERE, WATCHES, QUEUE, BENEATH, SLOTS, ROOMS, LOOKS]
+end
+
+@doc """
+alone: the tasks and the waits of a copy of the program, which has only the one that made it.
+"""
+def alone()
+  cell_put(QUEUE, [])
+  cell_put(BENEATH, [])
+end
+
+@doc """
 within: a body run in a scope, whose tasks all end before the scope does. A failure cancels the ones still waiting.
 """
 def within(scope, body)
