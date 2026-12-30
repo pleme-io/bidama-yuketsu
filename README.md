@@ -1,4 +1,4 @@
-# yuketsu 輸血 — Blood programs run by blue
+# bidama-yuketsu 輸血 — Blood programs run by blue
 
 yuketsu reads the source of the [Blood](https://github.com/anomalyco/blood)
 language and makes it blue. No part of Blood's toolchain takes part. blue never
@@ -19,6 +19,8 @@ blue run main.b - FILE                          # run the tests of a file
 blue run main.b run - FILE ARGS                 # run a program
 blue run main.b freeze - FILE OUT               # write it as a blue program
 ```
+
+`nix run .#blood -- run - FILE` is the same program from the flake.
 
 `-` means the library of the settings. A path in its place is a shelf made by
 `blue run main.b index FILES.txt LAYERS… > shelf.tsv`.
@@ -41,7 +43,20 @@ Off by default. They live in `~/.config/yuketsu/yuketsu.yaml`, or in the environ
 - ❌ It does not run Blood's checker: it accepts some programs that Blood refuses.
 - ❌ It has no addresses, no sockets and no real threads. A program that needs one stops with the name of what is missing.
 
+## Develop
+
+```text
+blue test bidamas/yuketsu/yuketsu.b     # one package
+blue test spec/check.b                  # the spec against the code
+nix flake check                         # every check
+```
+
+The spec comes first: [spec/README.md](spec/README.md). After an edit, `blue lock --keep .`
+writes the lock and `nix run .#regen` writes the catalogue. `bidamas/`, `layers/`, `spec/`,
+`docs/`, the baseline in `gen/` and the locks belong to this repository; the other files are
+rendered by repo-forge from this repository's row in its `repos.lisp`.
+
 The way to absorb another language: [docs/ABSORB.md](docs/ABSORB.md).
 
 The names and signatures in `layers/` follow Blood's standard library, which is
-MIT licensed, copyright its authors.
+MIT licensed: [layers/LICENSE](layers/LICENSE).

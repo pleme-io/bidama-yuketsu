@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "bluefile_b3": "b3:b6a390eec46a4cb833366fe6307e07a6f7d3160b9abbc70c18bf103e02786d70",
+  "bluefile_b3": "b3:4050f048f3bb9c48039667664f431531a9b80c811cb0c6dc03fac561f198a36e",
   "manifest": {
     "schema": 1,
     "name": "bidama-yuketsu",
@@ -30,7 +30,7 @@
       }
     },
     "apps": {
-      "yuketsu": {
+      "blood": {
         "file": "main.b"
       }
     },

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec nix run github:pleme-io/bidama-settei#live-gate -- --prepush --repo "$(git rev-parse --show-toplevel)" --baseline "${PLEME_LIVE_CONFIG_BASELINE:-$HOME/code/github/pleme-io/nix/docs/live-config.baseline}"
