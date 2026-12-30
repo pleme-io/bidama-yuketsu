@@ -226,7 +226,13 @@ def system_word(service, op)
     fn()
       at = given(ground, 16)
       poke(ground, at, 4, TIMED_OUT)
-      at
+      made(
+        "std.Option",
+        "Some",
+        1,
+        ["value"],
+        [made("std.ffi.Ptr", nil, 0, ["addr"], [at])]
+      )
     end
   elsif op == "thread_right"
     () -> 1
