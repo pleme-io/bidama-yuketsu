@@ -4,9 +4,11 @@ yuketsu: Blood programs run by blue. A Blood file is read, lowered to the tatara
     passed(ran(quiet, "test \"one\" { assert(1 + 1 == 2) }", {})) #=> 1
 """
 
+use("junjo", [:sort])
 use("moji", %i[after_first trim])
 use("retsu", %i[first flat_map rest])
 use("settei")
+use("tsugiki/kura")
 use("tsugiki/touketsu", %i[reached tried valued written])
 use("tsugiki/yado", %i[given host_word])
 use("umu", %i[from_nil value_or])
@@ -379,10 +381,45 @@ def plain(text)
 end
 
 @doc """
+configured: the shelf of the library that the settings name, kept by the list of its files and their text.
+"""
+def configured(config)
+  if config.library.dir.nil?
+    raise(
+      :bad_option,
+      "`-` names the library of `library.dir`, which is not set: YUKETSU_LIBRARY__DIR, or library.dir in ~/.config/yuketsu/yuketsu.yaml"
+    )
+  end
+  files = sort(
+    filter((p) -> ends_with?(p, ".blood"), walk_dir(config.library.dir))
+  )
+  told = join(map((p) -> "#{p} #{blake3_hex(read_file(p))}", files), line_break)
+  found = tsugiki::kura::kept(
+    config.store.dir,
+    "shelf",
+    told,
+    () -> shelf(index(files)),
+    (x) -> x
+  )
+  assoc(
+    found,
+    "#layers",
+    filter(
+      (p) -> p != "",
+      split(value_or(from_nil(config.library.layers), ""), ":")
+    )
+  )
+end
+
+@doc """
 opened: a shelf read from its file, with the items of the layers it names, which win over the library's own.
 """
 def opened(config, path)
-  books = shelf(read_file(path))
+  books = if path == "-"
+    configured(config)
+  else
+    shelf(read_file(path))
+  end
   assoc(
     books,
     "#layers",
@@ -631,6 +668,22 @@ def performed_main(config, path, books, args)
 end
 
 MODEL = {
+  library: {
+    dir: settei::knob(
+      nil,
+      {
+        type: :text,
+        doc: "the folder of Blood's own library; unset, no Blood program runs without a shelf of its own"
+      }
+    ),
+    layers: settei::knob(
+      nil,
+      {
+        type: :text,
+        doc: "the layer files that win over the library, with `:` between them"
+      }
+    )
+  },
   run: {
     traced: settei::knob(
       false,
@@ -747,11 +800,26 @@ test "a whole program runs, its names found on a shelf", {
     json_write({"f:math.half" => ["#{dir}/half.blood"]})
   )
   config = {
+    library: {dir:, layers: nil},
     run: {traced: false, forms: false, packages: nil},
     store: {dir: "#{dir}/store"}
   }
   books = opened(config, "#{dir}/shelf")
   path = "#{dir}/main.blood"
   assert performed_main(config, path, beside(config, books, path), []) == 7
+  own = opened(config, "-")
+  assert performed_main(config, path, beside(config, own, path), []) == 7
   rm_rf(dir)
+end
+
+def kind_of(f)
+  f()
+  nil
+rescue e
+  e.kind
+end
+
+test "without a library in the settings, `-` is refused by name"
+  none = {library: {dir: nil, layers: nil}, store: {dir: nil}}
+  assert kind_of(() -> opened(none, "-")) == :bad_option
 end

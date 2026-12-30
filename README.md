@@ -13,11 +13,15 @@ loads this package: it is built with blue and is not a part of it.
 ## Use it
 
 ```text
-blue run main.b index files.txt layers/shapes.blood layers/in_turn.blood layers/host.blood layers/ciphers.blood > shelf.tsv
-blue run main.b shelf.tsv FILE                  # run the tests of a file
-blue run main.b run shelf.tsv FILE ARGS         # run a program
-blue run main.b freeze shelf.tsv FILE OUT       # write it as a blue program
+export YUKETSU_LIBRARY__DIR=…/blood/std          # the switch: unset, nothing of Blood is read
+export YUKETSU_LIBRARY__LAYERS=layers/shapes.blood:layers/in_turn.blood:layers/host.blood:layers/ciphers.blood
+blue run main.b - FILE                          # run the tests of a file
+blue run main.b run - FILE ARGS                 # run a program
+blue run main.b freeze - FILE OUT               # write it as a blue program
 ```
+
+`-` means the library of the settings. A path in its place is a shelf made by
+`blue run main.b index FILES.txt LAYERS… > shelf.tsv`.
 
 ## Settings
 
@@ -25,6 +29,8 @@ Off by default. They live in `~/.config/yuketsu/yuketsu.yaml`, or in the environ
 
 | Setting | Default | What it does |
 |---|---|---|
+| `library.dir` | unset | the folder of Blood's own library |
+| `library.layers` | unset | the layers that win over it, with `:` between them |
 | `store.dir` | unset | keeps each parsed file by its content |
 | `run.packages` | unset | the folder of Blood's own packages |
 | `run.traced` | `false` | names the calls that lead to a refusal |
