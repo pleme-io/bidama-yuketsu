@@ -15,6 +15,7 @@ fn host_cwd() -> str = @intrinsic("host_cwd")
 fn host_wall() -> i64 = @intrinsic("host_wall")
 fn host_random(n: u64) -> Vec<u8> = @intrinsic("host_random")
 fn host_now() -> u64 = @intrinsic("now_ns")
+fn host_sleep(ns: i64) -> bool = @intrinsic("turn_sleep")
 fn host_put(fd: i32, bytes: [u8]) -> i32 = @intrinsic("host_put")
 
 fn host_checked(code: i32, path: str) fails { std.sys.IoError } {
@@ -56,6 +57,7 @@ pub layer std.sys.SystemEnv: std.sys.Env {
 
 pub layer std.sys.Clock.Live: std.sys.Clock {
     fn now() -> u64 { host_now() }
+    fn sleep(d: std.time.Duration) { if d.ns > 0 { let _ = host_sleep(d.ns) } }
     fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: host_wall() } }
     fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
 }

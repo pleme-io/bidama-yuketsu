@@ -52,18 +52,22 @@ TIMED_OUT = 60
 
 REUSED = 512
 BROAD = 32
+ROOM_OUT = 4097
+ROOM_IN = 4098
 HEARD_IN = 4102
 TOLD_IN = 4101
 ONLY_SIX = [41, 27]
 
 @doc """
-KEPT: the options that hold here: an address used again at once, a port that others may share, no signal for a closed peer, a send to everyone, a limit on a wait, IPv6 alone, no wait to fill a packet, and the wait to fill one, which here changes no byte.
+KEPT: the options that hold here: an address used again at once, a port that others may share, no signal for a closed peer, a send to everyone, the room for what waits, which C lets a machine take as advice, a limit on a wait, IPv6 alone, no wait to fill a packet, and the wait to fill one, which here changes no byte.
 """
 KEPT = [
   [SOCKETS, 4],
   [SOCKETS, REUSED],
   [SOCKETS, 4130],
   [SOCKETS, BROAD],
+  [SOCKETS, ROOM_OUT],
+  [SOCKETS, ROOM_IN],
   [SOCKETS, HEARD_IN],
   [SOCKETS, TOLD_IN],
   ONLY_SIX,
