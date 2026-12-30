@@ -17,8 +17,6 @@ SMALLEST = shift_left(1, 63)
 
 LARGEST = bit_not(SMALLEST)
 
-# ── failures and control ──
-
 @doc """
 trap: stop the program as Blood does on a fault; no Blood handler sees it.
 """
@@ -309,8 +307,6 @@ def race_rest(fs, e)
   end
 end
 
-# ── values ──
-
 @doc """
 made: a struct or enum value: its type `s`, its variant `v` or nil, the variant's place `o`, its field names `n` and their values `p`.
 """
@@ -471,8 +467,6 @@ end
 def filled(x, n)
   map((_) -> x, range(n))
 end
-
-# ── numbers ──
 
 def negative_bits?(n)
   n < 0
@@ -1005,8 +999,6 @@ def float_rem(a, b)
   a - b * to_float(converted("f64", "i64", a / b))
 end
 
-# ── order and text ──
-
 @doc """
 order_of: below, at or above 0 as `a` comes before, with or after `b`: numbers, text by its bytes, lists by element, values by variant and then by field.
 
@@ -1268,8 +1260,6 @@ def text_edit(name, s, args)
     missing("the method `#{name}` of a text")
   end
 end
-
-# ── lists and maps ──
 
 def got(xs, i)
   if i < 0 or i >= length(xs)
@@ -2379,8 +2369,6 @@ def cell_of(v)
   cell(v)
 end
 
-# ── properties ──
-
 def drawn(state, t)
   s = wrap_add(
     wrap_mul(cell_get(state), 6_364_136_223_846_793_005),
@@ -2401,8 +2389,6 @@ def property(seed, trials, f)
   bad = find(range(trials), (_) -> f(state) == false)
   assert_true(bad.nil?, "property failed on trial #{bad}")
 end
-
-# ── layers ──
 
 LAYERS = cell([])
 

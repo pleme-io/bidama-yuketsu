@@ -191,8 +191,6 @@ def tried(p, f)
   end
 end
 
-# ── items ──
-
 def read_items(p, ns, acc)
   if peek(p).t == :eof
     reverse(acc)
@@ -604,8 +602,6 @@ def comma_types(p, acc)
   end
 end
 
-# ── types ──
-
 @doc """
 read_type: one type, as its name `n` and its arguments `a`. A view of T is T, and slices, arrays and vectors are all `Vec`.
 """
@@ -708,8 +704,6 @@ def type_atom(p)
   end
 end
 
-# ── blocks and statements ──
-
 def block(p)
   want(p, "{")
   {k: :block, body: until_close(p, "}", statement)}
@@ -756,8 +750,6 @@ def let_statement(p)
   end
   {k: :let, pattern:, type:, value:, other:}
 end
-
-# ── expressions ──
 
 def expr(p, floor)
   climb(p, unary(p), floor)

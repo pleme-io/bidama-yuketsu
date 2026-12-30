@@ -123,8 +123,6 @@ def member(v)
   end
 end
 
-# ── from a plan to a tree ──
-
 @doc """
 grown: a tree with every number a deriver left in it replaced by the node it stands for.
 """
@@ -560,8 +558,6 @@ def type_node(w, id)
     {n: "Self", a: []}
   end
 end
-
-# ── from a type to a schema ──
 
 def struct_of(s, pairs)
   made(s, nil, 0, map(first, pairs), map(last, pairs))

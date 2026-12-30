@@ -221,6 +221,8 @@ BLOCK_STOP = bytes_text([0])
 
 @doc """
 block: the pieces of a block string: its first line break and its last go, and so does the closing line's margin at the start of each line.
+
+    block("") #=> []
 """
 def block(text)
   ls = split(replace(text, unlines(["\r"]), line_break), line_break)

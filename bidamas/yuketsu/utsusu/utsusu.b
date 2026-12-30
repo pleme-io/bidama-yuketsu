@@ -42,8 +42,6 @@ PRELUDE = unlines(
   ]
 )
 
-# ── forms ──
-
 def sym(name)
   first(read_forms(name))
 end
@@ -89,8 +87,6 @@ end
 def refuse(what)
   raise(:unabsorbed, what)
 end
-
-# ── types ──
 
 def ty(n, a)
   {n:, a:}
@@ -302,8 +298,6 @@ def unify(open, written, t, vars)
   end
 end
 
-# ── the program's tables ──
-
 def table(xs)
   reduce((m, kv) -> assoc(m, kv[0], kv[1]), {}, xs)
 end
@@ -311,8 +305,9 @@ end
 @doc """
 program: the tables of a Blood program, growing as `finder` brings in the files a name leads to.
 """
-def program(its, finder)
+def program(its, finder, traced)
   c = {
+    traced:,
     types: cell({}),
     consts: cell({}),
     traits: cell({}),
@@ -487,8 +482,6 @@ def type_text(t)
   end
 end
 
-# ── names in scope ──
-
 def bind(env, name, s, t, box)
   assoc(env, name, {s:, t:, box:})
 end
@@ -524,8 +517,6 @@ end
 def targs_of(e)
   e[:targs]
 end
-
-# ── expressions ──
 
 @doc """
 low: an expression as `[form, type]`; `want` is the type its place asks for, or nil.
@@ -886,8 +877,6 @@ def type_name(t)
   end
 end
 
-# ── names and fields ──
-
 def read_path(c, env, e, want)
   p = path_of(env, e)
   if p != nil
@@ -1089,8 +1078,6 @@ end
 def butlast_name(p)
   join(butlast(split(p, ".")), ".")
 end
-
-# ── building values ──
 
 @doc """
 fault_meant: the type a `fail` with a bare variant builds: of the types its function says it fails with, the one that has the variant.
@@ -1482,8 +1469,6 @@ def comprehension(c, env, e, want)
   end
   [[sym("map"), fun_of([x], wrapped(p.binds, body[0])), kept], vec(body[1])]
 end
-
-# ── arithmetic ──
 
 NAMES = {"+" => "add", "-" => "sub", "*" => "mul", "/" => "div", "%" => "rem"}
 
@@ -1982,8 +1967,6 @@ def unary(c, env, e, want)
   end
 end
 
-# ── places ──
-
 def assign(c, env, e)
   if e.op == "=" and e.l.k == :id and e.l.n == "_"
     low(c, env, e.r, nil)[0]
@@ -2101,8 +2084,6 @@ def place?(env, e)
     false
   end
 end
-
-# ── calls ──
 
 @doc """
 lent: a call whose arguments include places it may write: each goes in as a cell, and what the cell holds after goes back, whether the call returns or fails.
@@ -3858,8 +3839,6 @@ def body_of(c, env, e, ret)
   ]
 end
 
-# ── control ──
-
 def block(c, env, body, want)
   if any?((s) -> s.k == :defer, body)
     d = fresh(c, "steps")
@@ -4521,8 +4500,6 @@ def try_expr(c, env, e, want)
   [call_rt("guarded", [thunk(b[0]), fun_of([x], r[0])]), either(b[1], r[1])]
 end
 
-# ── loops ──
-
 def in_loop(env, breaks, states)
   assoc(
     assoc(
@@ -4972,8 +4949,6 @@ def perform(c, env, e, o)
   [form, settle(c, d.ns, d.ret, {"#open" => d.tparams})]
 end
 
-# ── whole programs ──
-
 @doc """
 function: one function as the form of its lambda. A form this cannot lower makes a function that says so when it is called.
 """
@@ -5091,7 +5066,7 @@ def definition(c, w)
       names_for(length(d.params))
     )
   end
-  if r.why != nil and getenv("YUKETSU_TRACE") == "on"
+  if r.why != nil and c.traced
     write_stderr(unlines(["#{name}: #{r.why}"]))
   end
   {name:, form: r.form, why: r.why, fixed: r[:fixed] == true}

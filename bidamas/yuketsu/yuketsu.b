@@ -1,11 +1,12 @@
 @moduledoc """
 yuketsu: Blood programs run by blue. A Blood file is read, lowered to the tatara-lisp tree blue runs, and evaluated with blue's own words behind it.
 
-    passed(ran("test \"one\" { assert(1 + 1 == 2) }", {})) #=> 1
+    passed(ran(quiet, "test \"one\" { assert(1 + 1 == 2) }", {})) #=> 1
 """
 
 use("moji", %i[after_first trim])
 use("retsu", %i[first flat_map rest])
+use("settei")
 use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index shelf value_or_none])
 use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
@@ -168,7 +169,7 @@ end
 def ready(p, n, held)
   if cell_get(held).nil?
     d = definition(p.c, get(cell_get(p.c.asked), n))
-    if getenv("YUKETSU_FORMS") == "on"
+    if p.config.run.forms
       write_stderr("#{n} #{to_s(d.form)}#{line_break}")
     end
     f = live(p, d.form)
@@ -197,7 +198,7 @@ end
 @doc """
 finder: brings in the items of the files that write a name, each file once, by a shelf of names.
 """
-def finder(books)
+def finder(config, books)
   seen = cell({})
   fn(key)
     paths = filter(
@@ -208,7 +209,7 @@ def finder(books)
       take(1, paths),
       fn(p)
         cell_put(seen, assoc(cell_get(seen), p, true))
-        stored(getenv("YUKETSU_STORE"), p) rescue []
+        stored(config.store.dir, p) rescue []
       end
     )
   end
@@ -217,13 +218,14 @@ end
 @doc """
 loaded: a Blood program ready to run: nothing of it is lowered yet.
 """
-def loaded(its, books)
+def loaded(config, its, books)
   over = value_or_none(books["#layers"])
   p = {
-    c: program(append(over, its), finder(books)),
+    c: program(append(over, its), finder(config, books), config.run.traced),
+    config:,
     made: cell({}),
     tests: tests(its),
-    traced: getenv("YUKETSU_TRACE") == "on"
+    traced: config.run.traced
   }
   cell_put(
     p.c.deriver,
@@ -300,10 +302,19 @@ end}(#{join(map(spoken, v.p), ", ")})"
 end
 
 @doc """
+quiet: the settings of a run that says nothing extra and keeps nothing, for a caller with no settings of its own.
+
+    quiet.run.traced #=> false
+"""
+def quiet()
+  {run: {traced: false, forms: false}, store: {dir: nil}}
+end
+
+@doc """
 ran: each test of a Blood text with its outcome: `:pass`, `:fail`, `:skip` when Blood leaves it out here, or `:missing` when it reaches a form not lowered yet. A seeded test runs on seeds 0 to 7, as Blood runs it.
 """
-def ran(text, books)
-  p = loaded(items(text), books)
+def ran(config, text, books)
+  p = loaded(config, items(text), books)
   map((t) -> outcome(p, t), p.tests)
 end
 
@@ -316,8 +327,8 @@ def passed(outs)
   length(filter((o) -> o.state == :pass, outs))
 end
 
-def report(path, books)
-  told(path, ran(read_file(path), books))
+def report(config, path, books)
+  told(path, ran(config, read_file(path), books))
 rescue e
   "#{path}: not run: #{e.kind}: #{e.message}"
 end
@@ -330,8 +341,8 @@ end
 @doc """
 tally: each test of a file from the `from`th on, each written as one line when it ends: file, test, outcome and why. A line that starts with `>` names the test that starts, so a run that is stopped says where.
 """
-def tally(path, books, from)
-  p = loaded(items(read_file(path)), books)
+def tally(config, path, books, from)
+  p = loaded(config, items(read_file(path)), books)
   map(
     fn(t)
       write_stdout(">\t#{plain(t.name)}#{line_break}")
@@ -355,14 +366,14 @@ end
 @doc """
 opened: a shelf read from its file, with the items of the layers it names, which win over the library's own.
 """
-def opened(path)
+def opened(config, path)
   books = shelf(read_file(path))
   assoc(
     books,
     "#layers",
     flat_map(
       value_or_none(books["#layers"]),
-      (p) -> stored(getenv("YUKETSU_STORE"), p)
+      (p) -> stored(config.store.dir, p)
     )
   )
 end
@@ -463,8 +474,8 @@ end
 @doc """
 freeze: writes a file of Blood tests as a blue program beside its forms: `OUT.b` and `OUT-HASH.forms`. The hash is in the program's text, so blue compiles it again when the forms change.
 """
-def freeze(path, books, out)
-  text = frozen(loaded(items(read_file(path)), books))
+def freeze(config, path, books, out)
+  text = frozen(loaded(config, items(read_file(path)), books))
   forms = "#{out}-#{join(take(16, chars(blake3_hex(text))), "")}.forms"
   write_file(forms, text)
   write_program(
@@ -489,6 +500,7 @@ end
 thawed: runs a frozen file of tests and says how each ended.
 """
 def thawed(path, program)
+  traced = settei::settled("yuketsu", MODEL, {mode: :enforce}).run.traced
   held = {own: cell({}), quotes: cell([])}
   made_up = program((n) -> frozen_word(held, n), kept, lost)
   cell_put(held.own, made_up[0])
@@ -497,7 +509,7 @@ def thawed(path, program)
     fn(t)
       began = now_ms
       o = played({name: t[0], seeded: t[1], left: t[2]}, () -> t[3])
-      if getenv("YUKETSU_TRACE") == "on"
+      if traced
         write_stderr(
           "#{join([path, plain(o.name), to_s(o.state), plain(o.why), to_s(now_ms - began)], "\t")}#{line_break}"
         )
@@ -540,7 +552,27 @@ def lost(kind, message)
   raise(first(read_forms(":#{kind}")), message)
 end
 
+MODEL = {
+  run: {
+    traced: settei::knob(
+      false,
+      {doc: "say each definition that is refused, and each test as it ends"}
+    ),
+    forms: settei::knob(false, {doc: "say each lowered form as it is made"})
+  },
+  store: {
+    dir: settei::knob(
+      nil,
+      {
+        type: :text,
+        doc: "the folder that keeps each parsed file by its content; unset, every run parses again"
+      }
+    )
+  }
+}
+
 def main(args)
+  config = settei::settled("yuketsu", MODEL, {mode: :enforce})
   if first(args) == "index"
     layers = map((p) -> "#layers\t#{p}#{line_break}", drop(2, args))
     write_stdout(
@@ -551,12 +583,15 @@ def main(args)
       )
     )
   elsif first(args) == "freeze"
-    freeze(args[2], opened(args[1]), args[3])
+    freeze(config, args[2], opened(config, args[1]), args[3])
   elsif first(args) == "tally"
-    tally(args[2], opened(args[1]), to_int(args[3]))
+    tally(config, args[2], opened(config, args[1]), to_int(args[3]))
   else
-    books = opened(first(args))
-    map((p) -> write_stdout("#{report(p, books)}#{line_break}"), rest(args))
+    books = opened(config, first(args))
+    map(
+      (p) -> write_stdout("#{report(config, p, books)}#{line_break}"),
+      rest(args)
+    )
   end
 end
 
@@ -572,5 +607,12 @@ test "a program runs with its own types, loops and failures"
       "test \"wrong\" { assert(1 == 2) }"
     ]
   )
-  assert map((o) -> o.state, ran(text, {})) == %i[pass pass fail]
+  assert map((o) -> o.state, ran(quiet, text, {})) == %i[pass pass fail]
+end
+
+test "a program reads the host through its layer", {
+  kind: :integration,
+  allow: %i[entropy terminal]
+}
+  assert ALL["host-word"]("host_exists", [], ["/nowhere/at/all"]) == [0, false]
 end
