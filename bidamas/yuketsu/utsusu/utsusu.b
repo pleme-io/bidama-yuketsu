@@ -1599,7 +1599,9 @@ says_itself?: whether a type, or a type inside it, has a `Show` a program wrote.
 def says_itself?(c, t, seen)
   if t.nil? or member?(type_text(t), seen)
     false
-  elsif t.n == "Map" or own_word(c, t, "show") != nil
+  elsif t.n == "Map" or
+      own_word(c, t, "show") != nil or
+      t.n == "()" and length(value_or(t.a, [])) > 0
     true
   elsif t.n == "Vec" or t.n == "()" or t.n == "std.Option"
     any?((x) -> says_itself?(c, x, seen), value_or(t.a, []))
@@ -2389,6 +2391,25 @@ def rule_of(c, env, p)
 end
 
 @doc """
+sized: a type whose numbers still wait for a size, with the size they take when nothing else gives one.
+
+    sized(ty("()", [LIT, ty("str", [])])) #=> ty("()", [U64, ty("str", [])])
+"""
+def sized(t)
+  if t.nil?
+    nil
+  elsif t.n == LIT.n
+    U64
+  elsif t.n == "flit"
+    ty("f64", [])
+  elsif t[:a].nil?
+    t
+  else
+    assoc(t, :a, map(sized, t.a))
+  end
+end
+
+@doc """
 static_fn: the function a call through a type variable, a type or a trait means, once the type is known: `T.default()`, `Point.of(1)`, `std.Default.default()`.
 """
 def static_fn(c, env, e, p, want)
@@ -2426,6 +2447,7 @@ def static_fn(c, env, e, p, want)
       )
     )
   end
+  t = sized(t)
   if known?(t)
     f = trait_fn(c, t, name)
     if f != nil
@@ -3790,13 +3812,18 @@ def known_call_plain(c, env, e, p, want)
     )
     t = either(first_or_nil(ts), either(both[1][0], both[1][1]))
     xs = lower_all([t, t])
-    [
-      call_rt(
-        "number-word",
-        [machine_type(c, t), parts[1], xs[0], list_of([xs[1]])]
-      ),
-      t
-    ]
+    if known?(t) and
+        not (int?(t) or fraction?(t) or t.n == LIT.n or t.n == "flit")
+      [cons(wanted_at(c, "std.#{w}", {"T" => t}), xs), t]
+    else
+      [
+        call_rt(
+          "number-word",
+          [machine_type(c, t), parts[1], xs[0], list_of([xs[1]])]
+        ),
+        t
+      ]
+    end
   elsif w == "Ord.cmp"
     [call_rt("ordered", lower_all([])), ORDERING]
   elsif w == "Eq.eq"
@@ -5349,4 +5376,9 @@ def test_form(c, d)
     end,
     names_for(length(seeds_of(d)))
   ).form
+end
+
+test "a number with no size yet takes one, inside a tuple too"
+  assert sized(ty("()", [LIT, ty("str", [])])) == ty("()", [U64, ty("str", [])])
+  assert sized(nil).nil?
 end
