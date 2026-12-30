@@ -4,6 +4,7 @@ yado: the machine under a guest program. The guest's own library holds its servi
     host_word("host_exists", ["/nowhere/at/all"]) #=> [0, false]
 """
 
+use("junjo", [:sort_by])
 use("moji", %i[after_first before_first includes])
 use("retsu", [:first])
 
@@ -466,6 +467,13 @@ end
 
 def held(fd)
   get(cell_get(OPEN).held, fd)
+end
+
+@doc """
+open_numbers: every open number, in the order they were opened.
+"""
+def open_numbers()
+  map(first, sort_by((kv) -> kv[0], map_entries(cell_get(OPEN).held)))
 end
 
 def keep(fd, h)

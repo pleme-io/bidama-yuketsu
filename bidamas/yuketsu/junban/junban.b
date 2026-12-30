@@ -6,13 +6,13 @@ junban: Blood's tasks, scopes, locks and channels run in turn. A fork waits in a
 
 use("kazu", %i[max min])
 use("moji", %i[after_first before_first])
-use("retsu", [:first])
+use("retsu", %i[first last])
 use("tsugiki/haba", [:wrapping])
 use("tsugiki/nagare", %i[after fail_with missing trap])
 
 use(
   "yuketsu/miyaku",
-  %i[as_result failure made merged now_here pass_time perform]
+  %i[as_result clock_set failure made merged now_here pass_time perform]
 )
 
 ROOT = {
@@ -24,11 +24,14 @@ ROOT = {
 }
 
 HERE = cell(ROOT)
+WATCHES = cell([])
 QUEUE = cell([])
 BENEATH = cell([])
 PATIENCE = cell(nil)
+TANGLED = "two tasks that wait for each other in turn on one stack"
 STEP_MS = 20
 NO_END = 1_000_000_000
+FOREVER = 4_611_686_018_427_387_904
 NAMED = cell(0)
 
 @doc """
@@ -79,6 +82,40 @@ def cancelled?(scope)
     true
   else
     cancelled?(scope.parent)
+  end
+end
+
+@doc """
+cancel: a scope cancelled, and everyone who watches it or a scope inside it told, each once.
+"""
+def cancel(scope)
+  cell_put(scope.cancelled, true)
+  told = filter((w) -> cancelled?(w.scope), cell_get(WATCHES))
+  cell_put(WATCHES, filter((w) -> not cancelled?(w.scope), cell_get(WATCHES)))
+  map((w) -> (w.fire)(), told)
+  nil
+end
+
+@doc """
+watched: `fire` runs when the scope is cancelled, until `unwatched` takes the key away. False when the scope is cancelled already, and then nothing is kept.
+"""
+def watched(scope, key, fire)
+  if cancelled?(scope)
+    false
+  else
+    cell_put(WATCHES, append(cell_get(WATCHES), [{fire:, key:, scope:}]))
+    true
+  end
+end
+
+@doc """
+unwatched: the newest watch with this key taken away. Tasks run on one stack, so the newest wait is the first to end.
+"""
+def unwatched(key)
+  ws = cell_get(WATCHES)
+  at = find(reverse(range(length(ws))), (i) -> ws[i].key == key)
+  if at != nil
+    cell_put(WATCHES, append(take(at, ws), drop(at + 1, ws)))
   end
 end
 
@@ -159,6 +196,9 @@ def idle()
   cell_put(QUEUE, [])
   cell_put(BENEATH, [])
   cell_put(HERE, ROOT)
+  cell_put(WATCHES, [])
+  cell_put(LOOKS, 0)
+  clock_set
   cell_put(ROOT.cancelled, false)
   cell_put(ROOT.late, false)
   cell_put(ROOT.tasks, [])
@@ -168,7 +208,9 @@ end
 waited: whether `ready` came true, running the other tasks in turn until it does. With no task left it waits for `ns` or the scope's end, whichever comes first, and with neither it is a trap.
 """
 def waited(ready, ns)
-  if ready()
+  if ns != nil and ns >= FOREVER
+    waited(ready, nil)
+  elsif ready()
     true
   elsif above(ready, () -> pump)
     waited(ready, ns)
@@ -183,7 +225,7 @@ above: run something while the wait for `ready` stays under it.
 """
 def above(ready, f)
   held = cell_get(BENEATH)
-  cell_put(BENEATH, append(held, [ready]))
+  cell_put(BENEATH, append(held, [{ready:, since: now_ns}]))
   after(f, () -> cell_put(BENEATH, held))
 end
 
@@ -207,13 +249,13 @@ def awaited(ready, rest, since)
   elsif cancelled?(scope)
     1
   elsif left <= 0
-    cell_put(end_scope.cancelled, true)
     cell_put(end_scope.late, true)
+    cancel(end_scope)
     1
   elsif above(ready, () -> pump)
     awaited(ready, rest, since)
-  elsif find(cell_get(BENEATH), (r) -> r()) != nil
-    missing("two tasks that wait for each other in turn on one stack")
+  elsif find(cell_get(BENEATH), (w) -> (w.ready)()) != nil
+    missing(TANGLED)
   elsif cell_get(PATIENCE) != nil and now_ns - since > cell_get(PATIENCE)
     trap("deadlock: nothing came from outside")
   else
@@ -230,8 +272,8 @@ def slept(ns)
   now = now_here
   if end_scope != nil and (ns.nil? or now + ns >= end_scope.deadline)
     pass_time(max(0, end_scope.deadline - now))
-    cell_put(end_scope.cancelled, true)
     cell_put(end_scope.late, true)
+    cancel(end_scope)
     true
   elsif ns.nil?
     trap("deadlock: every task waits, and none is left to run")
@@ -383,13 +425,24 @@ def turn_word(name, xs)
     end
     cell_get(a.state) == :done
   elsif name == "turn_cancel"
-    cell_put(a.cancelled, true)
-    nil
+    cancel(a)
   elsif name == "turn_cancel_task"
-    cell_put(a.scope.cancelled, true)
-    nil
+    cancel(a.scope)
   elsif name == "turn_scope"
     cell_get(HERE)
+  elsif name == "turn_state"
+    here = cell_get(HERE)
+    if cancelled?(here)
+      2
+    elsif here.parent.nil?
+      0
+    else
+      1
+    end
+  elsif name == "turn_watch"
+    watched(a, xs[1], xs[2])
+  elsif name == "turn_unwatch"
+    unwatched(a)
   elsif name == "turn_source"
     opened(nil)
   elsif name == "turn_cancelled"
@@ -480,6 +533,8 @@ atomic_word: a word on a cell that tasks share. Tasks run in turn, so each is on
 """
 LOOKS = cell(0)
 
+READS = cell(0)
+
 @doc """
 MANY_LOOKS: the reads of shared values, with no write between them, after which a task is taken to wait in a loop.
 """
@@ -494,6 +549,20 @@ def looked()
   if n > MANY_LOOKS
     pump
   end
+  cell_put(READS, cell_get(READS) + 1)
+  if cell_get(READS) % MANY_LOOKS == 0 and tangled?
+    missing(TANGLED)
+  end
+end
+
+@doc """
+tangled?: whether a task has run on top of another task's wait for longer than a test may wait. A task that spins on a value only the task under it can write never ends.
+"""
+def tangled?()
+  under = cell_get(BENEATH)
+  length(under) > 0 and
+    cell_get(PATIENCE) != nil and
+    now_ns - last(under).since > cell_get(PATIENCE)
 end
 
 def atomic_word(name, ts, xs)
@@ -558,13 +627,38 @@ def performed(service, op, args, spare, base)
   elsif service == "std.tasks.Tasks" and op == "is_cancelled"
     cancelled?(first(first(args).p))
   elsif service == "std.tasks.Tasks" and op == "cancel"
-    cell_put(first(first(args).p).cancelled, true)
-    nil
+    cancel(first(first(args).p))
   elsif service == "std.tasks.Tasks" and op == "scope_context"
     made("std.tasks.CancelToken", "", 0, ["scope"], [cell_get(HERE)])
   else
     perform(service, op, args, spare, base)
   end
+end
+
+test "a task that spins on top of the wait it blocks is refused by name"
+  cell_put(PATIENCE, 1_000_000)
+  said = above(() -> false, () -> map((_i) -> looked, range(2_000_000))) rescue
+    :refused
+  cell_put(PATIENCE, nil)
+  assert said == :refused
+  assert not tangled?
+end
+
+test "a cancelled scope tells who watches it, or a scope inside it, once"
+  heard = cell([])
+  hear = (word) -> () -> cell_put(heard, append(cell_get(heard), [word]))
+  outer = opened(nil)
+  inner = {**opened(nil), parent: outer}
+  assert watched(inner, 1, hear("inner"))
+  assert watched(outer, 2, hear("outer"))
+  assert watched(outer, 2, hear("gone"))
+  assert watched(opened(nil), 3, hear("other"))
+  unwatched(2)
+  cancel(outer)
+  cancel(outer)
+  assert cell_get(heard) == %w[inner outer]
+  assert not watched(inner, 4, hear("late"))
+  unwatched(3)
 end
 
 test "a wait on the outside runs the other tasks first, ends with its scope, and refuses a wait on its own stack"

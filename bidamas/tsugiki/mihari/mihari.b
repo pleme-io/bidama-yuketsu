@@ -6,7 +6,7 @@ mihari (見張り, a lookout): one place that watches many open numbers, a clock
 
 use(
   "tsugiki/yado",
-  %i[BAD_FILE NOT_FOUND ended? held keep numbered rested there_now]
+  %i[BAD_FILE NOT_FOUND ended? held keep numbered open_numbers rested there_now]
 )
 
 @doc """
@@ -32,7 +32,7 @@ def key_of(w)
 end
 
 @doc """
-changed: change what a lookout watches, and answer a system error number, 0 for none. `on` is the open number, or a name for a clock or a call; `what` is `:reads`, `:writes`, `:clock` or `:call`; `how` is `:add`, `:drop`, `:rest`, `:wake` or `:ring`. A watch with `once` goes when it has fired, one with `edge` fires again only after something new, and `apart` tells two watches of one number from each other.
+changed: change what a lookout watches, and answer a system error number, 0 for none. `on` is the open number, or a name for a clock or a call; `what` is `:reads`, `:writes`, `:clock`, `:call` or `:sign`; `how` is `:add`, `:drop`, `:rest`, `:wake` or `:ring`. A watch with `once` goes when it has fired, one with `edge` fires again only after something new, and `apart` tells two watches of one number from each other.
 """
 def changed(fd, w)
   ws = watches(fd)
@@ -59,6 +59,7 @@ def changed(fd, w)
             edge: false,
             **w,
             awake: true,
+            count: 0,
             rung:,
             since: now_ns,
             seen: nil
@@ -67,7 +68,7 @@ def changed(fd, w)
       elsif w.how == :drop
         dissoc(ws, key)
       elsif w.how == :ring
-        assoc(ws, key, assoc(old, :rung, true))
+        assoc(ws, key, {**old, rung: true, seen: nil})
       else
         assoc(ws, key, {**old, awake: w.how == :wake, seen: nil})
       end
@@ -77,12 +78,34 @@ def changed(fd, w)
 end
 
 @doc """
+signed: tell every lookout that watches the sign `on` that it was given once more.
+"""
+def signed(on)
+  map(
+    fn(fd)
+      ws = watches(fd) or {}
+      key = key_of({what: :sign, on:})
+      w = get(ws, key)
+      if w != nil
+        put_watches(fd, assoc(ws, key, assoc(w, :count, w.count + 1)))
+      end
+    end,
+    open_numbers
+  )
+  nil
+end
+
+@doc """
 state_of: what a watch sees now: how much there is and whether the other side has ended, or nil when it is not ready.
 """
 def state_of(w)
   if w.what == :call
     if w.rung
       {size: 0, over: false}
+    end
+  elsif w.what == :sign
+    if w.count > 0
+      {size: w.count, over: false}
     end
   elsif w.what == :clock
     turns = if w.every <= 0
@@ -130,6 +153,8 @@ def told(fd, n)
       fn(ws, w)
         if w.once
           dissoc(ws, key_of(w))
+        elsif w.what == :sign
+          assoc(ws, key_of(w), assoc(dissoc(w, :state), :count, 0))
         elsif w.what == :clock
           assoc(
             ws,
@@ -212,6 +237,17 @@ test "an edge watch fires once for each new thing, and a once watch only once"
   assert told(l, 8) == []
 end
 
+test "a sign given twice is told once, with its count"
+  l = lookout
+  changed(l, {on: 30, what: :sign, how: :add})
+  signed(31)
+  assert told(l, 8) == []
+  signed(30)
+  signed(30)
+  assert map((w) -> w.state.size, told(l, 8)) == [2]
+  assert told(l, 8) == []
+end
+
 test "a call rings and a clock turns"
   l = lookout
   changed(l, {on: 7, what: :call, how: :add, edge: true})
@@ -219,6 +255,10 @@ test "a call rings and a clock turns"
   changed(l, {on: 7, what: :call, how: :ring})
   assert length(told(l, 8)) == 1
   assert told(l, 8) == []
+  changed(l, {on: 7, what: :call, how: :ring})
+  told(l, 8)
+  changed(l, {on: 7, what: :call, how: :ring})
+  assert length(told(l, 8)) == 1
   changed(l, {on: 1, what: :clock, how: :add, every: 1_000_000})
   sleep_ms(3)
   assert told(l, 8)[0].state.size > 1

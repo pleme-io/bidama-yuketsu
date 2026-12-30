@@ -6,3 +6,25 @@ fn scope_parent(s: Scope) -> u64 = @intrinsic("atomic_scope_parent")
 fn scope_at(addr: u64) -> Scope = @intrinsic("atomic_scope_of")
 fn token_of(s: Scope) -> CancelToken { CancelToken { cancel_addr: scope_addr(s), parent_addr: scope_parent(s) } }
 fn scope_of(tok: CancelToken) -> Scope { scope_at(tok.cancel_addr) }
+
+fn turn_state() -> i32 = @intrinsic("turn_state")
+fn turn_watch(s: Scope, key: u64, fire: || -> ()) -> bool = @intrinsic("turn_watch")
+fn turn_unwatch(key: u64) = @intrinsic("turn_unwatch")
+fn watch_fired(at: u64, cell: u64) {
+    if at != 0u64 {
+        let _ = std.rt.atomic_fetch_add_at<u32>(at, 1u32, std.sync.Ordering.SeqCst)
+        std.rt.wake_all_u32(at)
+    }
+    if cell != 0u64 { std.rt.poll_cancel_wake(cell) }
+}
+priv fn cancel_wait_link(tok: CancelToken, node: CancelWaitNode) -> u8 {
+    let at = node.inner.futex_u32_addr
+    let cell = node.inner.wake_cell
+    if turn_watch(scope_of(tok), at | cell, || watch_fired(at, cell)) { CANCEL_LINK_LINKED } else { CANCEL_LINK_CANCELLED }
+}
+pub fn std.rt.cancel_poll_arm(node: CancelWaitNode) -> bool { cancel_wait_link(scope_token(), node) != CANCEL_LINK_CANCELLED }
+pub fn std.rt.cancel_wait_unregister(node: CancelWaitNode) { turn_unwatch(node.inner.futex_u32_addr | node.inner.wake_cell) }
+pub fn std.rt.cancel_scope_state() -> u8 {
+    if std.rt.interrupt_masked() { return std.rt.CANCEL_SCOPE_NONE }
+    turn_state().to_u8()
+}

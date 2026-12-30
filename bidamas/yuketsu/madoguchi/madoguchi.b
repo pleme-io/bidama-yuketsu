@@ -7,11 +7,23 @@ madoguchi (窓口, the counter where calls arrive): the C library by its own nam
 use("kazu", %i[abs min])
 use("retsu", [:first])
 use("tsugiki/mihari")
-use("tsugiki/nagare", [:fail_with])
+use("tsugiki/nagare", %i[fail_with missing trap])
 
 use(
   "tsugiki/yado",
-  %i[LATER heard_from held patient patient? piped rested shut told_to]
+  %i[
+    LATER
+    SELF
+    ended?
+    heard_from
+    held
+    patient
+    patient?
+    piped
+    rested
+    shut
+    told_to
+  ]
 )
 
 use("yuketsu/junban", [:waited_outside])
@@ -96,12 +108,128 @@ def c_word(name)
     () -> tsugiki::mihari::lookout
   elsif name == "kevent64"
     kevent
+  elsif name == "poll"
+    polled
+  elsif name == "getpid"
+    () -> SELF
+  elsif name == "signal"
+    fn(sign, handler)
+      old = manner(sign)[0]
+      if member?(sign, NEVER)
+        -1
+      else
+        behave(sign, [handler, 0, 0])
+        old
+      end
+    end
+  elsif name == "sigaction"
+    fn(sign, new, old)
+      if new.v == "Some" and member?(sign, NEVER)
+        c_failed(22)
+      end
+      cell_put(old, assoc(cell_get(old), :p, manner(sign)))
+      if new.v == "Some"
+        behave(sign, new.p[0].p)
+      end
+      0
+    end
+  elsif name == "raise"
+    sent_here
+  elsif name == "kill"
+    fn(pid, sign)
+      if pid != SELF
+        missing("a signal to another program")
+      end
+      sent_here(sign)
+    end
   elsif name == "labs"
     abs
   end
 end
 
-KINDS = {"-1" => :reads, "-2" => :writes, "-7" => :clock, "-10" => :call}
+MANNERS = cell({})
+NEVER = [9, 17]
+QUIET = [16, 18, 19, 20, 21, 22, 23, 28, 29]
+
+@doc """
+manner: what this program does with a signal, as C keeps it: the handler, 0 for the default and 1 for none, then the mask and the flags.
+"""
+def manner(sign)
+  get(cell_get(MANNERS), to_s(sign)) or [0, 0, 0]
+end
+
+def behave(sign, how)
+  cell_put(MANNERS, assoc(cell_get(MANNERS), to_s(sign), how))
+end
+
+@doc """
+sent_here: a signal this program sends to itself. A lookout that watches it is told, even when the program ignores it. The default for most signals ends the program, and that is a trap.
+"""
+def sent_here(sign)
+  tsugiki::mihari::signed(sign)
+  handler = manner(sign)[0]
+  if handler > 1
+    missing("a signal handler of the program's own")
+  elsif handler == 0 and sign != 0 and not member?(sign, QUIET)
+    trap("the program ended on signal #{sign}")
+  end
+  0
+end
+
+@doc """
+polled: `poll`: which of a list of open numbers are ready, for as long as it may wait. A wait below zero has no end.
+"""
+def polled(out, count, ms)
+  ends = now_ns + ms * 1_000_000
+  look = () -> map(seen_by_poll, take(count_of(count), rows_in(cell_get(out))))
+  some = (rows) -> filter((r) -> r[2] != 0, rows)
+  waited_outside(
+    () -> length(some(look())) > 0 or ms >= 0 and now_ns >= ends,
+    (left) -> sleep_ms(min(left, 2))
+  )
+  rows = look()
+  rows_put(out, rows)
+  length(some(rows))
+end
+
+def count_of(n)
+  if map?(n)
+    n.p[0]
+  else
+    n
+  end
+end
+
+def seen_by_poll(row)
+  [fd, wants] = take(2, row.p)
+  bit = fn(n, yes)
+    if yes
+      n
+    else
+      0
+    end
+  end
+  asks = (n, out) -> bit(n, bit_and(wants, n) != 0 and rested(fd, out, 0))
+  [
+    fd,
+    wants,
+    if fd < 0
+      0
+    elsif held(fd).nil?
+      32
+    else
+      asks(1, false) + asks(4, true) + bit(16, ended?(fd, false))
+    end
+  ]
+end
+
+KINDS = {
+  "-1" => :reads,
+  "-2" => :writes,
+  "-6" => :sign,
+  "-7" => :clock,
+  "-10" => :call
+}
 
 EV_ERROR = 16384
 EV_EOF = 32768
@@ -220,7 +348,11 @@ def waited_rows(kq, room, at_once, timeout)
     fn()
       length(tsugiki::mihari::ready(kq)) > 0 or ends != nil and now_ns >= ends
     end,
-    (ms) -> sleep_ms(min(ms, 2))
+    fn(ms)
+      if ends.nil? or ends - now_ns > 1_000_000
+        sleep_ms(min(ms, 2))
+      end
+    end
   )
   map(
     fn(w)
@@ -251,7 +383,7 @@ def rows_put(out, rows)
     fn(i)
       row = old_rows[i]
       if i < length(rows)
-        assoc(row, :p, append(rows[i], drop(6, row.p)))
+        assoc(row, :p, append(rows[i], drop(length(rows[i]), row.p)))
       else
         row
       end
@@ -323,7 +455,7 @@ test "the kernel's list of ready numbers is a lookout", {
   assert cell_get(out).p[2] == EV_EOF + 1
   assert ask(row(999, -1, 65, 0), 1, 1, now) == 1
   assert cell_get(out).p[4] == 9
-  assert refusal(() -> ask(row(1, -6, 1, 0), 1, 0, now)) == ENOTSUP
+  assert refusal(() -> ask(row(1, -5, 1, 0), 1, 0, now)) == ENOTSUP
 end
 
 test "the C library's own names reach a pipe", {
@@ -343,4 +475,36 @@ test "the C library's own names reach a pipe", {
   assert refusal(() -> c_word("write")(p[1], [1], 1)) == 32
   assert refusal(() -> c_word("close")(p[0])) == 9
   assert c_word("nothing").nil?
+end
+
+test "a program's signal to itself follows its manner", {
+  kind: :integration,
+  allow: [:network]
+}
+  assert c_word("signal")(30, 1) == 0
+  assert c_word("raise")(30) == 0
+  assert c_word("signal")(30, 0) == 1
+  assert (c_word("raise")(30) rescue 7) == 7
+  assert c_word("raise")(28) == 0
+  assert c_word("kill")(c_word("getpid")(), 28) == 0
+  assert (c_word("kill")(1, 28) rescue 7) == 7
+  assert c_word("signal")(9, 1) == -1
+end
+
+test "poll says which numbers are ready", {
+  kind: :integration,
+  allow: [:network]
+}
+  p = piped
+  one = fn(fd, wants)
+    made("std.os.PollFd", nil, 0, %w[fd events revents], [fd, wants, 0])
+  end
+  out = cell(
+    made("B", nil, 0, ["items"], [[one(p[0], 1), one(p[1], 4), one(999, 1)]])
+  )
+  assert c_word("poll")(out, 1, 1) == 0
+  assert c_word("poll")(out, made("N", nil, 0, ["raw"], [3]), 0) == 2
+  assert map((r) -> r.p[2], cell_get(out).p[0]) == [0, 4, 32]
+  shut(p[1])
+  assert c_word("poll")(out, 1, -1) == 1
 end

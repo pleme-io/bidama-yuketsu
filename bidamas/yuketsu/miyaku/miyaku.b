@@ -1556,6 +1556,13 @@ def pass_time(ns)
 end
 
 @doc """
+clock_set: the program's clock back on the real one, as when a program starts.
+"""
+def clock_set()
+  cell_put(AHEAD, 0)
+end
+
+@doc """
 machine: a word of Blood's native runtime that means something to a caller; a text or a list grows by itself in blue, so room is never asked for.
 """
 def machine(name, xs)

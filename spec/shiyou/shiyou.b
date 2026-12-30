@@ -1,7 +1,7 @@
 @moduledoc """
 shiyou (仕様): what yuketsu keeps and what it owes. This is the one place to change first; `spec/check.b` holds it against the code.
 
-    size(promises) #=> 34
+    size(promises) #=> 36
 """
 
 use("retsu", [:size])
@@ -107,6 +107,14 @@ def promises()
     {
       name: "the kernel's list of ready numbers is a lookout",
       says: "Blood's own poller runs: pipes, sockets, clocks and calls say when they are ready"
+    },
+    {
+      name: "a cancelled scope tells who watches it, or a scope inside it, once",
+      says: "a cancelled scope ends the waits of Blood's own poller and locks"
+    },
+    {
+      name: "a task that spins on top of the wait it blocks is refused by name",
+      says: "two tasks that must truly run at once are refused by name in a test, never a hang"
     },
     {
       name: "an open file does only what it was opened for, and its place moves",
