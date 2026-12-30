@@ -6,24 +6,11 @@ utsusu: a Blood tree lowered to tatara-lisp forms, the tree blue itself runs. A 
 
 use("moji", [:after_first])
 use("retsu", %i[first last rest])
+use("tsugiki/haba", %i[INTS limits narrowed number_bits wrap_neg])
+use("tsugiki/nagare", [:missing])
 use("yuketsu/hon", [:full])
 use("yuketsu/kumu", [:items])
-
-use(
-  "yuketsu/miyaku",
-  %i[
-    INTS
-    code_of_bytes
-    knows?
-    limits
-    missing
-    narrowed
-    number_bits
-    seat
-    wrap_neg
-  ]
-)
-
+use("yuketsu/miyaku", %i[code_of_bytes knows? seat])
 use("yuketsu/sunpou", [:room])
 
 PRELUDE = unlines(

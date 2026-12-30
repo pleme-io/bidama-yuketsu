@@ -9,8 +9,8 @@ use("junjo", [:sort])
 use("moji", %i[after_first before_first lines trim])
 use("retsu", %i[first flat_map last rest])
 
+use("tsugiki/kura", [:kept])
 use("umu", %i[from_nil value_or])
-use("yuketsu/kura", [:kept])
 
 MODIFIERS = %w[pub priv linear shareable extern]
 

@@ -7,27 +7,27 @@ taba: Blood's `simd<T, N>` vectors as lists of N lanes. Every operator works lan
 use("retsu", %i[first flat_map])
 
 use(
-  "yuketsu/miyaku",
+  "tsugiki/haba",
   %i[
     below
     bits_of
     converted
-    cut
     exact
-    filled
     flip_bits
     fused
-    intrinsic
-    item_at
-    number_word
     of_bits
     saturating
     shl
     shr
-    size_bits
-    splice
     wrapping
   ]
+)
+
+use("tsugiki/nagare", [:missing])
+
+use(
+  "yuketsu/miyaku",
+  %i[cut filled intrinsic item_at number_word size_bits splice]
 )
 
 NAMES = {"+" => "add", "-" => "sub", "*" => "mul", "/" => "div", "%" => "rem"}
@@ -275,7 +275,7 @@ def vector_word(name, ts, xs)
   elsif starts_with?(name, "simd_widen_")
     a
   else
-    yuketsu::miyaku::missing("the intrinsic `#{name}`")
+    missing("the intrinsic `#{name}`")
   end
 end
 

@@ -1,5 +1,5 @@
 @moduledoc """
-touketsu (凍結), freezing: a lowered Blood program as one text of forms, which a blue macro expands. A frozen program starts at once, and every engine of blue can compile it.
+touketsu (凍結), freezing: a lowered guest program as one text of forms, which a blue macro expands. A frozen program starts at once, and every engine of blue can compile it.
 
     written(first(read_forms("(f :a)"))) #=> "(f :a)"
 """

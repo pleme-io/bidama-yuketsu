@@ -1,5 +1,5 @@
 @moduledoc """
-yado: the machine under a Blood program. Blood's own library holds its services, its test layers and its files in memory; only the live layers reach the system, and they reach it through these words. Each answers a system error number and a value, zero for none, and an open file is a number in a table.
+yado: the machine under a guest program. The guest's own library holds its services, its test layers and its files in memory; only the live layers reach the system, and they reach it through these words. Each answers a system error number and a value, zero for none, and an open file is a number in a table.
 
     host_word("host_exists", ["/nowhere/at/all"]) #=> [0, false]
 """
@@ -83,7 +83,7 @@ def status_of(path)
 end
 
 @doc """
-unlocked: open a file. `how` says what may be done with it, as Blood's `OpenHow` names it.
+unlocked: open a file. `how` says what may be done with it, by its name, such as `Read` or `Append`.
 """
 def unlocked(path, how)
   there = path_exists(path)

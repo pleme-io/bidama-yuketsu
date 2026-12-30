@@ -6,22 +6,9 @@ junban: Blood's tasks, scopes, locks and channels run in turn. A fork waits in a
 
 use("kazu", [:max])
 use("retsu", [:first])
-
-use(
-  "yuketsu/miyaku",
-  %i[
-    after
-    as_result
-    fail_with
-    made
-    missing
-    now_here
-    pass_time
-    perform
-    trap
-    wrapping
-  ]
-)
+use("tsugiki/haba", [:wrapping])
+use("tsugiki/nagare", %i[after fail_with missing trap])
+use("yuketsu/miyaku", %i[as_result made now_here pass_time perform])
 
 ROOT = {
   cancelled: cell(false),
@@ -103,7 +90,7 @@ def timed(ns, body, late)
   scope = opened(now_here + ns)
   out = begin
     [within(scope, body)]
-  rescue :blood_fail as e
+  rescue :guest_fail as e
     if not cell_get(scope.late)
       raise(e)
     end
@@ -249,7 +236,7 @@ def locked(m, body)
     r = body(slot)
     cell_put(m.p[1], false)
     r
-  rescue :blood_trap as e
+  rescue :guest_trap as e
     cell_put(m.p[2], true)
     raise(e)
   rescue e
@@ -267,9 +254,9 @@ trapped: what a run that must stop reports, in Blood's own words for a trap, or 
 def trapped(f)
   f()
   ""
-rescue :blood_assert as e
+rescue :guest_assert as e
   "blood trap: #{asserted(e.message)} in #{e.message}"
-rescue :blood_trap as e
+rescue :guest_trap as e
   "blood trap: #{label_of(e.message)} in #{e.message}"
 end
 
@@ -507,7 +494,7 @@ end
 test "a scope with an end is late"
   out = begin
     timed(5, () -> slept(10), :late)
-  rescue :blood_fail as e
+  rescue :guest_fail as e
     e.data
   end
   assert out == :late

@@ -6,7 +6,7 @@ How many bytes a type takes in Blood's machine: sizes, alignments, and the spare
 
 use("kazu", %i[max min])
 use("retsu", %i[first last])
-use("yuketsu/miyaku", [:missing])
+use("tsugiki/nagare", [:missing])
 
 HANDLES = {
   "str" => [24, 16],

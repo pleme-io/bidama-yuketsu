@@ -6,6 +6,7 @@ kumu: Blood tokens as a tree. Every node is a map whose `k` names its kind. Patt
 
 use("kazu", [:min])
 use("retsu", %i[first last])
+use("tsugiki/kura", %i[alive kept])
 use("yuketsu/yomu", [:tokens])
 
 POWER = {
@@ -1595,6 +1596,171 @@ def shape(e)
   end
 end
 
+FORM = "10"
+
+NAMES = reduce(
+  (m, n) -> assoc(m, to_s(n), n),
+  {},
+  %i[
+    a
+    again
+    all
+    always
+    args
+    arms
+    ask
+    assert
+    at
+    attrs
+    b
+    bin
+    block
+    body
+    bool
+    break
+    bundle
+    byte
+    bytes
+    c
+    call
+    cast
+    char
+    checks
+    closed
+    closure
+    comprehension
+    const
+    continue
+    count
+    d
+    default
+    defer
+    doc
+    e
+    edits
+    enum
+    f
+    fail
+    fails
+    field
+    fields
+    fill
+    fn
+    for
+    fork
+    gives
+    guard
+    holds
+    hole
+    i
+    id
+    if
+    impl
+    index
+    intrinsic
+    is
+    items
+    k
+    kind
+    l
+    label
+    layer
+    layers
+    let
+    list
+    loop
+    make
+    manifest
+    match
+    max
+    members
+    mode
+    mut
+    n
+    name
+    no
+    ns
+    num
+    o
+    of
+    ok
+    op
+    other
+    params
+    paren
+    parts
+    pattern
+    positional
+    private
+    provide
+    quote
+    r
+    race
+    range
+    rest
+    result
+    ret
+    return
+    s
+    scope
+    service
+    services
+    set
+    size
+    slice
+    source
+    spread
+    state
+    states
+    str
+    struct
+    target
+    targs
+    test
+    timeout
+    tparams
+    trait
+    trap
+    try
+    tuple
+    type
+    types
+    un
+    unabsorbed
+    unit
+    v
+    value
+    variant
+    variants
+    what
+    while
+    why
+    x
+    xs
+    yes
+  ]
+)
+
+@doc """
+stored: the items of a Blood file, parsed once for each text.
+"""
+def stored(dir, path)
+  text = read_file(path)
+  kept(dir, FORM, text, () -> items(text), (x) -> alive(NAMES, x))
+end
+
+test "a tree comes back as it was"
+  text = unlines(
+    [
+      "/// Says hello.",
+      "@derive(Show) pub struct P { x: i64 = -1, y: [u8; 4] }",
+      "fn f<T>(mut a: T, b: |u64| -> str) -> u64 fails E { let c = \"n ${a}\" ; b(1)?; match a { 1 | 2 => { return 3 }, _ if c => 'x' } }"
+    ]
+  )
+  its = items(text)
+  assert alive(NAMES, json_read(json_write(its))) == its
+end
+
 test "operators bind as Blood's grammar says"
   shown = (t) -> shape(expression(t))
   assert shown("1 + 2 << 3") == "((1 + 2) << 3)"
@@ -1626,4 +1792,16 @@ test "two comparisons joined by a word are not type arguments"
   e = expression("a < 24u64 || b > (1 << 60)")
   assert e.k == :bin
   assert e.op == "||"
+end
+
+test "a file is parsed once for its text", {
+  kind: :integration,
+  allow: %i[entropy filesystem]
+}
+  dir = temp_dir("kumu")
+  path = "#{dir}/a.blood"
+  write_file(path, unlines(["fn f() {}"]))
+  assert stored(dir, path) == items(unlines(["fn f() {}"]))
+  assert stored(dir, path) == items(unlines(["fn f() {}"]))
+  rm_rf(dir)
 end

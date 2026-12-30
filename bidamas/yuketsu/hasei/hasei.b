@@ -6,8 +6,8 @@ hasei: Blood's derives run while a program is lowered. A deriver is a Blood func
 
 use("retsu", %i[first flat_map last])
 use("seikika", [:bits_float])
-
-use("yuketsu/miyaku", %i[bits_of field_of made number_bits show_u64])
+use("tsugiki/haba", %i[bits_of number_bits show_u64])
+use("yuketsu/miyaku", %i[field_of made])
 
 use(
   "yuketsu/utsusu",

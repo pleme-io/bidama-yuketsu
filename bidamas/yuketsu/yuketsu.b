@@ -7,23 +7,20 @@ yuketsu: Blood programs run by blue. A Blood file is read, lowered to the tatara
 use("moji", %i[after_first trim])
 use("retsu", %i[first flat_map rest])
 use("settei")
+use("tsugiki/touketsu", %i[reached tried valued written])
+use("tsugiki/yado", %i[given host_word])
 use("umu", %i[from_nil value_or])
 use("yuketsu/hasei", %i[derive filled])
-
 use("yuketsu/hon", %i[index packed shelf value_or_none])
 use("yuketsu/junban", %i[atomic_word fork performed scoped timed turn_word])
-use("yuketsu/kumu", [:items])
-use("yuketsu/kura", [:stored])
+use("yuketsu/kumu", %i[items stored])
 use("yuketsu/miyaku", %i[as_result made word words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
-use("yuketsu/touketsu", %i[reached tried valued written])
 
 use(
   "yuketsu/utsusu",
   %i[definition entry_form method_fn program test_form tests wanted]
 )
-
-use("yuketsu/yado", %i[given host_word])
 
 @doc """
 symbols: the names a form reads, each once.
@@ -165,7 +162,7 @@ named_break: a call whose fault, when it is blue's own and not Blood's, says whi
 def named_break(n, body)
   body()
 rescue e
-  if starts_with?(to_s(e.kind), "blood_") and e.kind != :blood_missing
+  if starts_with?(to_s(e.kind), "guest_") and e.kind != :guest_missing
     raise(e)
   else
     raise(e.kind, "#{e.message} < #{n}")
@@ -295,13 +292,13 @@ def played(t, body)
     )
     {name: t.name, state: :pass, why: ""}
   end
-rescue :blood_missing as e
+rescue :guest_missing as e
   {name: t.name, state: :missing, why: e.message}
-rescue :blood_fail as e
+rescue :guest_fail as e
   {
     name: t.name,
     state: :fail,
-    why: "blood_fail: #{e.message}: #{spoken(e.data)}"
+    why: "guest_fail: #{e.message}: #{spoken(e.data)}"
   }
 rescue e
   {name: t.name, state: :fail, why: "#{e.kind}: #{e.message}"}
