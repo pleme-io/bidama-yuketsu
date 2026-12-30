@@ -10,6 +10,7 @@ use("moji", %i[after_first before_first lines trim])
 use("retsu", %i[first flat_map last rest])
 
 use("umu", %i[from_nil value_or])
+use("yuketsu/kura", [:kept])
 
 MODIFIERS = %w[pub priv linear shareable extern]
 
@@ -245,33 +246,32 @@ def housed(want, dir, roots)
   end
 end
 
-def named_in(texts, roots)
+def heads(text)
+  parts = split(replace(replace(text, "(", " "), line_break, " "), ".")
+  words = map((part) -> last(split(part, " ")), parts)
+  pairs = map(
+    (i) -> "#{words[i]}.#{first(split(parts[i + 1], " "))}",
+    range(length(words) - 1)
+  )
+  seen = reduce((m, w) -> assoc(m, w, true), {}, append(words, pairs))
+  filter(
+    (w) -> w != "" and w == downcase(w) and not contains?(w, "/"),
+    map(first, map_entries(seen))
+  )
+end
+
+def named_in(texts, roots, dir)
   words = reduce(
     (m, w) -> assoc(m, w, true),
     {},
-    flat_map(
-      texts,
-      fn(t)
-        heads = split(replace(t, "(", " "), ".")
-        words = map((part) -> last(split(part, " ")), heads)
-        append(
-          words,
-          map(
-            (i) -> "#{words[i]}.#{first(split(heads[i + 1], " "))}",
-            range(length(words) - 1)
-          )
-        )
-      end
-    )
+    flat_map(texts, (t) -> kept(dir, "heads1", t, () -> heads(t), (x) -> x))
   )
   names = filter(
     fn(w)
-      w != "" and
-        not contains?(w, "/") and
-        any?(
-          (r) -> path_exists("#{r}/#{replace(w, ".", "/")}/package.blood"),
-          roots
-        )
+      any?(
+        (r) -> path_exists("#{r}/#{replace(w, ".", "/")}/package.blood"),
+        roots
+      )
     end,
     map(first, map_entries(words))
   )
@@ -289,7 +289,7 @@ end
 @doc """
 packages: the folders of a package and of everything it asks for or names, each once, the nearest first. A workspace's own folder is not a package.
 """
-def packages(dir, roots, seen)
+def packages(dir, roots, seen, store)
   if dir.nil? or
       member?(dir, seen) or
       not path_exists("#{dir}/package.blood") or
@@ -299,9 +299,9 @@ def packages(dir, roots, seen)
     text = read_file("#{dir}/package.blood")
     texts = map(read_file, sources(dir, text))
     reduce(
-      (held, want) -> packages(housed(want, dir, roots), roots, held),
+      (held, want) -> packages(housed(want, dir, roots), roots, held, store),
       append(seen, [dir]),
-      append(wants(text), named_in(texts, roots))
+      append(wants(text), named_in(texts, roots, store))
     )
   end
 end
@@ -309,10 +309,28 @@ end
 @doc """
 packed: a shelf with the files of a program's own package and of the packages it asks for before the rest.
 """
-def packed(books, path, roots)
-  dirs = packages(home(folder(path)), roots, [])
+def packed(books, path, roots, store)
+  dirs = packages(home(folder(path)), roots, [], store)
   files = flat_map(dirs, (d) -> sources(d, read_file("#{d}/package.blood")))
-  own = shelf_of_lines(index(files))
+  own = reduce(
+    fn(m, p)
+      text = read_file(p)
+      names = kept(
+        store,
+        "names1",
+        text,
+        () -> map(first, entries("", text)),
+        (x) -> x
+      )
+      reduce(
+        (held, n) -> assoc(held, n, append(value_or_none(get(held, n)), [p])),
+        m,
+        names
+      )
+    end,
+    {},
+    files
+  )
   reduce(
     (m, e) -> assoc(m, e[0], append(e[1], value_or_none(get(books, e[0])))),
     books,

@@ -19,6 +19,7 @@ NAMES = reduce(
     args
     arms
     ask
+    assert
     at
     attrs
     b
@@ -51,15 +52,16 @@ NAMES = reduce(
     f
     fail
     fails
-    fields
     field
+    fields
     fill
     fn
     for
     fork
+    gives
     guard
-    hole
     holds
+    hole
     i
     id
     if
@@ -146,7 +148,6 @@ NAMES = reduce(
     x
     xs
     yes
-    assert
   ]
 )
 
@@ -179,28 +180,35 @@ def revived(m, kv)
 end
 
 @doc """
-stored: the items of a Blood file, from the directory when it holds them, and put there when it does not. With no directory the file is only parsed.
+kept: what a pure word makes of a text, from the directory when it is there under the hash of the text and of `kind`, and put there when it is not. A value that would not come back equal is not kept, and with no directory it is only worked out.
+"""
+def kept(dir, kind, text, make, read)
+  if dir.nil?
+    make()
+  else
+    held = "#{dir}/#{blake3_hex("#{kind}#{text}")}.json"
+    if path_exists(held)
+      read(json_read(read_file(held)))
+    else
+      made = make()
+      said = json_write(made)
+      if read(json_read(said)) == made
+        mkdir_p(dir)
+        own = "#{held}.#{blake3_hex("#{now_ns}#{kind}")}"
+        write_file(own, said)
+        rename_file(own, held)
+      end
+      made
+    end
+  end
+end
+
+@doc """
+stored: the items of a Blood file, parsed once for each text.
 """
 def stored(dir, path)
   text = read_file(path)
-  if dir.nil?
-    items(text)
-  else
-    held = "#{dir}/#{blake3_hex("#{FORM}#{text}")}.json"
-    if path_exists(held)
-      alive(json_read(read_file(held)))
-    else
-      its = items(text)
-      kept = json_write(its)
-      if alive(json_read(kept)) == its
-        mkdir_p(dir)
-        own = "#{held}.#{blake3_hex(path)}"
-        write_file(own, kept)
-        rename_file(own, held)
-      end
-      its
-    end
-  end
+  kept(dir, FORM, text, () -> items(text), alive)
 end
 
 test "a tree comes back as it was"

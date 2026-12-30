@@ -211,7 +211,8 @@ def beside(config, books, path)
     filter(
       (r) -> r != "",
       split(value_or(from_nil(config.run.packages), ""), ":")
-    )
+    ),
+    config.store.dir
   )
 end
 
