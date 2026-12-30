@@ -3433,6 +3433,8 @@ def arg_types(t, name)
       [fn_type([x], nil)]
     elsif name == "push_u64"
       [U64]
+    elsif name == "push_i64"
+      [ty("i64", [])]
     elsif member?(name, %w[extend append append_copy push_bytes cmp eq])
       [t]
     else
