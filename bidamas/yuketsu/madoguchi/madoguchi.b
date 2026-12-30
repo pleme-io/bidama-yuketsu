@@ -4,7 +4,8 @@ madoguchi (窓口, the counter where calls arrive): the C library by its own nam
     c_word("labs")(-3) #=> 3
 """
 
-use("kazu", %i[abs min])
+use("kazu", %i[abs min sum])
+use("moji")
 use("retsu", [:first])
 use("tsugiki/mihari")
 use("tsugiki/nagare", %i[fail_with missing trap])
@@ -14,6 +15,7 @@ use(
   %i[
     LATER
     SELF
+    cut_to
     ended?
     heard_from
     held
@@ -22,6 +24,7 @@ use(
     piped
     rested
     shut
+    sought
     told_to
   ]
 )
@@ -63,6 +66,10 @@ c_word: a function of the C library by its C name, or nil. A Blood program may d
     c_word("labs")(-3) #=> 3
 """
 def c_word(name)
+  stream_word(name) or signal_word(name) or machine_word(name)
+end
+
+def stream_word(name)
   if name == "pipe"
     fn(out)
       cell_put(out, assoc(cell_get(out), :p, piped))
@@ -110,9 +117,31 @@ def c_word(name)
     kevent
   elsif name == "poll"
     polled
-  elsif name == "getpid"
-    () -> SELF
-  elsif name == "signal"
+  elsif name == "ftruncate"
+    fn(fd, size)
+      code = cut_to(fd, size)
+      if code != 0
+        c_failed(code)
+      end
+      0
+    end
+  elsif name == "lseek"
+    fn(fd, by, whence)
+      r = sought(fd, count_of(by), whence)
+      if r[0] != 0
+        c_failed(r[0])
+      end
+      if map?(by)
+        assoc(by, :p, [r[1]])
+      else
+        r[1]
+      end
+    end
+  end
+end
+
+def signal_word(name)
+  if name == "signal"
     fn(sign, handler)
       old = manner(sign)[0]
       if member?(sign, NEVER)
@@ -142,9 +171,123 @@ def c_word(name)
       end
       sent_here(sign)
     end
+  elsif name == "sigprocmask"
+    fn(how, set, old)
+      was = cell_get(BLOCKED)
+      set_put(old, was)
+      bits = bit_and(set_of(set), bit_not(NEVER_BITS))
+      cell_put(
+        BLOCKED,
+        if how == 1
+          bit_or(was, bits)
+        elsif how == 2
+          bit_and(was, bit_not(bits))
+        else
+          bits
+        end
+      )
+      let_through
+      0
+    end
+  elsif name == "sigpending"
+    fn(set)
+      set_put(set, sum(map(bit_of, cell_get(WAITING))))
+      0
+    end
+  end
+end
+
+BLOCKED = cell(0)
+WAITING = cell([])
+NEVER_BITS = 65792
+
+def bit_of(sign)
+  expt(2, sign - 1)
+end
+
+def set_of(set)
+  v = if cell?(set)
+    cell_get(set)
+  else
+    set
+  end
+  v.p[0][0]
+end
+
+def set_put(set, bits)
+  v = cell_get(set)
+  cell_put(set, assoc(v, :p, [cons(bits, drop(1, v.p[0]))]))
+end
+
+@doc """
+let_through: every signal that waited and is held back no longer, in the order they came.
+"""
+def let_through()
+  held_back = (sign) -> bit_and(bit_of(sign), cell_get(BLOCKED)) != 0
+  now = filter((sign) -> not held_back(sign), cell_get(WAITING))
+  cell_put(WAITING, filter(held_back, cell_get(WAITING)))
+  map(sent_here, now)
+end
+
+def machine_word(name)
+  if name == "getpid"
+    () -> SELF
+  elsif name == "geteuid"
+    () -> number_said("id", "-u")
   elsif name == "labs"
     abs
+  elsif name == "uname"
+    fn(out)
+      v = cell_get(out)
+      cell_put(out, assoc(v, :p, [named(length(v.p[0]))]))
+      0
+    end
+  elsif name == "getloadavg"
+    fn(out, n)
+      loads = map(
+        to_float,
+        take(
+          3,
+          moji::words(
+            replace(
+              replace(said_by("sysctl", "-n", "vm.loadavg"), "{", ""),
+              "}",
+              ""
+            )
+          )
+        )
+      )
+      v = cell_get(out)
+      cell_put(out, assoc(v, :p, [append(take(n, loads), drop(n, v.p[0]))]))
+      n
+    end
   end
+end
+
+def said_by(*xs)
+  trim(exec_capture(*xs).stdout)
+end
+
+def number_said(*xs)
+  to_int(said_by(*xs))
+end
+
+@doc """
+named: `uname`: five fields of 256 bytes each, the system, this machine's name, its release, its version and its CPU, then zeros to `size`.
+"""
+def named(size)
+  fields = retsu::flat_map(
+    %w[-s -n -r -v -m],
+    fn(flag)
+      bs = take(255, text_bytes(said_by("uname", flag)))
+      append(bs, zeros(256 - length(bs)))
+    end
+  )
+  append(fields, zeros(size - length(fields)))
+end
+
+def zeros(n)
+  map((_i) -> 0, range(n))
 end
 
 MANNERS = cell({})
@@ -166,6 +309,18 @@ end
 sent_here: a signal this program sends to itself. A lookout that watches it is told, even when the program ignores it. The default for most signals ends the program, and that is a trap.
 """
 def sent_here(sign)
+  if sign > 0 and bit_and(bit_of(sign), cell_get(BLOCKED)) != 0
+    cell_put(
+      WAITING,
+      append(filter((s) -> s != sign, cell_get(WAITING)), [sign])
+    )
+    0
+  else
+    arrived(sign)
+  end
+end
+
+def arrived(sign)
   tsugiki::mihari::signed(sign)
   handler = manner(sign)[0]
   if handler > 1
@@ -507,4 +662,38 @@ test "poll says which numbers are ready", {
   assert map((r) -> r.p[2], cell_get(out).p[0]) == [0, 4, 32]
   shut(p[1])
   assert c_word("poll")(out, 1, -1) == 1
+end
+
+test "a signal held back waits until it is let through", {
+  kind: :integration,
+  allow: [:network]
+}
+  set = (bits) -> cell(made("S", nil, 0, ["words"], [cons(bits, zeros(15))]))
+  was = set(5)
+  thirty = set(bit_of(30))
+  sigmask = c_word("sigprocmask")
+  assert sigmask(1, thirty, was) == 0
+  assert set_of(was) == 0
+  assert c_word("raise")(30) == 0
+  assert c_word("raise")(30) == 0
+  waits = set(0)
+  c_word("sigpending")(waits)
+  assert set_of(waits) == bit_of(30)
+  c_word("signal")(30, 1)
+  assert sigmask(3, set(0), was) == 0
+  assert set_of(was) == bit_of(30)
+  c_word("sigpending")(waits)
+  assert set_of(waits) == 0
+  c_word("signal")(30, 0)
+end
+
+test "the machine says what it is", {kind: :integration, allow: [:process]}
+  out = cell(made("U", nil, 0, ["bytes"], [zeros(1536)]))
+  assert c_word("uname")(out) == 0
+  assert length(cell_get(out).p[0]) == 1536
+  assert cell_get(out).p[0][1024] > 0
+  assert c_word("geteuid")() >= 0
+  loads = cell(made("L", nil, 0, ["vals"], [[0.0, 0.0, 0.0]]))
+  assert c_word("getloadavg")(loads, 3) == 3
+  assert length(cell_get(loads).p[0]) == 3
 end
