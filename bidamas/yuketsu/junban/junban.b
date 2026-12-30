@@ -9,7 +9,11 @@ use("moji", %i[after_first before_first])
 use("retsu", [:first])
 use("tsugiki/haba", [:wrapping])
 use("tsugiki/nagare", %i[after fail_with missing trap])
-use("yuketsu/miyaku", %i[as_result failure made now_here pass_time perform])
+
+use(
+  "yuketsu/miyaku",
+  %i[as_result failure made merged now_here pass_time perform]
+)
 
 ROOT = {
   cancelled: cell(false),
@@ -522,9 +526,9 @@ def atomic_word(name, ts, xs)
       elsif name == "atomic_fetch_sub"
         wrapping(t, "sub", old, b)
       elsif name == "atomic_fetch_and"
-        bit_and(old, b)
+        merged("&", old, b)
       else
-        bit_or(old, b)
+        merged("|", old, b)
       end
     )
     old

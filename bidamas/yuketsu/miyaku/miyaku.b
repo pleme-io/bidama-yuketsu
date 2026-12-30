@@ -368,6 +368,10 @@ def filled(x, n)
   map((_) -> x, range(n))
 end
 
+test "a replace of nothing changes nothing"
+  assert text_word("replace", "aaa", ["", "x"]) == "aaa"
+end
+
 test "a list over the room of the run is refused by name"
   held = cell_get(ROOM)
   cell_put(ROOM, 2)
@@ -723,7 +727,11 @@ def text_word(name, s, args)
   elsif name == "bytes" or name == "as_bytes" or name == "to_vec"
     raw_bytes(s)
   elsif name == "replace"
-    replace(s, a, args[1])
+    if a == ""
+      s
+    else
+      replace(s, a, args[1])
+    end
   elsif name == "to_upper"
     upcase(s)
   elsif name == "to_lower"
@@ -1560,6 +1568,22 @@ def both(op, a, b)
     a or b
   else
     a != b
+  end
+end
+
+@doc """
+merged: two numbers joined bit by bit, or two truths: `&` keeps what both have, `|` what either has.
+
+    merged("&", 6, 3) #=> 2
+    merged("|", false, true) #=> true
+"""
+def merged(op, a, b)
+  if boolean?(a)
+    both(op, a, b)
+  elsif op == "&"
+    bit_and(a, b)
+  else
+    bit_or(a, b)
   end
 end
 

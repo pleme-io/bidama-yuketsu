@@ -1068,7 +1068,7 @@ def postfix(p, e)
     i = with_head(p, false, () -> index(p))
     want(p, "]")
     postfix(p, {k: :index, o: e, i:})
-  elsif (op?(t, "<") or op?(t, "::")) and path_like?(e)
+  elsif (op?(t, "<") or op?(t, "::")) and (path_like?(e) or e.k == :field)
     generic(p, e)
   elsif op?(t, "{") and not t.nl and path_like?(e)
     if construct_ahead?(p, e) and
@@ -1159,7 +1159,14 @@ def generic(p, e)
         after.nl or
         after.t == :eof or
         after.t == :op and
-          member?(after.s, ["(", "{", ".", ")", ",", "]", "}", ";", "?"])
+          member?(
+            after.s,
+            if path_like?(e)
+              ["(", "{", ".", ")", ",", "]", "}", ";", "?"]
+            else
+              ["("]
+            end
+          )
       )
         refuse(p, "the end of type arguments")
       end
@@ -1795,6 +1802,8 @@ end
 test "a less-than is a comparison unless type arguments close"
   assert shape(expression("a < b")) == "(a < b)"
   assert expression("f<u64>(1)").targs == [{n: "u64", a: []}]
+  assert expression("f(1).g<u64>(1)").targs == [{n: "u64", a: []}]
+  assert expression("f(1).n < u").k == :bin
 end
 
 test "a brace after a name is a value, a closure or a block"

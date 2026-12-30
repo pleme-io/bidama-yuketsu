@@ -9,7 +9,7 @@ use("retsu", %i[first last rest])
 use("tsugiki/haba", %i[INTS limits narrowed number_bits wrap_neg])
 use("tsugiki/nagare", [:missing])
 use("yuketsu/hon", [:full])
-use("yuketsu/kumu", [:items])
+use("yuketsu/kumu", %i[capital? items])
 use("yuketsu/miyaku", %i[IN_PLACE code_of_bytes knows? seat])
 use("yuketsu/sunpou", %i[room written])
 
@@ -379,12 +379,23 @@ def add_items(c, its)
   map(
     fn(i)
       if i.k == :impl
-        map((kv) -> keep(c, :fns, kv[0], kv[1]), impl_fns(c, i))
+        map((kv) -> keep_trait(c, kv[0], kv[1]), impl_fns(c, i))
       end
     end,
     its
   )
   nil
+end
+
+@doc """
+keep_trait: file what a trait gives a type. Under a name the type has of its own, both are kept.
+"""
+def keep_trait(c, name, it)
+  if get(cell_get(c[:fns]), name).nil?
+    keep(c, :fns, name, it)
+  else
+    keep(c, :fns, "#{name}#{TRAIT_MARK}", it)
+  end
 end
 
 def keep(c, kind, name, it)
@@ -2834,7 +2845,26 @@ def intrinsic_call(name, ts, xs)
   end
 end
 
-def user_call(c, env, f, args, targs, want)
+TRAIT_MARK = "#trait"
+
+@doc """
+meant: the function a call means where a type has one of its own and one from a trait under the same name: the one that takes as many arguments as the call gives.
+"""
+def meant(c, f, n)
+  own = get(tables(c, :fns), f)
+  other = if own != nil and length(own.params) != n
+    derived_fn?(c, butlast_name(f), last(split(f, ".")))
+    get(tables(c, :fns), "#{f}#{TRAIT_MARK}")
+  end
+  if other != nil and length(other.params) == n
+    "#{f}#{TRAIT_MARK}"
+  else
+    f
+  end
+end
+
+def user_call(c, env, f0, args, targs, want)
+  f = meant(c, f0, length(args))
   d = get(tables(c, :fns), f)
   plain = filter((a) -> a.k != :label, args)
   labels = filter((a) -> a.k == :label, args)
@@ -3309,7 +3339,13 @@ def derive_once(c, target, trait)
   else
     cell_put(c.derived, assoc(cell_get(c.derived), mark, true))
     map(
-      (kv) -> keep(c, get(GROUPS, kv[1].k), kv[0], kv[1]),
+      fn(kv)
+        if get(GROUPS, kv[1].k) == :fns
+          keep_trait(c, kv[0], kv[1])
+        else
+          keep(c, get(GROUPS, kv[1].k), kv[0], kv[1])
+        end
+      end,
       derived_now(c, target, trait, mark)
     )
     true
@@ -4437,6 +4473,16 @@ def also(a, b)
 end
 
 @doc """
+bare_variant?: whether a name alone in a pattern is a variant of the value's type, as `None` is of an option, and not a name for the value.
+"""
+def bare_variant?(c, t, name)
+  d = if t != nil
+    get(tables(c, :types), t.n)
+  end
+  capital?(name) and d != nil and variant_of(d, name) != nil
+end
+
+@doc """
 pattern: a pattern against the value `x` names: `holds`, the form that tests it (or true), and `binds`, what it names.
 """
 def pattern(c, env, p, x, t)
@@ -4444,6 +4490,10 @@ def pattern(c, env, p, x, t)
     pattern(c, env, p.e, x, t)
   elsif p.k == :rest or p.k == :id and p.n == "_"
     {holds: true, binds: []}
+  elsif p.k == :id and
+      resolve(c, :consts, ns_of(env), p.n).nil? and
+      bare_variant?(c, t, p.n)
+    variant_pattern(c, env, p, p.n, t, x)
   elsif p.k == :id and resolve(c, :consts, ns_of(env), p.n).nil?
     {holds: true, binds: [{name: p.n, s: fresh(c, "v_#{p.n}"), form: x, t:}]}
   elsif p.k == :bin and p.op == "|"

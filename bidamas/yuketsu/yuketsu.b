@@ -949,6 +949,23 @@ test "a program serves a socket", {
     [{name: "one asks and one answers", state: :pass, why: ""}]
 end
 
+test "a bare `None` is a variant in a match, and a type keeps its own method beside a trait's"
+  text = join_lines(
+    [
+      "fn kind(x: Option<i64>) -> i64 { match x { Some(1) => 1, None => 2, Some(_) => 3 } }",
+      "test \"none\" { assert kind(.Some(5)) == 3; assert kind(.None) == 2; assert kind(.Some(1)) == 1 }",
+      "trait Put { fn put(x: Self, base: i64) -> i64; }",
+      "struct R { a: i64 }",
+      "fn R.put(r: R) -> i64 { r.a }",
+      "impl Put for R { fn put(x: Self, base: i64) -> i64 { x.a + base } }",
+      "fn over<T: Put>(x: T) -> i64 { x.put(10) }",
+      "test \"own\" { let r = R { a: 1 }; assert r.put() == 1; assert over(r) == 11 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""]]
+end
+
 test "a layer that ends in `..` passes on what it does not name"
   text = join_lines(
     [
