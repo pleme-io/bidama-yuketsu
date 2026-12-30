@@ -143,31 +143,34 @@ end
 @doc """
 edited: the list after `body` edited each element through a cell.
 """
-def edited_until(xs, body)
+def edited(xs, body, put)
+  done = cell([])
+  now = cell(nil)
   over = cell(false)
-  map(
-    fn(x)
-      if cell_get(over)
-        x
+  after(
+    fn()
+      map(
+        fn(x)
+          if not cell_get(over)
+            cell_put(now, cell(x))
+            cell_put(over, turn(() -> body(cell_get(now)), false)[0])
+            cell_put(done, cons(cell_get(cell_get(now)), cell_get(done)))
+            cell_put(now, nil)
+          end
+        end,
+        xs
+      )
+    end,
+    fn()
+      held = if cell_get(now).nil?
+        cell_get(done)
       else
-        c = cell(x)
-        cell_put(over, turn(() -> body(c), false)[0])
-        cell_get(c)
+        cons(cell_get(cell_get(now)), cell_get(done))
       end
-    end,
-    xs
+      put(append(reverse(held), drop(length(held), xs)))
+    end
   )
-end
-
-def edited(xs, body)
-  map(
-    fn(x)
-      c = cell(x)
-      body(c)
-      cell_get(c)
-    end,
-    xs
-  )
+  nil
 end
 
 @doc """
@@ -2444,7 +2447,6 @@ def words()
     "same-members" => same_members?,
     "each-of" => each_of,
     "edited" => edited,
-    "edited-until" => edited_until,
     "after" => after,
     "deferred" => deferred,
     "defer-step" => defer_step,

@@ -337,6 +337,10 @@ namespace std.test
 
 fn trapped(run: || -> ()) -> str = @intrinsic("turn_trapped")
 
+pub fn std.test.child_report(run: || -> ()) -> (i32, str) fails { std.os.Errno } {
+    let msg: str = trapped(run)
+    (if msg.len() > 0 { 101i32 << 8i32 } else { 0i32 }, msg)
+}
 pub fn std.test.expect_trap(run: || -> ()) needs { std.test.Asserts } {
     let msg: str = trapped(run)
     std.test.assert_msg(msg.len() > 0, "expect_trap: the run ended by itself")
@@ -353,3 +357,16 @@ pub fn std.test.expect_clean(run: || -> ()) needs { std.test.Asserts } {
     let msg: str = trapped(run)
     std.test.assert_msg(msg.len() == 0, "expect_clean: ${msg}")
 }
+
+namespace std.sync
+
+pub fn next_unique_id() -> u64 = @intrinsic("turn_name")
+
+namespace std.rt
+
+fn room() -> u64 = @intrinsic("turn_room")
+fn free_room(addr: u64) = @intrinsic("turn_free")
+pub fn std.rt.cell_load_at<T>(addr: u64) -> T = @intrinsic("turn_load")
+pub fn std.rt.cell_store_at<T>(addr: u64, move val: T) = @intrinsic("turn_store")
+pub fn cell_alloc_aligned(bytes: u64, align: u64) -> u64 { room() }
+pub fn cell_free_aligned(cell: u64, align: u64) { free_room(cell) }

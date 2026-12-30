@@ -4374,19 +4374,17 @@ def for_items(c, env, e, s, want)
   if e.edits
     refuse_unless(e.pattern.k == :id, "a pattern over elements it edits")
     b = low(c, bind(env2, e.pattern.n, x, elem, true), e.body, nil)
+    t = fresh(c, "put")
+    t2 = fresh(c, "xs")
     [
-      put_place(
-        c,
-        env,
-        e.source,
-        call_rt(
-          if cell_get(env2["#hops"])
-            "edited-until"
-          else
-            "edited"
-          end,
-          [s[0], fun_of([x], b[0])]
-        )
+      begin_of(
+        [
+          let_in(
+            t,
+            fun_of([t2], put_place(c, env, e.source, t2)),
+            call_rt("edited", [s[0], fun_of([x], b[0]), t])
+          )
+        ]
       ),
       UNIT
     ]
@@ -4659,7 +4657,7 @@ def perform(c, env, e, o)
     refuse("#{length(e.args)} arguments for `#{o.service}.#{d.name}`")
   end
   wants = map((q) -> settle(c, d.ns, q.type, {"#open" => d.tparams}), d.params)
-  base = if d.body != nil
+  base = if d.body != nil and d.body.k != :str
     key = "#{o.service}.#{d.name}"
     if get(tables(c, :fns), key).nil?
       keep(c, :fns, key, assoc(assoc(d, :self, nil), :body, d.body))

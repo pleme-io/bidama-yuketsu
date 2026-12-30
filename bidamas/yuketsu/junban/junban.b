@@ -9,7 +9,18 @@ use("retsu", [:first])
 
 use(
   "yuketsu/miyaku",
-  %i[after as_result fail_with made now_here pass_time perform trap wrapping]
+  %i[
+    after
+    as_result
+    fail_with
+    made
+    missing
+    now_here
+    pass_time
+    perform
+    trap
+    wrapping
+  ]
 )
 
 ROOT = {
@@ -270,6 +281,8 @@ def asserted(why)
   end
 end
 
+ROOMS = cell({})
+
 LABELS = [
   %w[overflow integer_overflow],
   ["division by zero", "division_by_zero"],
@@ -329,6 +342,21 @@ def turn_word(name, xs)
     waited(a, nil)
   elsif name == "turn_with"
     locked(a, xs[1])
+  elsif name == "turn_room"
+    cell_put(NAMED, cell_get(NAMED) + 1)
+    4096 * cell_get(NAMED)
+  elsif name == "turn_store"
+    cell_put(ROOMS, assoc(cell_get(ROOMS), to_s(a), [xs[1]]))
+    nil
+  elsif name == "turn_load"
+    held = get(cell_get(ROOMS), to_s(a))
+    if held.nil?
+      missing("the memory at an address nothing was stored to")
+    end
+    held[0]
+  elsif name == "turn_free"
+    cell_put(ROOMS, dissoc(cell_get(ROOMS), to_s(a)))
+    nil
   elsif name == "turn_trapped"
     trapped(a)
   elsif name == "turn_yield"
@@ -354,7 +382,7 @@ def atomic_word(name, ts, xs)
   elsif name == "atomic_fence"
     nil
   elsif name == "atomic_addr"
-    yuketsu::miyaku::missing("the address of a value, which blue has none of")
+    missing("the address of a value, which blue has none of")
   elsif name == "atomic_load" or name == "atomic_into_inner"
     cell_get(a)
   elsif name == "atomic_store"
