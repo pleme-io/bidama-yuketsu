@@ -194,7 +194,7 @@ def kept(dir, kind, text, make, read)
       said = json_write(made)
       if read(json_read(said)) == made
         mkdir_p(dir)
-        own = "#{held}.#{blake3_hex("#{now_ns}#{kind}")}"
+        own = "#{held}.#{join(map(to_s, random_bytes(8)), "")}"
         write_file(own, said)
         rename_file(own, held)
       end
