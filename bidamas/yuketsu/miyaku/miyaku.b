@@ -112,7 +112,15 @@ end
 or_else: the value of `body`, or `other` when it fails or answers None or Err.
 """
 def or_else(body, other, unwraps)
-  v = body()
+  held_or(body(), other, unwraps)
+rescue :guest_fail
+  other()
+end
+
+@doc """
+held_or: the value inside `v`, or `other` when `v` is None or Err. A failure in the arguments of the call that made `v` is not its concern, and goes on.
+"""
+def held_or(v, other, unwraps)
   if unwraps and value?(v) and member?(v.v, %w[None Err])
     other()
   elsif unwraps and value?(v) and member?(v.v, %w[Some Ok])
@@ -120,8 +128,6 @@ def or_else(body, other, unwraps)
   else
     v
   end
-rescue :guest_fail
-  other()
 end
 
 @doc """
@@ -1940,6 +1946,7 @@ def words()
     "assert-said" => assert_said,
     "assert-told" => assert_told,
     "or-else" => or_else,
+    "held-or" => held_or,
     "made" => made,
     "is-a" => is_a,
     "field-of" => field_of,

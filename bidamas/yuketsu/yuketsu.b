@@ -993,6 +993,36 @@ test "a bare `None` is a variant in a match, and a type keeps its own method bes
     [[:pass, ""], [:pass, ""]]
 end
 
+test "a refined type's own name stops at a value that breaks its rule, and `check` answers"
+  text = join_lines(
+    [
+      "pub type Pct = u64 where self <= 100",
+      "fn same(n: u64) -> u64 { n }",
+      "test \"keeps\" { assert Pct(same(100)) == 100 }",
+      "test \"breaks\" { let _ = Pct(same(101)) }",
+      "test \"asks\" { assert Pct.check(same(101)) is .None; assert Pct.check(same(100)) is .Some(100) }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:fail, "guest_assert: requires Pct"], [:pass, ""]]
+end
+
+test "`??` answers for the call at its left, not for a failure in that call's arguments"
+  text = join_lines(
+    [
+      "struct Gone {}",
+      "fn far(ok: bool) -> u64 fails { Gone } { if !ok { fail Gone {} }; 1u64 }",
+      "fn near(n: u64, some: bool) -> Option<u64> { if some { .Some(n) } else { .None } }",
+      "fn both(ok: bool, some: bool) -> u64 fails { Gone } { near(far(ok)?, some) ?? 9u64 }",
+      "test \"a\" { assert both(true, true)? == 1u64; assert both(true, false)? == 9u64 }",
+      "test \"b\" { assert try { let _ = both(false, true)?; false } catch { Gone {} => true } }",
+      "test \"c\" { assert (far(false) ?? 4u64) == 4u64 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""], [:pass, ""]]
+end
+
 test "a test that stops while it holds a lock leaves none held for the next"
   text = join_lines(
     [

@@ -1558,14 +1558,11 @@ def binary(c, env, e, want)
     end
     r = low(c, env, e.r, either(want, inner))
     [
-      call_rt(
-        "or-else",
-        [
-          thunk(l[0]),
-          thunk(r[0]),
-          not fallible and (l[1].nil? or optional?(l[1]))
-        ]
-      ),
+      if optional?(l[1]) and not fallible
+        call_rt("held-or", [l[0], thunk(r[0]), true])
+      else
+        call_rt("or-else", [thunk(l[0]), thunk(r[0]), l[1].nil?])
+      end,
       either(inner, r[1])
     ]
   else
@@ -4036,7 +4033,12 @@ def known_call_plain(c, env, e, p, want)
     ]
   elsif length(e.args) == 1 and named_type(c, env, p) != nil
     t = named_type(c, env, p)
-    [first(lower_all([t])), t]
+    refined_value(c, env, p, bare(first(e.args)), [first(lower_all([t])), t])
+  elsif length(e.args) == 1 and
+      last(parts) == "check" and
+      rule_of(c, env, "#{butlast_name(p)}.holds") != nil
+    t = named_type(c, env, butlast_name(p))
+    checked(c, env, butlast_name(p), [first(lower_all([t])), t])
   elsif owner != nil and get(tables(c, :types), owner).k == :enum
     built = construct(
       c,
@@ -4057,6 +4059,45 @@ def known_call_plain(c, env, e, p, want)
   else
     refuse("the word `#{p}`")
   end
+end
+
+def keeps_rule(c, env, p, x)
+  cons(wanted_at(c, rule_of(c, env, "#{p}.holds"), {}), [x])
+end
+
+@doc """
+refined_value: a value made by a refined type's own name, `Percent(n)`, which stops the program when the value breaks the type's rule. A literal is left as it is, because Blood's checker has proved it.
+"""
+def refined_value(c, env, p, written, x)
+  if written.k == :num or rule_of(c, env, "#{p}.holds").nil?
+    x
+  else
+    s = fresh(c, "narrow")
+    [
+      let_in(
+        s,
+        x[0],
+        begin_of(
+          [
+            call_rt("assert-true", [keeps_rule(c, env, p, s), "requires #{p}"]),
+            s
+          ]
+        )
+      ),
+      x[1]
+    ]
+  end
+end
+
+@doc """
+checked: `Percent.check(n)`, the value when it keeps the type's rule and nothing when it does not.
+"""
+def checked(c, env, p, x)
+  s = fresh(c, "narrow")
+  t = option_type(x[1])
+  some = construct(c, env, "Some", t, [{k: :low, r: [s, x[1]]}], nil)
+  none = construct(c, env, "None", t, [], nil)
+  [let_in(s, x[0], if_of(keeps_rule(c, env, p, s), some[0], none[0])), t]
 end
 
 @doc """
