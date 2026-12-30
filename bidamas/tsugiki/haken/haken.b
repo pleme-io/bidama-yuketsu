@@ -4,7 +4,10 @@ haken (派遣, sending workers out): the programs a guest starts and does not wa
     ended_of(1) #=> nil
 """
 
-use("tsugiki/yado", %i[carried carry doubled heard_from held piped shut why_of])
+use(
+  "tsugiki/yado",
+  %i[carried carry doubled heard_from held piped setting shut why_of]
+)
 
 SENT = cell([])
 KNOWN = cell([])
@@ -27,7 +30,7 @@ def sent_out(program, args, how)
       env: how.env,
       merged:
     },
-    program,
+    found_here(program),
     *args
   )
   cell_put(SENT, append(cell_get(SENT), [{pid: c.pid, child: c.child}]))
@@ -40,6 +43,32 @@ def sent_out(program, args, how)
   [0, c.pid]
 rescue :native_fn as e
   [why_of(e.message), 0]
+end
+
+KEEPERS = %w[/bin /usr/bin]
+
+@doc """
+found_here: where a program is on this machine. A bare name is looked for in the guest's `PATH`, as C's `posix_spawnp` does, whatever variables the program itself is given. A path in `/bin` or `/usr/bin` that this machine does not have goes by its name, for a machine that keeps its programs elsewhere.
+
+    found_here("/nowhere/at/all") #=> "/nowhere/at/all"
+"""
+def found_here(program)
+  here = path_dirname(program)
+  if contains?(program, "/") and
+      (path_exists(program) or not member?(here, KEEPERS))
+    program
+  else
+    name = path_basename(program)
+    dir = find(
+      split(setting("PATH")[1], ":"),
+      (d) -> d != "" and path_exists("#{d}/#{name}")
+    )
+    if dir.nil?
+      program
+    else
+      "#{dir}/#{name}"
+    end
+  end
 end
 
 def own(fd)

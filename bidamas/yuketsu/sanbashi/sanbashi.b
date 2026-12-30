@@ -345,7 +345,7 @@ def option_put(fd, level, name, value)
   if s.nil?
     missing_socket(fd)
   elsif member?([level, name], KEPT)
-    noted(fd, [:options, assoc(s.options, [level, name], value)])
+    noted(fd, [:options, assoc(s.options, "#{level}:#{name}", value)])
     0
   else
     NO_OPTION
@@ -361,7 +361,7 @@ def option_at(fd, level, name)
   elsif level == SOCKETS and name == 4104
     [0, s.kind]
   elsif member?([level, name], KEPT)
-    [0, get(s.options, [level, name]) or 0]
+    [0, get(s.options, "#{level}:#{name}") or 0]
   else
     [NO_OPTION, 0]
   end

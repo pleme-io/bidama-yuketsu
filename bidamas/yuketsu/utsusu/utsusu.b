@@ -5337,10 +5337,15 @@ def perform(c, env, e, o)
     end
     wanted(c, key)
   elsif d.body != nil and not any?((x) -> not string?(x), d.body.parts)
-    if fails?(d)
+    name = if fails?(d)
       join(d.body.parts, "")
     else
       "-#{join(d.body.parts, "")}"
+    end
+    if d.ret != nil and contains?(type_text(d.ret), "CStr")
+      "*#{name}"
+    else
+      name
     end
   end
   spare = spare_layer(c, o)

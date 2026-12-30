@@ -50,9 +50,9 @@ use(
   ]
 )
 
-use("yuketsu/jiban", [:text_at])
+use("yuketsu/jiban", %i[text_at text_put])
 use("yuketsu/junban", [:waited_outside])
-use("yuketsu/miyaku", [:made])
+use("yuketsu/miyaku", %i[NONE made some_of])
 use("yuketsu/sanbashi")
 
 EAGAIN = 35
@@ -89,7 +89,12 @@ c_word: a function of the C library by its C name, or nil. A Blood program may d
     c_word("labs")(-3) #=> 3
 """
 def c_word(name)
-  if starts_with?(name, "-")
+  if starts_with?(name, "*")
+    f = c_word(replace(name, "*", ""))
+    if f != nil
+      (*xs) -> as_c_string(f(*xs))
+    end
+  elsif starts_with?(name, "-")
     f = c_word(drop_first(name))
     if f != nil
       (*xs) -> quiet(f, xs)
@@ -114,9 +119,58 @@ rescue :guest_fail as _
   -1
 end
 
+@doc """
+as_c_string: a text a C word answers with, where the declaration wants a C string: its bytes in memory and their address. A text inside an option stays inside it.
+"""
+def as_c_string(v)
+  if string?(v)
+    made("std.ffi.CStr", "Raw", 0, ["addr"], [text_put(v)])
+  elsif map?(v) and length(v.p) == 1 and string?(v.p[0])
+    assoc(v, :p, [as_c_string(v.p[0])])
+  else
+    v
+  end
+end
+
 def drop_first(name)
   replace(name, "-", "")
 end
+
+TOLD = [
+  "Undefined error: 0",
+  "Operation not permitted",
+  "No such file or directory",
+  "No such process",
+  "Interrupted system call",
+  "Input/output error",
+  "Device not configured",
+  "Argument list too long",
+  "Exec format error",
+  "Bad file descriptor",
+  "No child processes",
+  "Resource deadlock avoided",
+  "Cannot allocate memory",
+  "Permission denied",
+  "Bad address",
+  "Block device required",
+  "Resource busy",
+  "File exists",
+  "Cross-device link",
+  "Operation not supported by device",
+  "Not a directory",
+  "Is a directory",
+  "Invalid argument",
+  "Too many open files in system",
+  "Too many open files",
+  "Inappropriate ioctl for device",
+  "Text file busy",
+  "File too large",
+  "No space left on device",
+  "Illegal seek",
+  "Read-only file system",
+  "Too many links",
+  "Broken pipe"
+]
 
 UMASK = cell(18)
 ALL = 9_223_372_036_854_775_807
@@ -415,9 +469,9 @@ def file_word(name)
     fn(i)
       [there, text] = argument(i)
       if there
-        made("std.Option", "Some", 1, ["value"], [text])
+        some_of(text)
       else
-        made("std.Option", "None", 0, [], [])
+        NONE
       end
     end
   elsif name == "fsync" or name == "fdatasync"
@@ -1282,13 +1336,17 @@ end
 def machine_word(name)
   if name == "getpid"
     () -> SELF
+  elsif name == "strerror"
+    (code) -> TOLD[code] or "Unknown error: #{code}"
+  elsif name == "strlen"
+    c_length
   elsif name == "getenv"
     fn(name)
       v = setting(c_text(name))
       if v[0]
-        made("std.Option", "Some", 1, ["value"], [v[1]])
+        some_of(v[1])
       else
-        made("std.Option", "None", 0, [], [])
+        NONE
       end
     end
   elsif name == "setenv"
@@ -1339,6 +1397,16 @@ def c_text(v)
     c_text(v.p[0])
   else
     text_at(v)
+  end
+end
+
+def c_length(v)
+  if string?(v)
+    length(text_bytes(v))
+  elsif map?(v)
+    c_length(v.p[0])
+  else
+    length(yuketsu::jiban::until_zero(v, []))
   end
 end
 
@@ -1672,7 +1740,7 @@ test "the kernel's list of ready numbers is a lookout", {
       [on, filter, flags, 0, data, 5, [0, 0]]
     )
   end
-  none = made("std.Option", "None", 0, [], [])
+  none = NONE
   now = made(
     "std.Option",
     "Some",
@@ -1789,7 +1857,6 @@ test "a program sent out answers through a pipe and says how it ended", {
   allow: %i[network process]
 }
   words = (_names) -> cell(made("W", nil, 0, ["words"], [zeros(12)]))
-  some = (v) -> made("std.Option", "Some", 1, ["value"], [v])
   asks = words([])
   assert c_word("posix_spawn_file_actions_init")(asks) == 0
   [out, in_end] = piped
@@ -1801,8 +1868,8 @@ test "a program sent out answers through a pipe and says how it ended", {
     c_word("posix_spawnp")(
       pid,
       "/bin/sh",
-      some(cell_get(asks)),
-      made("std.Option", "None", 0, [], []),
+      some_of(cell_get(asks)),
+      NONE,
       ["sh", "-c", script],
       ["A=1"]
     )
@@ -1816,7 +1883,7 @@ test "a program sent out answers through a pipe and says how it ended", {
   assert bytes_text(heard_from(out, 64)[1]) == "/#{line_break}1#{line_break}"
   assert heard_from(out, 64) == [0, []]
   assert refusal(() -> c_word("waitpid")(child, status, 0)) == ECHILD
-  assert run("read x; exit 3") == 0
+  assert run("while :; do :; done") == 0
   other = cell_get(pid).p[0]
   assert c_word("waitpid")(other, status, 1) == 0
   assert c_word("kill")(-other, 9) == 0
@@ -1826,7 +1893,7 @@ test "a program sent out answers through a pipe and says how it ended", {
   assert c_word("posix_spawnp")(
     pid,
     "/nowhere/at/all",
-    some(cell_get(asks)),
+    some_of(cell_get(asks)),
     nil,
     ["x"],
     []
@@ -1914,4 +1981,19 @@ test "names in a folder by the C library's names", {
   assert c_word("umask")(18) == 63
   c_word("mkfifo")("#{at}/p", 384)
   assert file_status("#{at}/p").mode == 384
+end
+
+test "a text of C's comes back as an address where the declaration wants a C string"
+  p = c_word("*strerror")(2)
+  assert text_at(p.p[0]) == "No such file or directory"
+  assert c_word("strlen")(p) == 25
+  assert c_word("strlen")("é") == 2
+  assert c_word("strerror")(9999) == "Unknown error: 9999"
+  assert c_word("*-setenv")("MADOGUCHI_X", "1", 1) == 0
+  assert text_at(c_word("*-getenv")("MADOGUCHI_X").p[0].p[0]) == "1"
+  assert c_word("setenv")("MADOGUCHI_X", "2", 0) == 0
+  assert c_word("getenv")("MADOGUCHI_X").p == ["1"]
+  assert c_word("unsetenv")("MADOGUCHI_X") == 0
+  assert c_word("*-getenv")("MADOGUCHI_X") == NONE
+  assert refusal(() -> c_word("setenv")("A=B", "1", 1)) == 22
 end
