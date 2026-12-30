@@ -4374,9 +4374,20 @@ def for_items(c, env, e, s, want)
   if e.edits
     refuse_unless(e.pattern.k == :id, "a pattern over elements it edits")
     b = low(c, bind(env2, e.pattern.n, x, elem, true), e.body, nil)
-    refuse_unless(not cell_get(env2["#hops"]), "a `break` in a loop that edits")
     [
-      put_place(c, env, e.source, call_rt("edited", [s[0], fun_of([x], b[0])])),
+      put_place(
+        c,
+        env,
+        e.source,
+        call_rt(
+          if cell_get(env2["#hops"])
+            "edited-until"
+          else
+            "edited"
+          end,
+          [s[0], fun_of([x], b[0])]
+        )
+      ),
       UNIT
     ]
   else

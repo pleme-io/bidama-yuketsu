@@ -103,6 +103,7 @@ pub layer std.sys.SystemFs: std.sys.Fs {
         host_checked(host_write_at(fd.raw, at, bytes), "")?
         bytes.len()
     }
+    fn temp_seed(leaf: str) -> (i32, u64) { (1, host_now()) }
     fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } { host_checked(host_truncate(fd.raw, len), "")? }
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } { host_checked(host_close(fd.raw), "")? }
     fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {

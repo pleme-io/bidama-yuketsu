@@ -5,7 +5,7 @@ hasei: Blood's derives run while a program is lowered. A deriver is a Blood func
 """
 
 use("retsu", %i[first flat_map last])
-use("yuketsu/miyaku", %i[field_of made number_bits show_u64])
+use("yuketsu/miyaku", %i[bits_of field_of made number_bits show_u64])
 
 use(
   "yuketsu/utsusu",
@@ -874,6 +874,14 @@ def whole_literal(t, n)
   end
 end
 
+def fraction_of(e)
+  if e.k == :num and whole_text(e).nil?
+    to_float(first(split(replace(e.s, "_", ""), "f")))
+  elsif e.k == :un and e.op == "-" and fraction_of(e.e) != nil
+    -fraction_of(e.e)
+  end
+end
+
 def default_row(e, t)
   if e.nil?
     case_of("std.meta.Default", "Required", [])
@@ -887,7 +895,27 @@ def default_row(e, t)
     case_of(
       "std.meta.Default",
       "Literal",
-      [["value", whole_literal(t, -number_bits(digits_only(e.e.s)))]]
+      [
+        [
+          "value",
+          whole_literal(t, wrapping_sub(0, number_bits(digits_only(e.e.s))))
+        ]
+      ]
+    )
+  elsif fraction_of(e) != nil
+    case_of(
+      "std.meta.Default",
+      "Literal",
+      [
+        [
+          "value",
+          case_of(
+            "std.meta.Literal",
+            "Float",
+            [["bits", bits_of(fraction_of(e))]]
+          )
+        ]
+      ]
     )
   elsif e.k == :bool
     case_of(

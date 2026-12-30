@@ -143,6 +143,22 @@ end
 @doc """
 edited: the list after `body` edited each element through a cell.
 """
+def edited_until(xs, body)
+  over = cell(false)
+  map(
+    fn(x)
+      if cell_get(over)
+        x
+      else
+        c = cell(x)
+        cell_put(over, turn(() -> body(c), false)[0])
+        cell_get(c)
+      end
+    end,
+    xs
+  )
+end
+
 def edited(xs, body)
   map(
     fn(x)
@@ -2428,6 +2444,7 @@ def words()
     "same-members" => same_members?,
     "each-of" => each_of,
     "edited" => edited,
+    "edited-until" => edited_until,
     "after" => after,
     "deferred" => deferred,
     "defer-step" => defer_step,
