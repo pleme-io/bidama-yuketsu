@@ -5447,7 +5447,7 @@ end
 @doc """
 C_SHAPES: the records of one number that Blood's own `std.ffi` has for C's types; a C word answers the number, and the record is put round it.
 """
-C_SHAPES = %w[CSize CSsize CLong CULong CNfds MutPtr Ptr]
+C_SHAPES = %w[CSize CSsize CLong CULong CNfds COff MutPtr Ptr]
 
 @doc """
 function: one function as the form of its lambda. A form this cannot lower makes a function that says so when it is called.

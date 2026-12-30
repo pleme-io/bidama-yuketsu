@@ -448,8 +448,7 @@ def option_at(fd, level, name)
     [
       0,
       get(s.options, "#{level}:#{name}") or
-        word_bytes(
-          0,
+        zeros(
           if name == HEARD_IN or name == TOLD_IN
             16
           else
@@ -460,6 +459,10 @@ def option_at(fd, level, name)
   else
     [NO_OPTION, []]
   end
+end
+
+def zeros(n)
+  map((_) -> 0, range(n))
 end
 
 @doc """
@@ -663,6 +666,7 @@ test "a number that is no socket, and an option that does not hold here, are ref
   four = opened_as(V4, STREAM)[1]
   assert option_put(four, 41, 27, word_bytes(1, 4)) == INVALID
   assert limit_of(s, false).nil?
+  assert length(option_at(s, SOCKETS, HEARD_IN)[1]) == 16
   half = append(word_bytes(0, 8), word_bytes(500_000, 8))
   assert option_put(s, SOCKETS, HEARD_IN, half) == 0
   assert limit_of(s, false) == 500

@@ -305,6 +305,8 @@ fn bytes_extend_buf(mut b: std.bytes.Bytes, max_add: u64, f: |mut buf<u8>, u64, 
     b = raw
 }
 
+namespace std.os
+
 priv fn std.bytes.net_recv_upto_flags_impl(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64, flags: i32) -> u64 needs { std.os.Libc } fails { std.os.Errno } {
     if max_bytes == 0u64 { return 0u64 }
     if fd.raw < 0i32 { fail std.os.Errno { code: std.os.EBADF } }

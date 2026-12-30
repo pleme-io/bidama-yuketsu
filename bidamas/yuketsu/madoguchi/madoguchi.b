@@ -50,7 +50,7 @@ use(
   ]
 )
 
-use("yuketsu/jiban", %i[text_at text_put])
+use("yuketsu/jiban", %i[address_of text_at text_put])
 use("yuketsu/junban", %i[pump waited waited_outside])
 use("yuketsu/miyaku", %i[NONE made some_of])
 use("yuketsu/sanbashi")
@@ -611,8 +611,19 @@ def managed(fd, ask, arg)
   if h.nil? and (fd < 0 or fd > 2)
     c_failed(9)
   elsif ask == 1
-    1
-  elsif member?(ask, [2, 51, 85])
+    if h.nil? or h[:passes] != nil
+      0
+    else
+      1
+    end
+  elsif ask == 2
+    if h != nil and bit_and(arg, 1) == 0
+      keep(fd, assoc(h, :passes, true))
+    elsif h != nil
+      keep(fd, dissoc(h, :passes))
+    end
+    0
+  elsif member?(ask, [51, 85])
     0
   elsif ask == 3
     can = allowed(fd)[1]
@@ -638,7 +649,7 @@ def managed(fd, ask, arg)
       )
     )
   elsif ask == 4
-    if h != nil and (h[:lines] != nil or h[:wire] != nil)
+    if h != nil and (h[:lines] != nil or h[:wire] != nil or h[:sock] != nil)
       sure(patient(fd, bit_and(arg, 4) == 0))
     end
     0
@@ -1554,11 +1565,22 @@ def machine_word(name)
         NONE
       end
     end
+  elsif name == "memmem"
+    fn(hay, needle)
+      at = place_in(small_bytes(hay), small_bytes(needle), 0)
+      if at.nil?
+        NONE
+      else
+        some_of(address_of(hay, nil) + at)
+      end
+    end
   elsif name == "posix_memalign"
     fn(out, align, size)
       n = count_of(align)
       if n < 8 or bit_and(n, n - 1) != 0
         22
+      elsif count_of(size) < 0 or count_of(size) > 1_099_511_627_776
+        12
       else
         at = yuketsu::jiban::room_put(count_of(size), n)
         cell_put(out, some_of(as_shape("Ptr", at)))
@@ -1603,7 +1625,13 @@ def machine_word(name)
   elsif name == "getegid"
     () -> number_said("id", "-g")
   elsif name == "labs"
-    abs
+    fn(v)
+      if map?(v)
+        assoc(v, :p, [abs(v.p[0])])
+      else
+        abs(v)
+      end
+    end
   elsif name == "uname"
     fn(out)
       v = cell_get(out)
@@ -1651,6 +1679,21 @@ def c_address(v)
     c_address(v.p[0])
   else
     v
+  end
+end
+
+@doc """
+place_in: where a run of bytes first stands in another, nil when it does not.
+
+    place_in([1, 2, 3], [2, 3], 0) #=> 1
+"""
+def place_in(hay, needle, at)
+  if length(needle) > length(hay) - at
+    nil
+  elsif take(length(needle), drop(at, hay)) == needle
+    at
+  else
+    place_in(hay, needle, at + 1)
   end
 end
 
@@ -2363,7 +2406,16 @@ test "joined sockets take two buffers from memory and a file's bytes, and the la
   assert c_word("-sendfile")(file, ends[0], 0, size, 0, 0) == -1
   place = c_word("=Ptr=-__error")().p[0].p[0]
   assert yuketsu::jiban::number_at(place, 4) == 32
-  assert map(c_word("close"), [ends[0], file]) == [0, 0]
+  fcntl = c_word("fcntl")
+  assert fcntl(ends[0], 1, 0) == 1
+  assert fcntl(ends[0], 2, 0) == 0
+  assert fcntl(ends[0], 1, 0) == 0
+  assert fcntl(ends[0], 2, 1) == 0
+  assert fcntl(ends[0], 1, 0) == 1
+  fresh = c_word("socket")(2, 1, 0)
+  assert fcntl(fresh, 4, 4) == 0
+  assert bit_and(fcntl(fresh, 3, 0), 4) == 4
+  assert map(c_word("close"), [ends[0], file, fresh]) == [0, 0, 0]
 end
 
 test "a copy of the program answers its own number, and leaves this one as it was", {
