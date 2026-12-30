@@ -493,3 +493,50 @@ pub fn with_box_mut<T, R>(raw: u64, f: |mut T| -> R) -> R requires slot_state(ra
     defer slot_give<T>(raw, v)
     f(mut v)
 }
+
+namespace std.os
+
+fn host_make_dir(path: str) -> i32 = @intrinsic("host_make_dir")
+fn host_remove(path: str) -> i32 = @intrinsic("host_remove")
+fn host_rename(from: str, to: str) -> i32 = @intrinsic("host_rename")
+fn host_checked(code: i32) fails { std.os.Errno } { if code != 0 { fail std.os.Errno { code } } }
+pub fn mkdir(path: str, mode: u32) fails { std.os.Errno } { host_checked(host_make_dir(path))? }
+pub fn unlink(path: str) fails { std.os.Errno } { host_checked(host_remove(path))? }
+pub fn unlink_quiet(path: str) { let _ = host_remove(path) }
+pub fn rename(from: str, to: str) fails { std.os.Errno } { host_checked(host_rename(from, to))? }
+pub fn read_file(path: str, mut into: std.bytes.Bytes) fails { std.os.Errno } {
+    let (code, bytes) = host_read(path)
+    host_checked(code)?
+    into.push_bytes(bytes)
+}
+fn host_make_dirs(path: str) -> i32 = @intrinsic("host_make_dirs")
+pub fn mkdir_all(path: str) fails { std.os.Errno } { host_checked(host_make_dirs(path))? }
+
+namespace std
+
+fn host_run(program: str, args: Vec<str>, dir: str, vars: Vec<str>, alone: bool, limit_ms: u64) -> (i32, i32, bool, str, str) = @intrinsic("host_run")
+fn run_child(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+    validate_command(cmd)?
+    let start = std.rt.monotonic_ns()
+    let vars = cmd.env ?? []
+    let limit = (cmd.timeout_ns + 999999u64) / 1000000u64
+    let (code, status, late, out, err) = host_run(cmd.program, cmd.args, cmd.cwd, vars, cmd.env is .Some(_), limit)
+    if code != 0 { fail std.sys.io_of(code, cmd.program) }
+    if cmd.stdout is .Inherit { let _ = std.sys.host_say(1, out) }
+    if cmd.stderr is .Inherit { let _ = std.sys.host_say(2, err) }
+    std.sys.Output {
+        status: if late { std.sys.Exit.Signal { number: 9u8 } } else if status > 128 { std.sys.Exit.Signal { number: (status - 128).to_u8() } } else { std.sys.Exit.Code { code: status.to_u8() } },
+        stdout: if cmd.stdout is .Capture { out } else { "" },
+        stderr: if cmd.stderr is .Capture { err } else { "" },
+        timed_out: late,
+        elapsed_ms: (std.rt.monotonic_ns() - start) / 1000000u64,
+    }
+}
+
+namespace std.os
+
+fn host_remove_tree(path: str) -> i32 = @intrinsic("host_remove_tree")
+fn host_cwd() -> str = @intrinsic("host_cwd")
+pub fn rmdir(path: str) fails { std.os.Errno } { host_checked(host_remove(path))? }
+pub fn remove_all(path: str) fails { std.os.Errno } { host_checked(host_remove_tree(path))? }
+pub fn std.sys.cwd() -> str fails { std.sys.IoError } { host_cwd() }

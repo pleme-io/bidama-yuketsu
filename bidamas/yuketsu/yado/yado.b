@@ -337,7 +337,51 @@ end
 
 SELF = bit_and(now_ns, 4_194_303)
 
+@doc """
+ran: another program run to its end, no shell between: why it did not start, how it ended, whether its time ran out, and what it said.
+
+    ran("/nowhere/at/all", [], "", [], false, 0)[0] #=> 2
+"""
+def ran(program, args, dir, vars, alone, limit)
+  asked = append([program], args)
+  words = if dir == "" and not alone
+    asked
+  else
+    append(
+      ["/usr/bin/env"],
+      append(
+        append(
+          if alone
+            ["-i"]
+          else
+            []
+          end,
+          if dir == ""
+            []
+          else
+            ["-C", dir]
+          end
+        ),
+        append(vars, asked)
+      )
+    )
+  end
+  got = if limit > 0
+    exec_within(limit, *words)
+  else
+    exec_capture(*words)
+  end
+  if got.status == 127 and first(words) != program
+    [NOT_FOUND, 0, false, "", ""]
+  else
+    [0, got.status, limit > 0 and got.timed_out, got.stdout, got.stderr]
+  end
+rescue _
+  [NOT_FOUND, 0, false, "", ""]
+end
+
 WORDS = {
+  "host_run" => ran,
   "host_exists" => (p) -> [0, path_exists(p)],
   "host_read" => whole,
   "host_write" => put_whole,
@@ -372,6 +416,7 @@ WORDS = {
   "host_var" => setting,
   "host_arg" => argument,
   "host_wall" => () -> now_ns,
+  "host_cwd" => () -> cwd,
   "host_self" => () -> SELF,
   "host_random" => random_bytes
 }

@@ -23,6 +23,7 @@ fn host_hear() -> str = @intrinsic("host_hear")
 fn host_tty(fd: i32) -> bool = @intrinsic("host_tty")
 fn host_var(name: str) -> (bool, str) = @intrinsic("host_var")
 fn host_arg(i: u64) -> (bool, str) = @intrinsic("host_arg")
+fn host_cwd() -> str = @intrinsic("host_cwd")
 fn host_wall() -> i64 = @intrinsic("host_wall")
 fn host_random(n: u64) -> Vec<u8> = @intrinsic("host_random")
 fn host_now() -> u64 = @intrinsic("now_ns")
@@ -75,6 +76,10 @@ pub layer std.sys.SystemFs: std.sys.Fs {
     fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { host_stat(host_path(fd.raw))? }
     fn remove(path: str) fails { std.sys.IoError } { host_checked(host_remove(path), path)? }
     fn rename(from: str, to: str) fails { std.sys.IoError } { host_checked(host_rename(from, to), from)? }
+    fn resolve(path: str) -> str fails { std.sys.IoError } {
+        if path.len == 0 { fail std.sys.io(std.sys.IoKind.NotFound, path) }
+        std.path.normalize(if path.starts_with("/") { path } else { "${host_cwd()}/${path}" })
+    }
     fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } { host_checked(host_make_dir(path), path)? }
     fn exists(path: str) -> bool fails { std.sys.IoError } { host_exists(path).1 }
     fn make_dir_all(path: str) fails { std.sys.IoError } { host_checked(host_make_dirs(path), path)? }
