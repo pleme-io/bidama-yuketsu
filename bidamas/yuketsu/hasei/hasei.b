@@ -4,6 +4,7 @@ hasei: Blood's derives run while a program is lowered. A deriver is a Blood func
     filled({k: :hole, i: 0}, [["x", "str"]]) #=> {k: :str, parts: ["x"]}
 """
 
+use("moji", [:after_first])
 use("retsu", %i[first flat_map last])
 use("seikika", [:bits_float])
 use("tsugiki/haba", %i[bits_of number_bits show_u64])
@@ -150,11 +151,46 @@ def def_node(w, id)
   {k: :id, n: def_name(w, id)}
 end
 
-def def_name(w, id)
-  if id < 0 or id >= length(w.defs)
+TOP = 9_223_372_036_854_775_807
+
+@doc """
+emitted_at: the place in a derive's own list of the item a number stands for, or nil when it is a definition the schema holds. Blood marks one by the top bit, which reads as a sign here.
+
+    emitted_at(3) #=> nil
+"""
+def emitted_at(id)
+  if id < 0
+    id + TOP + 1
+  end
+end
+
+def emitted_name(w, at)
+  if at.nil? or at >= length(value_or(w[:items], []))
     raise(:unabsorbed, "a derive that names a type it makes")
   end
-  field_of(w.defs[id], "path")
+  placed(w.target, field_of(w.items[at], "name"))
+end
+
+@doc """
+placed: the full name of what a derive writes beside `target`, from the short name its plan gives.
+
+    placed("app.Point", "Point.Rows.new") #=> "app.Point.Rows.new"
+"""
+def placed(target, name)
+  short = "#{last(split(target, "."))}."
+  if starts_with?(name, short)
+    "#{target}.#{after_first(name, ".")}"
+  else
+    "#{target}.#{last(split(name, "."))}"
+  end
+end
+
+def def_name(w, id)
+  if id < 0 or id >= length(w.defs)
+    emitted_name(w, emitted_at(id))
+  else
+    field_of(w.defs[id], "path")
+  end
 end
 
 BINARY = {
@@ -558,6 +594,8 @@ def type_node(w, id)
     type_at(w, node.p[0])
   elsif v == "Param"
     {n: w.tparams[node.p[0]], a: []}
+  elsif v == "Emitted"
+    {n: emitted_name(w, field_of(node, "item")), a: []}
   elsif v == "SelfType"
     {n: "Self", a: []}
   end
@@ -1186,7 +1224,11 @@ def planned(_c, d, target, t, sc, plan)
     types: field_of(plan, "types"),
     defs: field_of(sc, "defs"),
     tparams: value_or(d[:params], []),
-    params: []
+    params: [],
+    target:,
+    items: if plan.v == "Items"
+      field_of(plan, "items")
+    end
   }
   if plan.v == "Emit"
     map((f) -> written(w, d, target, t, f), field_of(plan, "fns"))
@@ -1195,7 +1237,9 @@ def planned(_c, d, target, t, sc, plan)
       field_of(plan, "items"),
       fn(i)
         if i.v == "Impl"
-          map((f) -> written(w, d, target, t, f), field_of(i, "fns"))
+          map((f) -> written_impl(w, d, target, t, i, f), field_of(i, "fns"))
+        elsif i.v == "Struct"
+          [written_struct(w, d, target, t, i)]
         elsif i.v == "Fn"
           [written_fn(w, d, target, i)]
         else
@@ -1234,6 +1278,92 @@ def written(w, d, target, t, f)
   ]
 end
 
+def written_impl(w, d, target, t, i, f)
+  own = type_at(w, field_of(i, "self_type"))
+  if own.n == target or own.n == "Self"
+    written(w, d, target, t, f)
+  else
+    [
+      "#{own.n}.#{field_of(f, "name")}",
+      routine(
+        {
+          k: :fn,
+          name: field_of(f, "name"),
+          tparams: [],
+          params: [],
+          ret: own,
+          checks: [],
+          body: nil
+        },
+        d.ns,
+        own.n,
+        [],
+        braced(expr_node(w, w.exprs[field_of(f, "body").p[0]]))
+      )
+    ]
+  end
+end
+
+@doc """
+written_struct: a struct a derive writes beside its type, with the derives the deriver forwards to it.
+"""
+def written_struct(w, d, target, t, i)
+  name = field_of(i, "name")
+  at = find(t.attrs, (a) -> a.name == "deriver")
+  to = find(at.args, (a) -> a.k == :label and a.name == "forward_derives")
+  heirs = if to.nil?
+    []
+  else
+    map((x) -> join(x.parts, ""), to.e.xs)
+  end
+  leaf = "{T}.#{after_first(name, ".")}"
+  [
+    placed(target, name),
+    {
+      k: :struct,
+      ns: d.ns,
+      name: "#{last(split(target, "."))}.#{after_first(name, ".")}",
+      params: [],
+      fields: map((f) -> written_field(w, f), field_of(i, "fields")),
+      attrs: if member?(leaf, heirs)
+        forwarded(d.attrs, t)
+      else
+        []
+      end
+    }
+  ]
+end
+
+def written_field(w, f)
+  default = some_or_nil(field_of(f, "default"))
+  {
+    name: field_of(f, "name"),
+    type: type_at(w, field_of(f, "ty")),
+    default: if default != nil
+      expr_at(w, default)
+    end,
+    attrs: [],
+    private: field_of(f, "private")
+  }
+end
+
+def forwarded(attrs, t)
+  leaf = last(split(t.name, "."))
+  map(
+    fn(a)
+      assoc(
+        a,
+        :args,
+        filter(
+          (x) -> not member?(last(split(path_text(x), ".")), [leaf, "Copy"]),
+          a.args
+        )
+      )
+    end,
+    filter((a) -> a.name == "derive", attrs)
+  )
+end
+
 def written_fn(w, d, target, i)
   sigs = field_of(i, "params")
   params = map(
@@ -1260,7 +1390,7 @@ def written_fn(w, d, target, i)
     body: nil
   }
   [
-    "#{target}.#{last(split(field_of(i, "name"), "."))}",
+    placed(target, field_of(i, "name")),
     routine(
       m,
       d.ns,
@@ -1285,4 +1415,22 @@ test "a run of values is spread into the list"
   assert filled(tree, [[%w[a b], ""]]) ==
     [{k: :str, parts: ["a"]}, {k: :str, parts: ["b"]}]
   assert filled(tree, [[[], ""]]) == []
+end
+
+test "what a derive writes is filed under its type, a type inside it too"
+  assert placed("app.Point", "Point.Rows.new") == "app.Point.Rows.new"
+  assert placed("app.Point", "Point.decode") == "app.Point.decode"
+  assert placed("app.Point", "decode") == "app.Point.decode"
+end
+
+test "the top bit marks an item of the plan"
+  assert emitted_at(3).nil?
+  assert emitted_at(-TOP - 1) == 0
+  w = {
+    target: "app.Point",
+    items: [struct_of("std.meta.Item", [%w[name Point.Rows]])]
+  }
+  assert emitted_name(w, 0) == "app.Point.Rows"
+  out = emitted_name(w, 1) rescue :none
+  assert out == :none
 end

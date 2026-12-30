@@ -197,7 +197,47 @@ def holds?(c, kind, full)
     true
   else
     load(c, "#{get(KEYS, kind)}:#{full}")
-    get(tables(c, kind), full) != nil
+    get(tables(c, kind), full) != nil or
+      kind == :types and emitted_type?(c, full)
+  end
+end
+
+@doc """
+emitted_type?: whether a derive writes the type `full` beside its owner, as `Point.Rows` beside `Point`; the derive runs to find out.
+"""
+def emitted_type?(c, full)
+  owner = butlast_name(full)
+  short = last(split(owner, "."))
+  if owner == "" or short == downcase(short) or not holds?(c, :types, owner)
+    false
+  else
+    leaf = "struct {T}.#{last(split(full, "."))}"
+    trait = find(derives_of(c, owner), (t) -> member?(leaf, outputs_of(c, t)))
+    if trait != nil and get(tables(c, :types), full).nil?
+      derive_once(c, owner, trait)
+    end
+    get(tables(c, :types), full) != nil
+  end
+end
+
+@doc """
+outputs_of: what a deriver says it writes, as `fn {T}.name` and `struct {T}.Name`.
+"""
+def outputs_of(c, trait)
+  at = find(get(tables(c, :traits), trait).attrs, (a) -> a.name == "deriver")
+  listed = find(at.args, (a) -> a.k == :label and a.name == "outputs")
+  if listed.nil?
+    []
+  else
+    map(spelled_text, listed.e.xs)
+  end
+end
+
+def spelled_text(e)
+  if e.k == :str
+    join(e.parts, "")
+  else
+    ""
   end
 end
 
@@ -3225,14 +3265,16 @@ def derived_fn?(c, target, name)
   trait = if own != nil
     own
   else
-    find(
-      traits,
-      fn(t)
-        at = find(get(tables(c, :traits), t).attrs, (a) -> a.name == "deriver")
-        any?((a) -> a.k == :label and a.name == "outputs", at.args)
-      end
-    )
+    find(traits, (t) -> length(outputs_of(c, t)) > 0)
   end
+  derive_once(c, target, trait) and
+    get(tables(c, :fns), "#{target}.#{name}") != nil
+end
+
+@doc """
+derive_once: a derive run for one type and what it wrote filed, and whether this call ran it.
+"""
+def derive_once(c, target, trait)
   mark = "#{target}|#{to_s(trait)}"
   before = get(cell_get(c.derived), mark)
   if string?(before)
@@ -3242,10 +3284,10 @@ def derived_fn?(c, target, name)
   else
     cell_put(c.derived, assoc(cell_get(c.derived), mark, true))
     map(
-      (kv) -> keep(c, :fns, kv[0], kv[1]),
+      (kv) -> keep(c, get(GROUPS, kv[1].k), kv[0], kv[1]),
       derived_now(c, target, trait, mark)
     )
-    get(tables(c, :fns), "#{target}.#{name}") != nil
+    true
   end
 end
 
@@ -5446,4 +5488,10 @@ test "only Blood's labelled assertion has a label"
   assert failure_label({k: :bin, op: "==", l: tag, r: empty}) == said
   assert failure_label({k: :bin, op: "==", l: empty, r: empty}).nil?
   assert failure_label({k: :id, n: "ok"}).nil?
+end
+
+test "a deriver's outputs are read as it wrote them"
+  assert spelled_text({k: :str, parts: ["struct {T}.Rows"]}) ==
+    "struct {T}.Rows"
+  assert spelled_text({k: :id, n: "x"}) == ""
 end
