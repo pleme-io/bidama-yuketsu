@@ -614,3 +614,27 @@ fn host_cwd() -> str = @intrinsic("host_cwd")
 pub fn rmdir(path: str) fails { std.os.Errno } { host_checked(host_remove(path))? }
 pub fn remove_all(path: str) fails { std.os.Errno } { host_checked(host_remove_tree(path))? }
 pub fn std.sys.cwd() -> str fails { std.sys.IoError } { host_cwd() }
+
+namespace std
+
+fn sigpipe_ignore_permanent() {}
+pub fn std.sys.ignore_sigpipe_scoped() -> std.sys.SigpipeGuard { std.sys.SigpipeGuard { active: false, is_owned: false } }
+
+fn host_run(program: str, args: Vec<str>, dir: str, vars: Vec<str>, alone: bool, limit_ms: u64) -> (i32, i32, bool, str, str) = @intrinsic("host_run")
+fn run_child(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+    validate_command(cmd)?
+    let start = std.rt.monotonic_ns()
+    let vars = cmd.env ?? []
+    let limit = (cmd.timeout_ns + 999999u64) / 1000000u64
+    let (code, status, late, out, err) = host_run(cmd.program, cmd.args, cmd.cwd, vars, cmd.env is .Some(_), limit)
+    if code != 0 { fail std.sys.io_of(code, cmd.program) }
+    if cmd.stdout is .Inherit { let _ = std.sys.host_say(1, out) }
+    if cmd.stderr is .Inherit { let _ = std.sys.host_say(2, err) }
+    std.sys.Output {
+        status: if late { std.sys.Exit.Signal { number: 9u8 } } else if status > 128 { std.sys.Exit.Signal { number: (status - 128).to_u8() } } else { std.sys.Exit.Code { code: status.to_u8() } },
+        stdout: if cmd.stdout is .Capture { out } else { "" },
+        stderr: if cmd.stderr is .Capture { err } else { "" },
+        timed_out: late,
+        elapsed_ms: (std.rt.monotonic_ns() - start) / 1000000u64,
+    }
+}
