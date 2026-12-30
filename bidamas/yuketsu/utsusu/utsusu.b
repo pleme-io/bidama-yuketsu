@@ -2143,7 +2143,7 @@ def place?(env, e)
   elsif e.k == :window
     true
   elsif e.k == :call
-    window_parts(e) != nil and place?(env, first(window_parts(e)))
+    window_parts(env, e) != nil and place?(env, first(window_parts(env, e)))
   elsif e.k == :id
     get(env, e.n) != nil
   elsif e.k == :field or e.k == :index
@@ -4049,13 +4049,14 @@ WINDOWS = %w[slice_mut slice_u8_mut as_slice_mut view_of_mut]
 @doc """
 window_parts: the owner and the bounds a call for a writable slice names, or nil when a call is anything else.
 """
-def window_parts(e)
+def window_parts(env, e)
   if e.f.k == :field and member?(e.f.n, WINDOWS)
     path = plain_path(e.f.o)
-    if member?(
-      path,
-      %w[std.buf std.slice std.Vec buf slice Vec Bytes std.bytes.Bytes]
-    )
+    if get(env, path).nil? and
+        member?(
+          path,
+          %w[std.buf std.slice std.Vec buf slice Vec Bytes std.bytes.Bytes]
+        )
       e.args
     else
       cons(e.f.o, e.args)
@@ -4086,7 +4087,7 @@ end
 window_of: a writable slice as a window on its owner. Blood lets one writer hold a value at a time, so a read cuts the owner and a write puts the part back, and no address is needed.
 """
 def window_of(c, env, e)
-  parts = window_parts(e)
+  parts = window_parts(env, e)
   if parts != nil and
       place?(env, bare(first(parts))) and
       not own_window?(c, env, e, first(parts))
