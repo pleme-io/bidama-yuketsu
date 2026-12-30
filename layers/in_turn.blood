@@ -370,3 +370,25 @@ pub fn std.rt.cell_load_at<T>(addr: u64) -> T = @intrinsic("turn_load")
 pub fn std.rt.cell_store_at<T>(addr: u64, move val: T) = @intrinsic("turn_store")
 pub fn cell_alloc_aligned(bytes: u64, align: u64) -> u64 { room() }
 pub fn cell_free_aligned(cell: u64, align: u64) { free_room(cell) }
+
+namespace std.rt
+
+pub fn run_sigterm_take() -> bool { false }
+
+namespace std.sys
+
+priv fn std.sys.run_sigterm_clear_batch() {}
+priv fn std.sys.run_sigterm_drain_unconsumed() -> bool { false }
+priv fn std.sys.run_sigterm_sync_batch() {}
+priv fn std.run_sigterm_pending() -> bool { false }
+pub fn std.rt.run_sigterm_install() -> Option<std.rt.SavedSigaction> { .None }
+pub fn std.rt.run_sigterm_restore(saved: Option<std.rt.SavedSigaction>) {}
+
+namespace std.os
+
+fn host_self() -> u32 = @intrinsic("host_self")
+pub fn std.os.current_pid() -> u32 { host_self() }
+
+namespace std.sys
+
+pub fn std.rt.temp_nonce_bytes(pid: i32, hint: [u8]) -> u64 { std.rt.monotonic_ns() ^ pid.to_i64().to_u64() }

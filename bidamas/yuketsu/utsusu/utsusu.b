@@ -5159,6 +5159,20 @@ def tests(its)
 end
 
 @doc """
+entry_form: a program's `main` as a form that takes nothing.
+"""
+def entry_form(c)
+  names = filter(
+    (n) -> n == "main" or ends_with?(n, ".main"),
+    map(first, map_entries(cell_get(c.fns)))
+  )
+  if names == []
+    raise(:unabsorbed, "a program with no main")
+  end
+  [sym("lambda"), [], [wanted(c, first(names))]]
+end
+
+@doc """
 test_form: one test as a function of its seed.
 """
 def test_form(c, d)

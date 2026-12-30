@@ -26,6 +26,7 @@ fn host_arg(i: u64) -> (bool, str) = @intrinsic("host_arg")
 fn host_wall() -> i64 = @intrinsic("host_wall")
 fn host_random(n: u64) -> Vec<u8> = @intrinsic("host_random")
 fn host_now() -> u64 = @intrinsic("now_ns")
+fn host_put(fd: i32, bytes: [u8]) -> i32 = @intrinsic("host_put")
 fn host_text(bytes: [u8]) -> str = @intrinsic("str_from_utf8_unchecked")
 
 fn host_checked(code: i32, path: str) fails { std.sys.IoError } {
@@ -138,12 +139,12 @@ pub layer std.sys.SystemStdio: std.sys.Stdio {
         into.push_bytes(line.as_bytes())
         line.len
     }
-    fn write_out(bytes: [u8]) fails { std.sys.IoError } { host_checked(host_say(1, host_text(bytes)), "<stdout>")? }
-    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { host_checked(host_say(2, host_text(bytes)), "<stderr>")? }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { host_checked(host_put(1, bytes), "<stdout>")? }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { host_checked(host_put(2, bytes), "<stderr>")? }
     fn eprintln(s: str) { let _ = host_say(2, "${s}\n") }
     fn is_tty(fd: i32) -> bool { host_tty(fd) }
-    fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } { host_checked(host_say(1, host_text(bytes)), "<stdout>")? }
-    fn write_err_bytes_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } { host_checked(host_say(2, host_text(bytes)), "<stderr>")? }
+    fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } { host_checked(host_put(1, bytes), "<stdout>")? }
+    fn write_err_bytes_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } { host_checked(host_put(2, bytes), "<stderr>")? }
 }
 
 pub layer std.sys.SystemEnv: std.sys.Env {

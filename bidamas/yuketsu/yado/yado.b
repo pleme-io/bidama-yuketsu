@@ -298,14 +298,44 @@ def setting(name)
   [v != nil, to_s(v)]
 end
 
+def sent(fd, bytes)
+  text = bytes_text(bytes) rescue nil
+  if text.nil?
+    write_bytes(
+      if fd == 2
+        "/dev/stderr"
+      else
+        "/dev/stdout"
+      end,
+      bytes
+    )
+    0
+  else
+    said(fd, text)
+  end
+end
+
 def argument(i)
-  xs = cons("blood", argv)
+  xs = cell_get(GIVEN)
   if i >= 0 and i < length(xs)
     [true, xs[i]]
   else
     [false, ""]
   end
 end
+
+GIVEN = cell(argv)
+
+@doc """
+given: the arguments a program sees as its own.
+
+    given(["a"]) #=> ["a"]
+"""
+def given(xs)
+  cell_put(GIVEN, xs)
+end
+
+SELF = bit_and(now_ns, 4_194_303)
 
 WORDS = {
   "host_exists" => (p) -> [0, path_exists(p)],
@@ -336,11 +366,13 @@ WORDS = {
   "host_rename" => moved,
   "host_list" => names_in,
   "host_say" => said,
+  "host_put" => sent,
   "host_hear" => () -> heard,
   "host_tty" => is_terminal,
   "host_var" => setting,
   "host_arg" => argument,
   "host_wall" => () -> now_ns,
+  "host_self" => () -> SELF,
   "host_random" => random_bytes
 }
 

@@ -15,9 +15,13 @@ use("yuketsu/kura", [:stored])
 use("yuketsu/miyaku", %i[as_result made word words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
 use("yuketsu/touketsu", %i[reached tried valued written])
-use("yuketsu/utsusu", %i[definition method_fn program test_form tests wanted])
 
-use("yuketsu/yado", [:host_word])
+use(
+  "yuketsu/utsusu",
+  %i[definition entry_form method_fn program test_form tests wanted]
+)
+
+use("yuketsu/yado", %i[given host_word])
 
 @doc """
 symbols: the names a form reads, each once.
@@ -552,6 +556,20 @@ def lost(kind, message)
   raise(first(read_forms(":#{kind}")), message)
 end
 
+@doc """
+performed_main: runs a Blood program's `main` with its arguments, and answers its exit status.
+"""
+def performed_main(config, path, books, args)
+  given(args)
+  p = loaded(config, items(read_file(path)), books)
+  status = live(p, entry_form(p.c))()
+  if integer?(status)
+    status
+  else
+    0
+  end
+end
+
 MODEL = {
   run: {
     traced: settei::knob(
@@ -584,6 +602,10 @@ def main(args)
     )
   elsif first(args) == "freeze"
     freeze(config, args[2], opened(config, args[1]), args[3])
+  elsif first(args) == "run"
+    exit_with(
+      performed_main(config, args[2], opened(config, args[1]), drop(3, args))
+    )
   elsif first(args) == "tally"
     tally(config, args[2], opened(config, args[1]), to_int(args[3]))
   else
