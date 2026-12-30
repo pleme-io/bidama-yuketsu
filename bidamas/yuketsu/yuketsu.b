@@ -385,8 +385,8 @@ end
 @doc """
 frozen: a file of Blood tests as the text of one form: its definitions, then the list of its tests, each with its name, whether it takes seeds, why it is left out, and its body.
 """
-def frozen(p)
-  bodies = map((t) -> tried((_n) -> test_form(p.c, t.d), t.name), p.tests)
+def frozen(p, shown)
+  bodies = map((t) -> tried((_n) -> (t.form)(), t.name), shown)
   own = cell({})
   named = (form) -> append(symbols(form), methods(p, own, form))
   asked = reached(
@@ -407,7 +407,7 @@ def frozen(p)
   )
   told_tests = map(
     fn(i)
-      t = p.tests[i]
+      t = shown[i]
       "(list #{written(t.name)} #{written(t.seeded)} #{written(t.left)} #{written(bodies[i])})"
     end,
     range(length(bodies))
@@ -476,24 +476,47 @@ def words_said(form)
 end
 
 @doc """
-freeze: writes a file of Blood tests as a blue program beside its forms: `OUT.b` and `OUT-HASH.forms`. The hash is in the program's text, so blue compiles it again when the forms change.
+freeze: writes a file of Blood tests as a blue program beside its forms: `OUT.b` and `OUT-HASH.forms`. `whole` freezes its `main` in place of its tests. The hash is in the program's text, so blue compiles it again when the forms change.
 """
-def freeze(config, path, books, out)
-  text = frozen(loaded(config, items(read_file(path)), books))
+def freeze(config, path, books, out, whole)
+  p = loaded(config, items(read_file(path)), books)
+  door = if whole
+    "thawed_main"
+  else
+    "thawed"
+  end
+  text = frozen(
+    p,
+    if whole
+      [{name: "main", seeded: false, left: nil, form: () -> entry_form(p.c)}]
+    else
+      map(
+        fn(t)
+          {
+            name: t.name,
+            seeded: t.seeded,
+            left: t.left,
+            form: () -> test_form(p.c, t.d)
+          }
+        end,
+        p.tests
+      )
+    end
+  )
   forms = "#{out}-#{join(take(16, chars(blake3_hex(text))), "")}.forms"
   write_file(forms, text)
   write_program(
     "#{out}.b",
     unlines(
       [
-        "use(\"yuketsu\", [:thawed])",
+        "use(\"yuketsu\", [:#{door}])",
         "",
         "defmacro absorbed()",
         "  nth(0, read_forms(read_file(#{json_write(forms)})))",
         "end",
         "",
         "def main()",
-        "  thawed(#{json_write(path)}, absorbed())",
+        "  exit_with(#{door}(#{json_write(path)}, absorbed()))",
         "end"
       ]
     )
@@ -501,14 +524,34 @@ def freeze(config, path, books, out)
 end
 
 @doc """
-thawed: runs a frozen file of tests and says how each ended.
+opened_ice: a frozen program with the runtime given to it: its methods, its quotes and what it runs.
 """
-def thawed(path, program)
-  traced = settei::settled("yuketsu", MODEL, {mode: :enforce}).run.traced
+def opened_ice(program)
   held = {own: cell({}), quotes: cell([])}
   made_up = program((n) -> frozen_word(held, n), kept, lost)
   cell_put(held.own, made_up[0])
   cell_put(held.quotes, made_up[1])
+  made_up
+end
+
+@doc """
+thawed_main: runs a frozen program's `main` with the arguments of this one, and answers its status.
+"""
+def thawed_main(_path, program)
+  status = opened_ice(program)[2][0][3]()
+  if integer?(status)
+    status
+  else
+    0
+  end
+end
+
+@doc """
+thawed: runs a frozen file of tests, says how each ended, and answers 0 when none was lost.
+"""
+def thawed(path, program)
+  traced = settei::settled("yuketsu", MODEL, {mode: :enforce}).run.traced
+  made_up = opened_ice(program)
   outs = map(
     fn(t)
       began = now_ms
@@ -523,6 +566,12 @@ def thawed(path, program)
     made_up[2]
   )
   write_stdout("#{told(path, outs)}#{line_break}")
+  if passed(outs) + length(filter((o) -> o.state == :skip, outs)) ==
+      length(outs)
+    0
+  else
+    1
+  end
 end
 
 def frozen_word(held, n)
@@ -601,19 +650,20 @@ def main(args)
       )
     )
   elsif first(args) == "freeze"
-    freeze(config, args[2], opened(config, args[1]), args[3])
+    freeze(config, args[2], opened(config, args[1]), args[3], args[4] == "main")
+    0
   elsif first(args) == "run"
-    exit_with(
-      performed_main(config, args[2], opened(config, args[1]), drop(3, args))
-    )
+    performed_main(config, args[2], opened(config, args[1]), drop(3, args))
   elsif first(args) == "tally"
     tally(config, args[2], opened(config, args[1]), to_int(args[3]))
+    0
   else
     books = opened(config, first(args))
     map(
       (p) -> write_stdout("#{report(config, p, books)}#{line_break}"),
       rest(args)
     )
+    0
   end
 end
 
