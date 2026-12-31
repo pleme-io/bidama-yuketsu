@@ -6460,3 +6460,72 @@ test "self_in"
     {n: "buf", a: [{n: "u8", a: []}]}
   ).n == "u8"
 end
+
+@doc """
+refusals: why each definition a program's tests reach is refused, once every one of them is lowered; `[]` when none is.
+
+    refusals("test \"one\" { assert 1 + 1 == 2 }") #=> []
+"""
+def refusals(text)
+  its = items(text)
+  c = program(its, (_key) -> [], false)
+  map((t) -> test_form(c, t.d), tests(its))
+  refused_after(c, 0)
+end
+
+def refused_after(c, done)
+  asked = drop(done, map_entries(cell_get(c.asked)))
+  if asked == []
+    []
+  else
+    said = filter((d) -> d.why != nil, map((kv) -> definition(c, kv[1]), asked))
+    append(
+      map((d) -> "#{d.name}: #{d.why}", said),
+      refused_after(c, done + length(asked))
+    )
+  end
+end
+
+test "every definition a program's tests reach is lowered"
+  assert refusals(
+    unlines(
+      [
+        "struct Point { x: i64, y: i64 }",
+        "struct Boxed<T> { item: T, few: [T; 2] }",
+        "enum Shape { Dot, Ring(u64), Rect { w: u64, h: u64 }, Many(Vec<Shape>) }",
+        "enum Level { Low, High }",
+        "struct Lost { at: u64 }",
+        "struct Full {}",
+        "type Small = u64 where self < 100",
+        "const LIMIT: u64 = 10",
+        "const NAMES: [str; 2] = [\"a\", \"b\"]",
+        "trait Area { fn area(s: Self) -> u64; fn twice(s: Self) -> u64 { s.area() * 2 } }",
+        "impl Area for Shape { fn area(s: Self) -> u64 { match s { Shape.Dot => 0, Shape.Ring(r) => 3 * r * r, Shape.Rect { w, h } => w * h, Shape.Many(xs) => { let t: u64 = 0; for x in xs { t += x.area() }; t } } } }",
+        "impl Area for u64 { fn area(s: Self) -> u64 { s } }",
+        "fn Point.sum(p: Point) -> i64 { p.x + p.y }",
+        "fn Point.move_by(mut p: Point, d: i64) { p.x += d; p.y = p.y + d }",
+        "fn largest<T: Area>(xs: Vec<T>) -> u64 { let best: u64 = 0; for x in xs { if x.area() > best { best = x.area() } }; best }",
+        "fn find(xs: Vec<u64>, want: u64) -> u64 fails { Lost, Full } { let i: u64 = 0; while i < xs.len() { if xs[i] == want { return i }; i += 1; if i > 50 { fail Full {} } }; fail Lost { at: i } }",
+        "fn safe(xs: Vec<u64>, want: u64) -> i64 { try { let i = find(xs, want)?; i.to_i64() } catch { Lost { at } => 0 - at.to_i64(), Full {} => 99 } }",
+        "fn each(n: u64, f: |u64| -> u64) -> u64 { let t: u64 = 0; for i in 0..n { t += f(i) }; t }",
+        "fn odd(n: u64) -> Option<u64> { if n % 2 == 1 { .Some(n) } else { .None } }",
+        "fn grade(n: u64) -> str { match n { 0 => \"none\", 1 | 2 => \"few\", m if m > LIMIT => \"many\", _ => \"some\" } }",
+        "service Clock { fn now() -> u64; fn name() -> str }",
+        "layer Fixed: Clock { fn now() -> u64 { 7 } fn name() -> str { \"fixed\" } }",
+        "fn later(d: u64) -> u64 needs { Clock } { Clock.now() + d }",
+        "test \"values\" { let p = Point { x: 1, y: 2 }; p.move_by(3); assert p.sum() == 9; assert p == Point { x: 4, y: 5 }; let q = Point { ..p, y: 0 }; assert q.x == 4 && q.y == 0 }",
+        "test \"shapes\" { let s = Shape.Many([Shape.Dot, Shape.Ring(2), Shape.Rect { w: 2, h: 3 }]); assert s.area() == 18; assert s.twice() == 36; assert largest([1u64, 5u64, 3u64]) == 5; assert Shape.Dot != Shape.Ring(1) }",
+        "test \"faults\" { assert safe([4, 5, 6], 5) == 1; assert safe([4], 9) == 0 - 1; assert (find([1], 3) ?? 8) == 8 }",
+        "test \"closures\" { let k: u64 = 3; assert each(4, |i| i * k) == 18; assert each(3) { i => i + 1 } == 6 }",
+        "test \"options\" { assert odd(3) is .Some(3); assert odd(4) is .None; assert (odd(4) ?? 1) == 1; if odd(5) is .Some(v) { assert v == 5 } else { assert false } }",
+        "test \"matches\" { assert grade(0) == \"none\" && grade(2) == \"few\" && grade(11) == \"many\" && grade(5) == \"some\"; let t = (1u8, \"x\"); let (a, b) = t; assert a == 1u8 && b == \"x\" && t.0 == 1u8 }",
+        "test \"loops\" { let t: u64 = 0; loop { t += 1; if t == 3 { continue }; if t > 5 { break } }; assert t == 6; for (i, n) in [(0u64, 5u64), (1u64, 6u64)] { t += i * n }; assert t == 12; for i in 0..=2 { t -= i }; assert t == 9 }",
+        "test \"numbers\" { let a: u8 = 250; assert a.wrapping_add(10) == 4u8; assert a.to_u32() << 2 == 1000u32; assert a & 0xf == 10 && a | 1 == 251 && a ^ a == 0; assert !(1 > 2) && -3i64 < 0; assert 7 / 2 == 3u64 && 1.5 + 0.25 == 1.75 }",
+        "test \"text\" { let n: u64 = 3; let s = \"n is ${n}!\"; assert s == \"n is 3!\"; assert s.len() == 7; assert NAMES[1] == \"b\"; let v: Vec<str> = []; v.push(\"z\"); v.push(\"y\"); assert v.len() == 2 && v[0] == \"z\" }",
+        "test \"maps\" { let m: Map<str, u64> = Map.new(); m.insert(\"a\", 1); m.insert(\"b\", 2); assert m.get(\"b\") == 2; assert m.contains(\"a\") && m.len() == 2; let t: u64 = 0; for (k, v) in m { t += v + k.len() }; assert t == 5 }",
+        "test \"layers\" { assert provide { Fixed } { later(3) } == 10; provide { Fixed } { assert Clock.name() == \"fixed\" } }",
+        "test \"generic\" { let b = Boxed<u8> { item: 1u8, few: [2u8, 3u8] }; assert b.few[1] == 3u8 && b.item == 1u8; let l: Level = .High; assert l == Level.High; let n: Small = 5; assert n + 1 == 6 }"
+      ]
+    )
+  ) == []
+end
