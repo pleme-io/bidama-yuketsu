@@ -6116,27 +6116,45 @@ def tape_of(seed)
   }
 end
 
+def given_as(name, type, value)
+  {k: :let, pattern: {k: :id, n: name}, type:, value:, other: nil}
+end
+
 @doc """
-test_body: a test's body with its layers around it and its tape, which Blood fills from the seed, made before it.
+drawn_as: the value of a type that Blood's own `std.Draw` makes from a tape.
+"""
+def drawn_as(type, tape)
+  {
+    k: :call,
+    f: {k: :field, o: {k: :field, o: {k: :id, n: "std"}, n: "Draw"}, n: "draw"},
+    targs: [type],
+    args: [{k: :mut, e: {k: :id, n: tape}}]
+  }
+end
+
+@doc """
+test_body: a test's body with its layers around it and what it is given made before it: a tape Blood fills from the seed, or a value drawn from one.
 """
 def test_body(d)
   extra = filter((p) -> p.name != "seed", d.params)
-  bad = find(extra, (p) -> last(split(p.type.n, ".")) != "Tape")
-  if bad != nil
-    refuse("a test that draws `#{bad.name}`")
+  tape = tape_of({k: :id, n: "seed"})
+  tape? = (p) -> last(split(p.type.n, ".")) == "Tape"
+  own = if length(filter(tape?, extra)) == length(extra)
+    []
+  else
+    [given_as("#tape", nil, tape)]
   end
-  tapes = map(
+  made = map(
     fn(p)
-      {
-        k: :let,
-        pattern: {k: :id, n: p.name},
-        type: nil,
-        value: tape_of({k: :id, n: "seed"}),
-        other: nil
-      }
+      if tape?(p)
+        given_as(p.name, nil, tape)
+      else
+        given_as(p.name, p.type, drawn_as(p.type, "#tape"))
+      end
     end,
     extra
   )
+  tapes = append(own, made)
   body = {k: :block, body: append(tapes, whole(d.body).body)}
   if length(d.layers) == 0
     body

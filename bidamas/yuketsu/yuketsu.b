@@ -1378,3 +1378,17 @@ test "a failing call that answers an option may be asked and then given a value 
   )
   assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
 end
+
+test "a test is given a value drawn from its tape for each parameter that is no seed"
+  text = unlines(
+    [
+      "namespace std.tape",
+      "pub struct std.Tape { s: u64 }",
+      "pub fn std.tape.fresh(seed: u64) -> std.Tape { std.Tape { s: seed } }",
+      "pub trait std.Draw { fn draw(mut t: std.Tape) -> Self }",
+      "impl std.Draw for u8 { fn draw(mut t: std.Tape) -> u8 { t.s += 1u64; 9u8 } }",
+      "test \"held\" (seed: u64, bound: u8, mut t: std.Tape) { assert bound == 9u8 && t.s == seed }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
+end
