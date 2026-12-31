@@ -1205,10 +1205,34 @@ def derive(c, target, trait, run, constant)
   )
   plan = run(f, [sc])
   if plan.s == "std.meta.DerivePlan"
-    planned(c, d, target, t, sc, plan)
+    made_now = planned(c, d, target, t, sc, plan)
+    append(made_now, left_as_is(made_now, d, target, t))
   else
     raise(:unabsorbed, "a derive refused: #{join(map(to_s, plan.p), ": ")}")
   end
+end
+
+@doc """
+left_as_is: the functions the trait writes for every type and the derive did not write, as functions of this type.
+"""
+def left_as_is(made_now, d, target, t)
+  names = map(first, made_now)
+  map(
+    fn(m)
+      [
+        "#{target}.#{m.name}",
+        routine(m, t.ns, target, value_or(d[:params], []), m.body)
+      ]
+    end,
+    filter(
+      fn(m)
+        m.k == :fn and
+          m.body != nil and
+          not member?("#{target}.#{m.name}", names)
+      end,
+      t.members
+    )
+  )
 end
 
 def planned(_c, d, target, t, sc, plan)
@@ -1421,6 +1445,24 @@ test "what a derive writes is filed under its type, a type inside it too"
   assert placed("app.Point", "Point.Rows.new") == "app.Point.Rows.new"
   assert placed("app.Point", "Point.decode") == "app.Point.decode"
   assert placed("app.Point", "decode") == "app.Point.decode"
+end
+
+test "a derive leaves a type what its trait writes for all, and not what it wrote itself"
+  fun = fn(name, body)
+    {k: :fn, name:, tparams: [], params: [], ret: nil, checks: [], body:}
+  end
+  t = {
+    ns: "n",
+    members: [
+      fun("put", nil),
+      fun("some", {k: :bool, v: false}),
+      fun("own", {k: :bool, v: true})
+    ]
+  }
+  left = left_as_is([["T.put", {}], ["T.own", {}]], {}, "T", t)
+  assert map(first, left) == ["T.some"]
+  assert left[0][1].body == {k: :bool, v: false}
+  assert left_as_is([], {}, "T", {ns: "n", members: []}) == []
 end
 
 test "the top bit marks an item of the plan"

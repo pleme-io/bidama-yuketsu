@@ -1014,6 +1014,11 @@ test "a refined type's own name stops at a value that breaks its rule, and `chec
     [[:pass, ""], [:fail, "guest_assert: requires Pct"], [:pass, ""]]
 end
 
+test "an array of no items has the size 0"
+  text = "pub fn std.mem.size_of<T>() -> u64 { 1u64 } test \"none\" { assert std.mem.size_of<[u8; 0]>() == 0u64; assert std.mem.size_of<[u16; 3]>() == 6u64 }"
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
+
 test "a trait's function finds its type inside the type of an argument, or of what is asked for"
   text = join_lines(
     [
@@ -1141,6 +1146,55 @@ test "a layer that ends in `..` passes on what it does not name"
     ]
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
+
+test "a function a trait writes for all is found before the file of the type is read", {
+  kind: :integration,
+  allow: %i[entropy filesystem]
+}
+  dir = temp_dir("yuketsu-trait")
+  write_file(
+    "#{dir}/bulk.blood",
+    join_lines(
+      [
+        "namespace bulk",
+        "pub trait Bulk { fn put(x: Self) -> i32; fn some(_x: Vec<Self>) -> i32 { 9 } }"
+      ]
+    )
+  )
+  write_file(
+    "#{dir}/of.blood",
+    join_lines(
+      ["namespace bulk", "impl Bulk for u16 { fn put(x: u16) -> i32 { 1 } }"]
+    )
+  )
+  write_file(
+    "#{dir}/main.blood",
+    join_lines(
+      [
+        "namespace app",
+        "pub fn main() -> i32 { let xs: Vec<u16> = [3u16]; bulk.Bulk.some(xs) }"
+      ]
+    )
+  )
+  write_file(
+    "#{dir}/shelf",
+    json_write(
+      {
+        "r:bulk.Bulk" => ["#{dir}/bulk.blood"],
+        "m:u16.put" => ["#{dir}/of.blood"]
+      }
+    )
+  )
+  config = {
+    library: {dir:, layers: nil},
+    run: {traced: false, forms: false, packages: nil},
+    store: {dir: "#{dir}/store"}
+  }
+  path = "#{dir}/main.blood"
+  books = opened(config, "#{dir}/shelf")
+  assert performed_main(config, path, beside(config, books, path), []) == 9
+  rm_rf(dir)
 end
 
 test "a whole program runs, its names found on a shelf", {

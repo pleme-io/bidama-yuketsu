@@ -274,7 +274,11 @@ def settle_name(c, ns, t, vars)
   elsif built == "Bytes"
     BYTES
   elsif built == "Vec" and t[:size] != nil
-    assoc(ty(built, a), :size, {k: :num, s: to_s(number_of(c, ns, t.size))})
+    assoc(
+      ty(built, a),
+      :size,
+      {k: :num, s: to_s(value_or(number_of(c, ns, t.size), 0))}
+    )
   elsif built != nil and last(split(t.n, ".")) == "buf"
     assoc(ty(built, a), :raw, true)
   elsif built != nil
@@ -1059,7 +1063,7 @@ def static(c, env, e, p, _want)
 end
 
 @doc """
-number_of: the number an array length says: written, or a constant's.
+number_of: the number an array length says: written, or a constant's; nil when it has to be worked out.
 """
 def number_of(c, ns, e)
   full = if e.k == :num
@@ -1074,8 +1078,6 @@ def number_of(c, ns, e)
     to_int(replace(e.s, "_", ""))
   elsif d != nil and d[:value] != nil
     number_of(c, d.ns, d.value)
-  else
-    0
   end
 end
 
@@ -1089,7 +1091,7 @@ def measured(c, env, t)
     end,
     fn(ns, e)
       n = number_of(c, ns, e)
-      if n == 0
+      if n.nil?
         missing("the size of an array whose length is worked out")
       end
       n
@@ -2489,10 +2491,11 @@ static_fn: the function a call through a type variable, a type or a trait means,
 def static_fn(c, env, e, p, want)
   owner = butlast_name(p)
   name = last(split(p, "."))
+  of = resolve(c, :traits, ns_of(env), owner)
   t = if get(vars_of(env), owner) != nil
     get(vars_of(env), owner)
-  elsif resolve(c, :traits, ns_of(env), owner) != nil
-    trait = get(tables(c, :traits), resolve(c, :traits, ns_of(env), owner))
+  elsif of != nil
+    trait = get(tables(c, :traits), of)
     m = find(trait.members, (x) -> x.name == name)
     at = if m != nil and m.k == :fn
       find(range(length(m.params)), (i) -> tells_self?(m.params[i].type))
@@ -2525,7 +2528,7 @@ def static_fn(c, env, e, p, want)
   end
   t = sized(t)
   if known?(t)
-    f = trait_fn(c, t, name)
+    f = trait_fn(c, t, name) or unwritten(c, of, t, name)
     if f != nil
       {word: f, type: t}
     elsif name == "default"
@@ -2539,6 +2542,21 @@ def value_or(x, other)
     other
   else
     x
+  end
+end
+
+@doc """
+unwritten: a function a trait writes for every type and this type leaves as it is. No file names it for the type, so the file is found by a function the trait asks each type to write.
+"""
+def unwritten(c, trait, t, name)
+  ms = if trait.nil?
+    []
+  else
+    filter((m) -> m.k == :fn, get(tables(c, :traits), trait).members)
+  end
+  if any?((m) -> m.name == name and m.body != nil, ms) and
+      any?((m) -> m.body.nil? and trait_fn(c, t, m.name) != nil, ms)
+    trait_fn(c, t, name)
   end
 end
 
@@ -2664,7 +2682,7 @@ def default_of(c, env, t)
     ["", t]
   elsif t.n == "Vec" and t[:size] != nil
     one = first(default_of(c, env, first(t.a)))
-    [call_rt("filled", [one, number_of(c, ns_of(env), t.size)]), t]
+    [call_rt("filled", [one, value_or(number_of(c, ns_of(env), t.size), 0)]), t]
   elsif member?(t.n, %w[Vec Map Set])
     [list_of([]), t]
   elsif t.n == "()"
