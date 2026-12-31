@@ -651,11 +651,29 @@ type_id: a written type's number in the schema, with everything it names reached
 """
 def type_id(w, ns, open, t)
   key = "#{ns}|#{type_key(t)}"
-  s = slot(w.types, key)
+  s = slot(
+    w.types,
+    if names_any?(open, t)
+      "#{key}|#{join(open, ",")}"
+    else
+      key
+    end
+  )
   if s[1]
     fill_slot(w.types, s[0], type_row(w, ns, open, t))
   end
   s[0]
+end
+
+@doc """
+names_any?: whether a written type names one of a declaration's own type parameters.
+
+    [names_any?(["T"], {n: "Vec", a: [{n: "T", a: []}]}), names_any?([], {n: "T", a: []})] #=> [true, false]
+"""
+def names_any?(open, t)
+  member?(t.n, open) or
+    any?((x) -> names_any?(open, x), value_or(t[:a], [])) or
+    t[:r] != nil and names_any?(open, t.r)
 end
 
 def type_key(t)
@@ -1479,4 +1497,14 @@ test "the top bit marks an item of the plan"
   assert emitted_name(w, 0) == "app.Point.Rows"
   out = emitted_name(w, 1) rescue :none
   assert out == :none
+end
+
+test "one letter in two declarations is the parameter of each, and a plain type is one type"
+  w = {types: cell({at: {}, rows: []})}
+  t = {n: "T", a: []}
+  one = type_id(w, "app", ["T"], t)
+  two = type_id(w, "app", %w[U T], t)
+  assert map((i) -> cell_get(w.types).rows[i].p, [one, two]) == [[0], [1]]
+  assert type_id(w, "app", ["T"], {n: "u8", a: []}) ==
+    type_id(w, "app", [], {n: "u8", a: []})
 end
