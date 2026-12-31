@@ -1365,3 +1365,16 @@ test "a property runs its body on a tape for each trial and stops at one that br
   )
   assert map((o) -> o.state, ran(quiet, text, {})) == %i[pass fail]
 end
+
+test "a failing call that answers an option may be asked and then given a value for none"
+  text = unlines(
+    [
+      "namespace std",
+      "pub enum std.Option<T> { Some { value: T }, None }",
+      "pub struct std.NotFound {}",
+      "fn next(i: u64) -> Option<str> fails { std.NotFound } { if i < 2u64 { .Some(\"ab\") } else { .None } }",
+      "test \"held\" { let g: str = next(0)? ?? \"none\"; assert g == \"ab\"; let h: str = next(5)? ?? \"none\"; assert h.len() == 4 }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
+end

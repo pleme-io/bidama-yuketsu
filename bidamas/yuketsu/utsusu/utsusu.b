@@ -2901,7 +2901,9 @@ def default_of(c, env, t)
         if f.default != nil
           first(low(c, assoc(env, "#ns", d.ns), f.default, ft))
         elsif known?(ft)
-          own = trait_fn(c, ft, "default")
+          own = if ft[:size].nil?
+            trait_fn(c, ft, "default")
+          end
           if own.nil?
             first(default_of(c, env, ft))
           else
@@ -5375,6 +5377,7 @@ def ask(c, env, e, want)
     nil
   )
   if cell_get(c.fallible)
+    cell_put(c.fallible, false)
     v
   elsif optional?(v[1])
     x = fresh(c, "ask")

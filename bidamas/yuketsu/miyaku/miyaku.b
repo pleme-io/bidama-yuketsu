@@ -82,7 +82,7 @@ use(
   ]
 )
 
-use("tsugiki/namamoji", %i[raw_bytes raw_joined raw_text])
+use("tsugiki/namamoji", %i[broken_at raw_bytes raw_joined raw_text])
 
 use("yuketsu/yomu", [:code_text])
 
@@ -764,7 +764,7 @@ def as_text(xs)
     raw_text(xs)
   end
   if t.nil?
-    fail_with(made("std.Malformed", nil, 0, ["at"], [0]))
+    fail_with(made("std.Malformed", nil, 0, ["at"], [broken_at(xs, 0)]))
   end
   t
 end

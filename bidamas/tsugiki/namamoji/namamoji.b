@@ -123,6 +123,31 @@ def carrying(f)
   out[0]
 end
 
+@doc """
+broken_at: where the first byte that starts no UTF-8 character is, from `i` on, or nil when the bytes are all text.
+
+    broken_at([47, 195, 169, 128], 0) #=> 3
+"""
+def broken_at(bs, i)
+  if i >= length(bs)
+    return
+  end
+  w = length_at(bs[i])
+  if i + w > length(bs) or bytes_text(map((k) -> bs[i + k], range(w))).nil?
+    i
+  else
+    broken_at(bs, i + w)
+  end
+end
+
+test "a broken text says where: a stray byte, a cut character, a surrogate"
+  assert broken_at([], 0).nil?
+  assert broken_at(text_bytes("aé€😀"), 0).nil?
+  assert broken_at([97, 128], 0) == 1
+  assert broken_at([120, 226, 130], 0) == 1
+  assert broken_at([237, 160, 128], 0) == 0
+end
+
 test "every byte comes back as it was, alone and beside text"
   all = range(256)
   assert carrying(() -> raw_bytes(raw_text(all))) == all
