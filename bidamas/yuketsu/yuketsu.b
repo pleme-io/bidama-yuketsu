@@ -1061,7 +1061,7 @@ end
 
 test "a program names a C function by a word of its own and talks through a pipe", {
   kind: :integration,
-  allow: [:network]
+  allow: %i[clock network]
 }
   text = join_lines(
     [
@@ -1083,7 +1083,7 @@ end
 
 test "a program that calls `fork` goes on twice, and each one has names of its own", {
   kind: :integration,
-  allow: %i[network process]
+  allow: %i[clock network process]
 }
   text = join_lines(
     [

@@ -2254,7 +2254,7 @@ end
 
 test "the kernel's list of ready numbers is a lookout", {
   kind: :integration,
-  allow: [:network]
+  allow: %i[clock network]
 }
   row = fn(on, filter, flags, data)
     made(
@@ -2294,7 +2294,7 @@ end
 
 test "the C library's own names reach a pipe", {
   kind: :integration,
-  allow: [:network]
+  allow: %i[clock network]
 }
   ends = cell(made("Pair", nil, 0, %w[a b], [0, 0]))
   assert c_word("pipe")(ends) == 0
@@ -2313,7 +2313,7 @@ end
 
 test "a program's signal to itself follows its manner", {
   kind: :integration,
-  allow: [:network]
+  allow: %i[network process]
 }
   assert c_word("signal")(30, 1) == 0
   assert c_word("raise")(30) == 0
@@ -2327,7 +2327,7 @@ end
 
 test "poll says which numbers are ready", {
   kind: :integration,
-  allow: [:network]
+  allow: %i[clock network]
 }
   p = piped
   one = fn(fd, wants)
@@ -2431,7 +2431,10 @@ test "a signal held back waits until it is let through", {
   c_word("signal")(30, 0)
 end
 
-test "the machine says what it is", {kind: :integration, allow: [:process]}
+test "the machine says what it is", {
+  kind: :integration,
+  allow: %i[entropy filesystem process]
+}
   out = cell(made("U", nil, 0, ["bytes"], [zeros(1536)]))
   assert c_word("uname")(out) == 0
   assert length(cell_get(out).p[0]) == 1536
@@ -2464,7 +2467,7 @@ end
 
 test "a program sent out answers through a pipe and says how it ended", {
   kind: :integration,
-  allow: %i[network process]
+  allow: %i[clock filesystem network process]
 }
   words = (_names) -> cell(made("W", nil, 0, ["words"], [zeros(12)]))
   asks = words([])
