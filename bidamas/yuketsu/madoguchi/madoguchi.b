@@ -9,6 +9,7 @@ use("kazu", %i[abs max min sum])
 use("moji", %i[after_first before_first pad_left])
 use("retsu", [:first])
 use("tsugiki/haken")
+use("tsugiki/kiokuiki", [:run_to_zero])
 use("tsugiki/mihari")
 use("tsugiki/nagare", %i[exit_with fail_with missing trap])
 
@@ -1740,7 +1741,7 @@ def c_length(v)
   elsif map?(v)
     c_length(v.p[0])
   else
-    length(yuketsu::jiban::until_zero(v, []))
+    length(run_to_zero(yuketsu::jiban::ground, v))
   end
 end
 

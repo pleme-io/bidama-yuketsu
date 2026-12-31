@@ -9,7 +9,10 @@ use("moji", %i[after_first before_first])
 use("retsu", %i[first flat_map last])
 use("tsugiki/haba", %i[INTS bits_of fit of_bits wrapping])
 
-use("tsugiki/kiokuiki", %i[freed fresh given lent moved order peek peeked poke])
+use(
+  "tsugiki/kiokuiki",
+  %i[freed fresh given lent moved order peek peeked poke poked run_to_zero]
+)
 
 use("tsugiki/nagare", %i[missing trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
@@ -354,7 +357,7 @@ end
 text_at: the text of a C string that starts at an address, up to its zero; nil when its bytes are not UTF-8.
 """
 def text_at(addr)
-  bytes_text(until_zero(addr, []))
+  bytes_text(run_to_zero(ground, addr))
 end
 
 @doc """
@@ -365,7 +368,7 @@ text_put: a text in memory as a C string, by its address.
 def text_put(text)
   bytes = text_bytes(text)
   at = given(ground, length(bytes) + 1)
-  each_at((i, b) -> poke(ground, at + i, 1, b), bytes)
+  poked(ground, at, bytes)
   at
 end
 
@@ -425,15 +428,6 @@ environ_stale: the variables changed, so that the next look at `environ` writes 
 def environ_stale()
   if cell_get(GROUND) != nil
     poke(ground, STATE + 8 * ENVIRON, 8, 0)
-  end
-end
-
-def until_zero(addr, back)
-  b = peek(ground, addr, 1)
-  if b == 0
-    reverse(back)
-  else
-    until_zero(addr + 1, cons(b, back))
   end
 end
 

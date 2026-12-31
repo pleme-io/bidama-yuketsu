@@ -4,6 +4,8 @@ kiokuiki (記憶域, a storage area): memory with addresses, for a guest languag
     peek(fresh([[4096, 64]]), 4096, 8) #=> 0
 """
 
+use("kazu", %i[max min])
+use("retsu", [:flat_map])
 use("tsugiki/nagare", [:trap])
 
 HEAP = 268_435_456
@@ -161,12 +163,14 @@ end
 inside: traps when `n` bytes at an address are not all in one block.
 """
 def inside(m, addr, n)
-  holds = (b) -> addr >= b[0] and addr + n <= b[0] + b[1]
-  if n > 0 and
-      not any?(holds, get(m.pages, page(addr)) or []) and
-      not any?(holds, m.wide)
+  if n > 0 and not in_one?(m, addr, n)
     trap("#{n} bytes at #{addr} are in no block")
   end
+end
+
+def in_one?(m, addr, n)
+  holds = (b) -> addr >= b[0] and addr + n <= b[0] + b[1]
+  any?(holds, get(m.pages, page(addr)) or []) or any?(holds, m.wide)
 end
 
 def word_at(m, w)
@@ -271,15 +275,102 @@ end
 peeked: `n` bytes from an address on, as a list.
 """
 def peeked(mem, addr, n)
-  map((i) -> peek(mem, addr + i, 1), range(n))
+  m = cell_get(mem)
+  if n < WORTH_IT or not in_one?(m, addr, n)
+    map((i) -> peek(mem, addr + i, 1), range(n))
+  else
+    words = range(
+      shift_right_logical(addr, 3),
+      shift_right_logical(addr + n - 1, 3) + 1
+    )
+    bytes = flat_map(words, (w) -> eight(number(word_at(m, w))))
+    take(n, drop(bit_and(addr, 7), bytes))
+  end
+end
+
+@doc """
+eight: the bytes of a word, the low one first.
+
+    eight(258) #=> [2, 1, 0, 0, 0, 0, 0, 0]
+"""
+def eight(x)
+  [
+    bit_and(x, 255),
+    bit_and(shift_right_logical(x, 8), 255),
+    bit_and(shift_right_logical(x, 16), 255),
+    bit_and(shift_right_logical(x, 24), 255),
+    bit_and(shift_right_logical(x, 32), 255),
+    bit_and(shift_right_logical(x, 40), 255),
+    bit_and(shift_right_logical(x, 48), 255),
+    shift_right_logical(x, 56)
+  ]
+end
+
+@doc """
+WORTH_IT: how many bytes a run holds before it is worth moving by the word.
+"""
+WORTH_IT = 16
+
+@doc """
+run_to_zero: the bytes from an address up to the first 0, which is where a text of C ends.
+"""
+def run_to_zero(mem, addr)
+  run_on(mem, addr, [])
+end
+
+def run_on(mem, addr, parts)
+  o = bit_and(addr, 7)
+  m = cell_get(mem)
+  bytes = drop(o, eight(number(word_at(m, shift_right_logical(addr, 3)))))
+  ends = position(0, bytes)
+  if ends < 0
+    inside(m, addr, 8 - o)
+    run_on(mem, addr + 8 - o, cons(bytes, parts))
+  else
+    inside(m, addr, ends + 1)
+    flat_map(reverse(cons(take(ends, bytes), parts)), (p) -> p)
+  end
 end
 
 @doc """
 poked: a list of bytes written from an address on.
 """
 def poked(mem, addr, bytes)
-  each_at(mem, addr, bytes, 1)
+  n = length(bytes)
+  if n < WORTH_IT or not in_one?(cell_get(mem), addr, n)
+    each_at(mem, addr, bytes, 1)
+  else
+    head = bit_and(8 - bit_and(addr, 7), 7)
+    words = floor((n - head) / 8)
+    done = head + 8 * words
+    each_at(mem, addr, take(head, bytes), 1)
+    first_word = shift_right_logical(addr + head, 3)
+    cell_put(
+      mem,
+      reduce(
+        (m, i) -> with_word(m, first_word + i, joined(bytes, head + 8 * i)),
+        cell_get(mem),
+        range(words)
+      )
+    )
+    each_at(mem, addr + done, drop(done, bytes), 1)
+  end
 end
+
+@doc """
+joined: the word that eight bytes make, from place `i` of a list on.
+
+    joined([0, 2, 1, 0, 0, 0, 0, 0, 0], 1) #=> 258
+"""
+def joined(bytes, i)
+  reduce(
+    (x, k) -> bit_or(shift_left(x, 8), bit_and(bytes[i + 7 - k], 255)),
+    0,
+    EIGHT
+  )
+end
+
+EIGHT = range(8)
 
 def each_at(mem, addr, xs, n)
   map((i) -> poke(mem, addr + i * n, n, xs[i]), range(length(xs)))
@@ -302,13 +393,23 @@ end
 order: below, at or above 0 as the bytes at one place come before, with or after those at another.
 """
 def order(mem, a, b, n)
-  i = find(range(n), (k) -> peek(mem, a + k, 1) != peek(mem, b + k, 1))
-  if i.nil?
+  part = min(n, STRETCH)
+  xs = peeked(mem, a, part)
+  ys = peeked(mem, b, part)
+  if xs != ys
+    i = find(range(part), (k) -> xs[k] != ys[k])
+    xs[i] - ys[i]
+  elsif part == n
     0
   else
-    peek(mem, a + i, 1) - peek(mem, b + i, 1)
+    order(mem, a + part, b + part, n - part)
   end
 end
+
+@doc """
+STRETCH: how many bytes are compared at once, so a difference near the start is found without reading the rest.
+"""
+STRETCH = 256
 
 @doc """
 lent: the address of a guest's own cell: a read or a write there is a read or a write of the cell. The same cell has one address.
@@ -344,6 +445,49 @@ def same_cell?(a, b)
   one = cell_get(b) == :marked_by_same_cell
   cell_put(a, kept)
   one
+end
+
+test "a run of bytes moved by the word is the one moved byte by byte, at every start and length"
+  mem = fresh([])
+  a = given(mem, 80)
+  b = given(mem, 80)
+  xs = map((i) -> i * 37 % 255 + 1, range(80))
+  each_at(mem, a, xs, 1)
+  one_by_one = (at, n) -> map((i) -> peek(mem, at + i, 1), range(n))
+  map(
+    fn(o)
+      map(
+        fn(n)
+          assert peeked(mem, a + o, n) == take(n, drop(o, xs))
+          each_at(mem, b, map((_) -> 9, xs), 1)
+          poked(mem, b + o, take(n, xs))
+          assert one_by_one(b, 80) ==
+            append(
+              map((_) -> 9, range(o)),
+              take(n, xs),
+              map((_) -> 9, range(80 - o - n))
+            )
+          assert order(mem, a, b + o, n) == 0
+        end,
+        [0, 1, 7, 15, 16, 17, 23, 24, 31, 33, 64]
+      )
+    end,
+    range(9)
+  )
+  assert (peeked(mem, a + 40, 41) rescue :out) == :out
+  assert (poked(mem, a + 40, take(41, xs)) rescue :out) == :out
+end
+
+test "a text of C ends at its zero, wherever it starts, and one with no zero runs out of its block"
+  mem = fresh([])
+  a = given(mem, 32)
+  poked(mem, a, append(map((i) -> i + 1, range(20)), [0]))
+  map(
+    (o) -> assert run_to_zero(mem, a + o) == map((i) -> i + 1, range(o, 20)),
+    range(21)
+  )
+  poked(mem, a, map((_) -> 5, range(32)))
+  assert (run_to_zero(mem, a) rescue :out) == :out
 end
 
 test "every width reads back what was written, at every place in a word"

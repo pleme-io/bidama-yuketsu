@@ -186,7 +186,7 @@ def path_in(parts)
   bytes = drop(2, raw_address(parts))
   ends = position(0, bytes)
   bytes_text(
-    if ends.nil?
+    if ends < 0
       bytes
     else
       take(ends, bytes)
@@ -816,6 +816,14 @@ test "a socket at a path is bound, met and named as C names it", {
   gone = opened_as(LOCAL, STREAM)[1]
   assert reached(gone, address_parts("unix:#{path}-not", 120)) == 2
   map(tsugiki::yado::shut, [l, again, c, m[1], gone])
+end
+
+test "a path ends at its zero, or where its field ends when it fills the field"
+  path = append([47], map((_) -> 97, range(103)))
+  assert length(path) == 104
+  assert path_in([append([106, 1], path)]) == bytes_text(path)
+  assert path_in([append([106, 1], take(3, path), [0, 98, 98])]) == "/aa"
+  assert path_in([[2, 1]]) == ""
 end
 
 test "an address goes to C's form and back"
