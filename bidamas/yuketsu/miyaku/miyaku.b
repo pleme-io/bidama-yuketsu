@@ -708,7 +708,7 @@ def text_of(t, x)
 end
 
 @doc """
-shown_in: a list, an option or a tuple written out by the rule its parts are written by.
+shown_in: a list, an option, a result or a tuple written out by the rule its parts are written by.
 
     shown_in("Vec", [(x) -> "<#{x}>"], [1, 2]) #=> "[<1>, <2>]"
 """
@@ -722,7 +722,12 @@ def shown_in(kind, fs, x)
   elsif length(x.p) == 0
     show(x)
   else
-    "Option.Some { value: #{first(fs)(first(x.p))} }"
+    f = if x.v == "Err"
+      fs[1]
+    else
+      first(fs)
+    end
+    "#{last(split(kind, "."))}.#{x.v} { #{first(x.n)}: #{f(first(x.p))} }"
   end
 end
 
@@ -2358,6 +2363,12 @@ end
 
 test "shown_in"
   assert shown_in("Vec", [(x) -> "<#{x}>"], [1, 2]) == "[<1>, <2>]"
+  sides = [(x) -> "<#{x}>", (x) -> "!#{x}"]
+  result = fn(v, n, x)
+    shown_in("std.Result", sides, made("std.Result", v, 0, [n], [x]))
+  end
+  assert result("Ok", "value", 1) == "Result.Ok { value: <1> }"
+  assert result("Err", "error", 2) == "Result.Err { error: !2 }"
 end
 
 test "show"

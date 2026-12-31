@@ -1822,7 +1822,7 @@ def says_itself?(c, t, seen)
       own_word(c, t, "show") != nil or
       t.n == "()" and length(value_or(t.a, [])) > 0
     true
-  elsif t.n == "Vec" or t.n == "()" or t.n == "std.Option"
+  elsif member?(t.n, %w[Vec () std.Option std.Result])
     any?((x) -> says_itself?(c, x, seen), value_or(t.a, []))
   elsif user_type?(t) and derived?(c, t.n, "std.Show")
     d = get(tables(c, :types), t.n)
@@ -1845,7 +1845,7 @@ display: how a type whose `Show` a program wrote, or that holds one, is written 
 def display(c, t)
   if not says_itself?(c, t, [])
     nil
-  elsif member?(t.n, %w[Vec Map std.Option ()])
+  elsif member?(t.n, %w[Vec Map std.Option std.Result ()])
     x = fresh(c, "x")
     fs = map(
       fn(a)
