@@ -60,12 +60,38 @@ end
 room: the size and alignment of a type, with how many values it never holds and where they sit. `look(ns, name)` answers `[full name, declaration]`, and `count(ns, e)` the number an array length is.
 """
 def room(look, count, ns, t, vars, path)
+  [at, own, open] = meant(ns, t, vars)
+  room_of(look, count, at, own, open, path)
+end
+
+@doc """
+meant: a written type with the variable it may be replaced by what the variable stands for, as the namespace it is read in, the type, and the variables open there.
+"""
+def meant(ns, t, vars)
   bound = get(vars, t.n)
-  if bound != nil and bound[:vars] != nil
-    room(look, count, bound.ns, bound.t, bound.vars, path)
-  elsif bound != nil
-    room(look, count, "", bound, {}, path)
-  elsif t.n == "()"
+  if bound.nil?
+    [ns, t, vars]
+  elsif bound[:vars] != nil
+    meant(bound.ns, bound.t, bound.vars)
+  else
+    ["", bound, {}]
+  end
+end
+
+@doc """
+opened: what each type variable of a declaration stands for where `t` names it.
+"""
+def opened(d, ns, t, vars)
+  args = value_or(t[:a], [])
+  reduce(
+    (m, i) -> assoc(m, d.params[i], {ns:, t: args[i], vars:}),
+    {},
+    range(min(length(d.params), length(args)))
+  )
+end
+
+def room_of(look, count, ns, t, vars, path)
+  if t.n == "()"
     joined(map((x) -> room(look, count, ns, x, vars, path), t.a), 1)
   elsif t[:size] != nil
     each = room(look, count, ns, first(t.a), vars, path)
@@ -112,11 +138,7 @@ def named(look, count, ns, t, vars, path)
   elsif member?(full, path)
     assoc(flat(0, 1), :loop, true)
   else
-    inner = reduce(
-      (m, i) -> assoc(m, d.params[i], {ns:, t: t.a[i], vars:}),
-      {},
-      range(min(length(d.params), length(t.a)))
-    )
+    inner = opened(d, ns, t, vars)
     declared((x) -> room(look, count, d.ns, x, inner, cons(full, path)), d)
   end
 end
@@ -127,37 +149,124 @@ shape: what a type is made of, as a text two types share when a value of one may
     shape(none_named, none_counted, "", {n: "()", a: [{n: "u8", a: []}]}, {}, []) #=> "()(u8())"
 """
 def shape(look, count, ns, t, vars, path)
-  bound = get(vars, t.n)
-  if bound != nil and bound[:vars] != nil
-    shape(look, count, bound.ns, bound.t, bound.vars, path)
-  elsif bound != nil
-    shape(look, count, "", bound, {}, path)
-  else
-    found = if get(SCALARS, t.n).nil? and get(HANDLES, t.n).nil?
-      look(ns, get(NAMED, t.n) or t.n)
+  [at, own, open] = meant(ns, t, vars)
+  shape_of(look, count, at, own, open, path)
+end
+
+def declaration(look, ns, t)
+  if get(SCALARS, t.n).nil? and get(HANDLES, t.n).nil?
+    look(ns, get(NAMED, t.n) or t.n)
+  end
+end
+
+def shape_of(look, count, ns, t, vars, path)
+  found = declaration(look, ns, t)
+  if found.nil? or get(HANDLES, found[0]) != nil
+    size = if t[:size] != nil
+      "[#{count(ns, t.size)}]"
     end
-    if found.nil? or get(HANDLES, found[0]) != nil
-      size = if t[:size] != nil
-        "[#{count(ns, t.size)}]"
-      end
-      kind = filter((k) -> get(t, k) == true, %i[bytes char raw slice])
-      args = map(
-        (x) -> shape(look, count, ns, x, vars, path),
-        value_or(t[:a], [])
-      )
-      "#{t.n}#{size}#{join(map(to_s, kind), " ")}(#{join(args, ",")})"
-    elsif member?(found[0], path)
-      "up #{position(found[0], path)}"
+    kind = filter((k) -> get(t, k) == true, %i[bytes char raw slice])
+    args = map(
+      (x) -> shape(look, count, ns, x, vars, path),
+      value_or(t[:a], [])
+    )
+    "#{t.n}#{size}#{join(map(to_s, kind), " ")}(#{join(args, ",")})"
+  elsif member?(found[0], path)
+    "up #{position(found[0], path)}"
+  else
+    d = found[1]
+    inner = opened(d, ns, t, vars)
+    of = (x) -> shape(look, count, d.ns, x, inner, cons(found[0], path))
+    made_of(of, d)
+  end
+end
+
+@doc """
+WHOLE: the plan of a type whose value is not all plain numbers, so that it is kept whole beside its address.
+"""
+WHOLE = ["whole"]
+
+NOT_PLAIN = %w[u128 i128 f32 f16]
+
+@doc """
+plan: where each number of a value lies from its first byte on, or `WHOLE`.
+
+    plan(none_named, none_counted, "", {n: "()", a: [{n: "u8", a: []}, {n: "u32", a: []}]}, {}, []) #=> ["tuple", [[4, ["number", "u8"]], [0, ["number", "u32"]]]]
+"""
+def plan(look, count, ns, t, vars, path)
+  [at, own, open] = meant(ns, t, vars)
+  plan_of(look, count, at, own, open, path)
+end
+
+def plan_of(look, count, ns, t, vars, path)
+  of = (x) -> plan(look, count, ns, x, vars, path)
+  sized_as = (x) -> room(look, count, ns, x, vars, path)
+  if t.n == "()"
+    set_out(["tuple"], map(of, t.a), map(sized_as, t.a), true)
+  elsif t[:size] != nil
+    one = of(first(t.a))
+    if one == WHOLE
+      WHOLE
+    else
+      ["list", count(ns, t.size), sized_as(first(t.a)).size, one]
+    end
+  elsif get(SCALARS, t.n) != nil and not member?(t.n, NOT_PLAIN)
+    ["number", t.n]
+  else
+    found = if t[:slice] != true
+      declaration(look, ns, t)
+    end
+    if found.nil? or
+        get(HANDLES, found[0]) != nil or
+        member?(found[0], path) or
+        written(found[1], "interior_mut") != nil
+      WHOLE
     else
       d = found[1]
-      inner = reduce(
-        (m, i) -> assoc(m, d.params[i], {ns:, t: t.a[i], vars:}),
-        {},
-        range(min(length(d.params), length(value_or(t[:a], []))))
-      )
-      of = (x) -> shape(look, count, d.ns, x, inner, cons(found[0], path))
-      made_of(of, d)
+      inner = opened(d, ns, t, vars)
+      fields = value_or(d[:fields], [])
+      under = cons(found[0], path)
+      each = (x) -> plan(look, count, d.ns, x, inner, under)
+      if d.k == :type
+        each(d.type)
+      elsif d.k == :struct
+        set_out(
+          ["struct", found[0], map((f) -> f.name, fields)],
+          map((f) -> each(f.type), fields),
+          parts_of((x) -> room(look, count, d.ns, x, inner, under), fields),
+          written(d, "repr").nil?
+        )
+      else
+        WHOLE
+      end
     end
+  end
+end
+
+@doc """
+set_out: the plan of parts laid one after the other, each with the byte it starts at; the widest first when Blood may choose.
+"""
+def set_out(kind, plans, rooms, free)
+  if member?(WHOLE, plans)
+    WHOLE
+  else
+    order = if free
+      sort_stable_by((i) -> -rooms[i].align, range(length(rooms)))
+    else
+      range(length(rooms))
+    end
+    starts = nth(
+      1,
+      reduce(
+        fn(acc, i)
+          at = fitted(acc[0], rooms[i].align)
+          [at + rooms[i].size, assoc(acc[1], i, at)]
+        end,
+        [0, {}],
+        order
+      )
+    )
+    append(kind, [map((i) -> [get(starts, i), plans[i]], range(length(plans)))])
   end
 end
 
@@ -450,6 +559,44 @@ test "two types with the same fields have one shape, and a name, a type or a mar
   assert not any?((n) -> of(n) == of("A"), %w[C D E F G str u64])
   assert of("E") != of("F")
   assert contains?(of("G"), "up 0")
+end
+
+test "a value of plain numbers is laid at its bytes, and any other is kept whole"
+  field = (n, t) -> {name: n, type: {n: t, a: []}, attrs: []}
+  types = {
+    "Head" => {
+      k: :struct,
+      params: [],
+      ns: "",
+      attrs: [],
+      fields: [field("a", "u8"), field("b", "u64"), field("c", "bool")]
+    },
+    "Name" => {
+      k: :struct,
+      params: [],
+      ns: "",
+      attrs: [],
+      fields: [field("a", "str")]
+    }
+  }
+  look = fn(_ns, n)
+    if get(types, n) != nil
+      [n, get(types, n)]
+    end
+  end
+  of = (t) -> plan(look, (_ns, e) -> to_int(e.s), "", t, {}, [])
+  assert of({n: "Head", a: []}) ==
+    [
+      "struct",
+      "Head",
+      %w[a b c],
+      [[8, %w[number u8]], [0, %w[number u64]], [9, %w[number bool]]]
+    ]
+  assert of({n: "Name", a: []}) == WHOLE
+  assert of({n: "Vec", a: [{n: "u16", a: []}], size: {k: :num, s: "3"}}) ==
+    ["list", 3, 2, %w[number u16]]
+  assert of({n: "str", a: []}) == WHOLE
+  assert of({n: "()", a: []}) == ["tuple", []]
 end
 
 test "a type nobody declared has no size"

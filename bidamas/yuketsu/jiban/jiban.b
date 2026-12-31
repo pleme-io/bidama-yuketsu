@@ -79,6 +79,7 @@ def cleared()
   cell_put(GROUND, nil)
   cell_put(GIVEN_OUT, [])
   cell_put(SHARED_MAPS, [])
+  cell_put(KEPT_WHOLE, {})
   cell_put(SCOPES, {})
 end
 
@@ -307,6 +308,60 @@ end
 def all_read(t, at, size)
   n = width_of(t)
   map((i) -> read_at(t, at + n * i), range(size / n))
+end
+
+@doc """
+KEPT_WHOLE: the values stored at an address that are not all plain numbers, by the address.
+"""
+KEPT_WHOLE = cell({})
+
+@doc """
+value_put: a value stored at an address by the plan of its type, `yuketsu::sunpou::plan`: each number at its own bytes, or the value kept whole. `value_at` reads it back; an address with no such value is read as the number `t`.
+"""
+def value_put(plan, at, x)
+  kind = plan[0]
+  if kind == "number"
+    write_at(plan[1], at, x)
+  elsif kind == "list"
+    parts_put(map((i) -> [plan[2] * i, plan[3]], range(plan[1])), at, x)
+  elsif kind == "tuple"
+    parts_put(plan[1], at, x)
+  elsif kind == "struct"
+    parts_put(plan[3], at, x.p)
+  else
+    cell_put(KEPT_WHOLE, assoc(cell_get(KEPT_WHOLE), at, [x]))
+  end
+  nil
+end
+
+def parts_put(parts, at, xs)
+  map(
+    (i) -> value_put(parts[i][1], at + parts[i][0], xs[i]),
+    range(length(parts))
+  )
+end
+
+def value_at(plan, at, t)
+  kind = plan[0]
+  parts = (ps) -> map((p) -> value_at(p[1], at + p[0], t), ps)
+  if kind == "number"
+    read_at(plan[1], at)
+  elsif kind == "list"
+    map((i) -> value_at(plan[3], at + plan[2] * i, t), range(plan[1]))
+  elsif kind == "tuple" and plan[1] == []
+    nil
+  elsif kind == "tuple"
+    parts(plan[1])
+  elsif kind == "struct"
+    made(plan[1], nil, 0, plan[2], parts(plan[3]))
+  else
+    kept = get(cell_get(KEPT_WHOLE), at)
+    if kept.nil?
+      read_at(t, at)
+    else
+      first(kept)
+    end
+  end
 end
 
 def header(xs)
@@ -669,8 +724,12 @@ def ground_word(name, ts, xs, only)
     looked
     [read_at(t, a)]
   elsif name == "cell_load_at"
-    [read_at(t, a)]
-  elsif name == "cell_store_at" or name == "atomic_store_at"
+    [value_at(xs[1], a, t)]
+  elsif name == "cell_store_at"
+    cell_put(LOOKS, 0)
+    value_put(xs[2], a, xs[1])
+    [nil]
+  elsif name == "atomic_store_at"
     cell_put(LOOKS, 0)
     write_at(ts[2], a, xs[1])
     [nil]
@@ -904,6 +963,32 @@ test "a list whose address was given out is the same in memory and in the guest 
   assert peek(ground, at + 8, 8) == 1
   out()
   assert (peek(ground, at + 8, 8) rescue :gone) == :gone
+end
+
+test "a value lies at its own bytes when it is all numbers, and is kept whole when not"
+  cleared
+  at = given(ground, 64)
+  head = [
+    "struct",
+    "Head",
+    %w[a b c],
+    [[8, %w[number u8]], [0, %w[number u64]], [9, %w[number bool]]]
+  ]
+  x = made("Head", nil, 0, %w[a b c], [7, 500, true])
+  value_put(head, at, x)
+  assert peek(ground, at, 8) == 500
+  assert peek(ground, at + 9, 1) == 1
+  assert value_at(head, at, "Head") == x
+  poke(ground, at + 8, 1, 9)
+  assert value_at(head, at, "Head").p[0] == 9
+  rows = ["list", 2, 2, ["tuple", [[1, %w[number u8]], [0, %w[number u8]]]]]
+  value_put(rows, at + 16, [[1, 2], [3, 4]])
+  assert peeked(ground, at + 16, 4) == [2, 1, 4, 3]
+  assert value_at(rows, at + 16, "()") == [[1, 2], [3, 4]]
+  map((v) -> value_put(["whole"], at + 32, v), ["text"])
+  assert value_at(["whole"], at + 32, "str") == "text"
+  assert value_at(["whole"], at, "u64") == 500
+  assert value_at(["tuple", []], at, "()").nil?
 end
 
 test "environ is a list of texts in memory that ends in a zero, written again after a change", {

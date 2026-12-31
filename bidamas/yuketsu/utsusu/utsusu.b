@@ -11,7 +11,7 @@ use("tsugiki/nagare", [:missing])
 use("yuketsu/hon", [:full])
 use("yuketsu/kumu", %i[capital? items whole])
 use("yuketsu/miyaku", %i[IN_PLACE code_of_bytes knows? seat])
-use("yuketsu/sunpou", %i[room shape written])
+use("yuketsu/sunpou", %i[WHOLE plan room shape written])
 
 PRELUDE = unlines(
   [
@@ -2887,6 +2887,27 @@ def worked_out(c, env, d, vars)
 end
 
 @doc """
+planned: how a value of a type lies in memory, as a form.
+"""
+def planned(c, env, t)
+  as_form(
+    if known?(t)
+      looked_into(c, env, t, plan) rescue WHOLE
+    else
+      WHOLE
+    end
+  )
+end
+
+def as_form(x)
+  if list?(x)
+    list_of(map(as_form, x))
+  else
+    x
+  end
+end
+
+@doc """
 gives_out?: whether a call asks where a list lies so that others may write there: the address stays tied to the place the list is in, after the call as well.
 """
 def gives_out?(c, env, d, args)
@@ -3073,7 +3094,17 @@ def user_call(c, env, f0, args, targs, want)
             [spell(ret)],
             map(spell, append(wants, map((q) -> get(vars, q), d.tparams)))
           )
-          intrinsic_call(d.body.name, ts, xs)
+          intrinsic_call(
+            d.body.name,
+            ts,
+            if d.body.name == "cell_load_at"
+              append(xs, [planned(c, env, ret)])
+            elsif d.body.name == "cell_store_at"
+              append(xs, [planned(c, env, last(wants))])
+            else
+              xs
+            end
+          )
         else
           cons(wanted_at(c, f, vars), xs)
         end
