@@ -238,6 +238,10 @@ pub fn std.rt.cell_load_at<T>(addr: u64) -> T = @intrinsic("turn_load")
 pub fn std.rt.cell_store_at<T>(addr: u64, move val: T) = @intrinsic("turn_store")
 pub fn cell_alloc_aligned(bytes: u64, align: u64) -> u64 { room() }
 pub fn cell_free_aligned(cell: u64, align: u64) { free_room(cell) }
+pub fn std.rt.park_u32(addr: u64, expected: u32) {
+    let _ = wait_ever(|| std.rt.atomic_load_at<u32>(addr, std.sync.Ordering.Acquire) != expected)
+}
+pub fn std.rt.wake_all_u32(addr: u64) {}
 
 namespace std.sys
 

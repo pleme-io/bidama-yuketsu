@@ -5,8 +5,9 @@ junban: Blood's tasks, scopes, locks and channels run in turn. A fork waits in a
 """
 
 use("kazu", %i[max min])
+use("kyohi", [:raised])
 use("moji", %i[after_first before_first])
-use("retsu", %i[first last])
+use("retsu", %i[first last rest])
 use("tsugiki/haba", [:wrapping])
 use("tsugiki/nagare", %i[after fail_with missing trap])
 
@@ -414,6 +415,27 @@ end
 
 ROOMS = cell({})
 
+ROOM = 4096
+
+@doc """
+place: the cell at an address of a room that `turn_room` gave and `turn_free` has not taken back; a store makes the cell, and a read of one nothing was stored to is refused.
+
+    cell_get(place(turn_word("turn_room", []) + 8, true)) #=> nil
+"""
+def place(address, storing)
+  key = to_s(floor(address / ROOM))
+  held = get(cell_get(ROOMS), key)
+  if held.nil?
+    missing("the memory at an address no room holds")
+  end
+  at = to_s(address)
+  if storing and get(held, at).nil?
+    cell_put(ROOMS, assoc(cell_get(ROOMS), key, assoc(held, at, cell(nil))))
+  end
+  get(get(cell_get(ROOMS), key), at) or
+    missing("the memory at an address nothing was stored to")
+end
+
 LABELS = [
   %w[overflow integer_overflow],
   ["division by zero", "division_by_zero"],
@@ -488,18 +510,15 @@ def turn_word(name, xs)
     locked(a, xs[1])
   elsif name == "turn_room"
     cell_put(NAMED, cell_get(NAMED) + 1)
-    4096 * cell_get(NAMED)
+    cell_put(ROOMS, assoc(cell_get(ROOMS), to_s(cell_get(NAMED)), {}))
+    ROOM * cell_get(NAMED)
   elsif name == "turn_store"
-    cell_put(ROOMS, assoc(cell_get(ROOMS), to_s(a), [xs[1]]))
+    cell_put(place(a, true), xs[1])
     nil
   elsif name == "turn_load"
-    held = get(cell_get(ROOMS), to_s(a))
-    if held.nil?
-      missing("the memory at an address nothing was stored to")
-    end
-    held[0]
+    cell_get(place(a, false))
   elsif name == "turn_free"
-    cell_put(ROOMS, dissoc(cell_get(ROOMS), to_s(a)))
+    cell_put(ROOMS, dissoc(cell_get(ROOMS), to_s(floor(a / ROOM))))
     nil
   elsif name == "turn_trapped"
     trapped(a)
@@ -555,11 +574,6 @@ end
 
 SLOTS = cell({})
 
-@doc """
-atomic_word: a word on a cell that tasks share. Tasks run in turn, so each is one step already.
-
-    atomic_word("atomic_load", ["u64"], [cell(3)]) #=> 3
-"""
 LOOKS = cell(0)
 
 READS = cell(0)
@@ -594,7 +608,24 @@ def tangled?()
     now_ns - last(under).since > cell_get(PATIENCE)
 end
 
+@doc """
+atomic_word: a word on a cell that tasks share. Tasks run in turn, so each is one step already. A word that ends in `_at` takes an address in a room `turn_room` gave.
+
+    atomic_word("atomic_load", ["u64"], [cell(3)]) #=> 3
+"""
 def atomic_word(name, ts, xs)
+  if ends_with?(name, "_at")
+    atomic_word(
+      replace(name, "_at", ""),
+      ts,
+      cons(place(first(xs), name == "atomic_store_at"), rest(xs))
+    )
+  else
+    shared_word(name, ts, xs)
+  end
+end
+
+def shared_word(name, ts, xs)
   a = if map?(first(xs)) and name != "atomic_new"
     first(xs).p[0]
   else
@@ -797,6 +828,22 @@ test "a program that starts again has no task left from before"
   idle
   assert not pump
   assert cell_get(cell_get(HERE).cancelled) == false
+end
+
+test "a room holds a value at each address, and holds none once it is given back"
+  room = turn_word("turn_room", [])
+  on = (name, at, more) -> atomic_word(name, ["u32"], cons(room + at, more))
+  on("atomic_store_at", 0, [7])
+  on("atomic_store_at", 40, [1])
+  assert on("atomic_fetch_add_at", 0, [2]) == 7
+  assert [on("atomic_load_at", 0, []), on("atomic_load_at", 40, [])] == [9, 1]
+  assert on("atomic_compare_exchange_at", 40, [1, 5]) == [1, true]
+  assert on("atomic_compare_exchange_at", 40, [1, 6]) == [5, false]
+  assert turn_word("turn_load", [room + 40]) == 5
+  assert raised(() -> on("atomic_load_at", 8, [])) == :guest_missing
+  turn_word("turn_free", [room])
+  assert raised(() -> on("atomic_load_at", 0, [])) == :guest_missing
+  assert raised(() -> on("atomic_store_at", 0, [1])) == :guest_missing
 end
 
 test "each task has a number of its own, and its caller's is back after it"
