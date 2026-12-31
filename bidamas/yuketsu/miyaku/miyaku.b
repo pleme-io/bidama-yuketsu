@@ -387,6 +387,16 @@ test "a replace of nothing changes nothing"
   assert text_word("replace", "aaa", ["", "x"]) == "aaa"
 end
 
+test "a list is walked one item at a time, and what is no scalar is written as the mark for it"
+  assert list_edit("next", [1, 2], []) == [[2], some_of(1)]
+  assert list_edit("next", [], []) == [[], NONE]
+  mark = code_text(65533)
+  assert map(
+    (c) -> intrinsic("str_from_char", [], [c]),
+    [65, 55296, 1_114_112]
+  ) == ["A", mark, mark]
+end
+
 test "a list over the room of the run is refused by name"
   held = cell_get(ROOM)
   cell_put(ROOM, 2)
@@ -1069,6 +1079,12 @@ def list_edit(name, xs, args)
     [drop(at_most(a, n), xs), nil]
   elsif name == "resize"
     [append(take(min(a, n), xs), filled(args[1], max(0, a - n))), nil]
+  elsif name == "next"
+    if n == 0
+      [xs, NONE]
+    else
+      [drop(1, xs), some_of(xs[0])]
+    end
   elsif name == "try_pop"
     if n == 0
       [xs, NONE]
@@ -1457,6 +1473,7 @@ KNOWN = {
     try_remove
     resize
     try_pop
+    next
     sort_by_key
     push_i64
     slice_u8
@@ -1672,7 +1689,11 @@ def intrinsic(name, ts, xs)
     cell_put(a, append(cell_get(a), [b]))
     true
   elsif name == "str_from_char"
-    raw_text(text_bytes(code_text(a)))
+    if a < 0 or a > 1_114_111 or a >= 55296 and a <= 57343
+      code_text(65533)
+    else
+      code_text(a)
+    end
   elsif name == "target_linux"
     false
   elsif name == "target_os_enum"
@@ -2008,25 +2029,15 @@ def cell_of(v)
   cell(v)
 end
 
-def drawn(state, t)
-  s = wrap_add(
-    wrap_mul(cell_get(state), 6_364_136_223_846_793_005),
-    1_442_695_040_888_963_407
+@doc """
+property: a body run on a tape of its own for each trial, from a seed that moves with the trial.
+"""
+def property(seed, trials, tape_of, f)
+  bad = find(
+    range(trials),
+    (i) -> f(cell(tape_of(wrapping_add(seed, i)))) == false
   )
-  cell_put(state, s)
-  x = bit_xor(s, shift_right_logical(s, 29))
-  if t == "bool"
-    bit_and(x, 1) == 1
-  else
-    spec = get(INTS, t)
-    fit(spec[0], spec[1], x)
-  end
-end
-
-def property(seed, trials, f)
-  state = cell(seed)
-  bad = find(range(trials), (_) -> f(state) == false)
-  assert_true(bad.nil?, "property failed on trial #{bad}")
+  assert_true(bad.nil?, "property failed on trial #{to_s(bad)}")
 end
 
 LAYERS = cell([])
@@ -2192,6 +2203,7 @@ def words()
     "list-edit" => list_edit,
     "map-word" => map_word,
     "kept-by" => kept_by,
+    "property" => property,
     "same-lists" => same_lists?,
     "same-in" => same_in?,
     "with-values" => with_values,
@@ -2218,8 +2230,6 @@ def words()
     "filter-text" => filter_text,
     "each-line" => each_line,
     "cell-of" => cell_of,
-    "drawn" => drawn,
-    "property" => property,
     "provided" => provided,
     "machine" => machine,
     "as-result" => as_result,

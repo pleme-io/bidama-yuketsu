@@ -1351,3 +1351,17 @@ test "a trait written for a type with a condition is the one its values answer t
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
 end
+
+test "a property runs its body on a tape for each trial and stops at one that breaks it"
+  text = unlines(
+    [
+      "namespace std.tape",
+      "pub struct std.Tape { s: u64 }",
+      "pub fn std.tape.fresh(seed: u64) -> std.Tape { std.Tape { s: seed } }",
+      "pub fn std.Tape.next(mut t: std.Tape) -> u64 { t.s += 1u64; t.s }",
+      "test \"held\" { let n: u64 = 0; verify.property(name: \"up\", seed: 7u64, trials: 5u64) { mut t => let a = t.next(); let b = t.next(); assert b == a + 1u64; n += a }; assert n == 50u64 }",
+      "test \"broken\" { verify.property(name: \"low\", seed: 7u64, trials: 5u64) { mut t => assert t.next() < 10u64 } }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == %i[pass fail]
+end

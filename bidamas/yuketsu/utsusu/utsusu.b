@@ -3379,6 +3379,7 @@ EDITS = {
     try_remove
     resize
     try_pop
+    next
     sort_by_key
     push_i64
   ],
@@ -3448,31 +3449,25 @@ end
 
 def method(c, env, e0, want)
   o0 = e0.f.o
-  if e0.f.n == "draw"
-    ts = given_types(c, env, e0)
-    refuse_unless(length(ts) == 1 and direct?(env, o0), "a draw with no type")
-    [call_rt("drawn", [get(env, o0.n).s, first(ts).n]), first(ts)]
+  r = low(c, env, o0, nil)
+  t = r[1]
+  name = if length(e0.args) == 1 and
+      member?(e0.f.n, %w[copy_from_slice copy_from_str])
+    "extend"
   else
-    r = low(c, env, o0, nil)
-    t = r[1]
-    name = if length(e0.args) == 1 and
-        member?(e0.f.n, %w[copy_from_slice copy_from_str])
-      "extend"
-    else
-      plain_name(t, e0.f.n)
-    end
-    o = if o0.k == :id
-      o0
-    else
-      {k: :low, r:, of: o0}
-    end
-    f = method_fn(c, t, name)
-    if f != nil
-      user_call(c, env, f, cons(o, e0.args), targs_types(c, env, e0), want)
-    else
-      e = {k: :call, f: {k: :field, o:, n: name}, targs: [], args: e0.args}
-      built_method(c, env, e, r, name, want)
-    end
+    plain_name(t, e0.f.n)
+  end
+  o = if o0.k == :id
+    o0
+  else
+    {k: :low, r:, of: o0}
+  end
+  f = method_fn(c, t, name)
+  if f != nil
+    user_call(c, env, f, cons(o, e0.args), targs_types(c, env, e0), want)
+  else
+    e = {k: :call, f: {k: :field, o:, n: name}, targs: [], args: e0.args}
+    built_method(c, env, e, r, name, want)
   end
 end
 
@@ -4085,7 +4080,7 @@ def arg_types(t, name)
 end
 
 def edit_type(t, name)
-  if t != nil and t.n == "Vec" and member?(name, %w[try_pop try_remove])
+  if t != nil and t.n == "Vec" and member?(name, %w[next try_pop try_remove])
     option_type(arg(t, 0))
   else
     edit_answer(t, name)
@@ -4358,14 +4353,21 @@ def known_call_plain(c, env, e, p, w, want)
     f = low(c, env, last(e.args), fn_type([arg(xs[1], 0)], nil))
     [call_rt("each-of", [xs[0], f[0]]), UNIT]
   elsif w == "verify.property"
-    f = last(e.args)
+    s = fresh(c, "seed")
+    tape = low(
+      c,
+      bind(env, "#seed", s, U64, false),
+      tape_of({k: :id, n: "#seed"}),
+      nil
+    )
     [
       call_rt(
         "property",
         [
           label_value(c, env, e.args, "seed", 0),
           label_value(c, env, e.args, "trials", 100),
-          closure(c, env, f, nil)[0]
+          fun_of([s], tape[0]),
+          closure(c, env, last(e.args), fn_type([tape[1]], nil))[0]
         ]
       ),
       UNIT
@@ -6096,6 +6098,22 @@ def seeds_of(d)
 end
 
 @doc """
+tape_of: the call that makes Blood's own tape from a seed.
+"""
+def tape_of(seed)
+  {
+    k: :call,
+    f: {
+      k: :field,
+      o: {k: :field, o: {k: :id, n: "std"}, n: "tape"},
+      n: "fresh"
+    },
+    targs: [],
+    args: [seed]
+  }
+end
+
+@doc """
 test_body: a test's body with its layers around it and its tape, which Blood fills from the seed, made before it.
 """
 def test_body(d)
@@ -6104,23 +6122,13 @@ def test_body(d)
   if bad != nil
     refuse("a test that draws `#{bad.name}`")
   end
-  fresh_tape = {
-    k: :call,
-    f: {
-      k: :field,
-      o: {k: :field, o: {k: :id, n: "std"}, n: "tape"},
-      n: "fresh"
-    },
-    targs: [],
-    args: [{k: :id, n: "seed"}]
-  }
   tapes = map(
     fn(p)
       {
         k: :let,
         pattern: {k: :id, n: p.name},
         type: nil,
-        value: fresh_tape,
+        value: tape_of({k: :id, n: "seed"}),
         other: nil
       }
     end,
