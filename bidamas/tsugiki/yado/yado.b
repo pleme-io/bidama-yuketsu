@@ -637,11 +637,25 @@ def there_now(fd)
   if h.nil?
     [BAD_FILE, 0]
   elsif h[:lines] != nil
-    [0, length(cell_get(line_of(h, false)).bytes)]
+    [0, length(lined(h))]
   else
     r = heard_from(fd, 65536)
     keep(fd, assoc(h, :got, r[1]))
     [0, length(r[1])]
+  end
+end
+
+@doc """
+lined: the bytes that wait for an end of a line; none for an end that only writes.
+
+    lined({lines: {}}) #=> []
+"""
+def lined(h)
+  line = line_of(h, false)
+  if line.nil?
+    []
+  else
+    cell_get(line).bytes
   end
 end
 
@@ -655,7 +669,7 @@ def in_sight(fd, n)
   if h.nil?
     []
   elsif h[:lines] != nil
-    take(n, cell_get(line_of(h, false)).bytes)
+    take(n, lined(h))
   else
     take(n, h.got)
   end
@@ -1370,6 +1384,8 @@ test "a pipe gives what was written, waits while it is empty, and ends when its 
   assert rested(p[1], true, 0)
   assert told_to(p[1], [1, 2, 3]) == [0, 3]
   assert there_now(p[0]) == [0, 3]
+  assert there_now(p[1]) == [0, 0]
+  assert in_sight(p[1], 4) == []
   assert read_next(p[0], 2) == [0, [1, 2]]
   assert told_to(p[0], [1]) == [BAD_FILE, 0]
   assert heard_from(p[1], 1) == [BAD_FILE, []]

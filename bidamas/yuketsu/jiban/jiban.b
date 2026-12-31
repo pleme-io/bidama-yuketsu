@@ -35,7 +35,13 @@ HEAP_ALLOCS = 4
 ENVIRON = 16
 
 ARENA_CAP = 2
-ARENA_ROOM = 1_073_741_824
+
+@doc """
+ARENA_ROOM: the bytes of the block a Blood program starts with for its regions, `std.rt.ARENA_SLAB_BYTES`; a larger region chains more.
+"""
+ARENA_ROOM = 1_048_576
+
+ARENA_BASE = 0
 
 GROUND = cell(nil)
 SCOPES = cell({})
@@ -67,6 +73,12 @@ def ground()
     mem = fresh([[TLS, 512], [ROOT, 1024], [STATE, 512]])
     map((slot) -> poke(mem, STATE + 8 * slot, 8, -1), DEADLINES)
     poke(mem, STATE + 8 * ARENA_CAP, 8, ARENA_ROOM)
+    poke(
+      mem,
+      STATE + 8 * ARENA_BASE,
+      8,
+      tsugiki::kiokuiki::given_on(mem, ARENA_ROOM, 64)
+    )
     cell_put(GROUND, mem)
   end
   cell_get(GROUND)

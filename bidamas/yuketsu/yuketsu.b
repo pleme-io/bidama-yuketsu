@@ -469,7 +469,7 @@ def configured(config)
   told = join(map((p) -> "#{p} #{blake3_hex(read_file(p))}", files), line_break)
   found = tsugiki::kura::kept(
     config.store.dir,
-    "shelf",
+    index,
     told,
     () -> shelf(index(files)),
     (x) -> x

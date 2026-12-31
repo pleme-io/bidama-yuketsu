@@ -53,6 +53,7 @@ pub layer std.sys.SystemEnv: std.sys.Env {
         let (there, value) = host_arg(i)
         if there { std.Option.Some { value: value.as_bytes() } } else { std.Option.None }
     }
+    fn hostname() -> str fails { std.sys.IoError } { std.sys_hostname()? }
 }
 
 pub layer std.sys.Clock.Live: std.sys.Clock {
