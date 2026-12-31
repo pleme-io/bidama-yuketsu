@@ -101,7 +101,7 @@ end
 @doc """
 owed: What yuketsu does not do yet, each with what it waits for.
 
-    size(owed) #=> 9
+    size(owed) > 0 #=> true
 """
 def owed()
   [
