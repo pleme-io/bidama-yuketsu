@@ -12,6 +12,8 @@ HEAP = 268_435_456
 
 WIDE = 1_048_576
 
+SMALL = 1024
+
 @doc """
 fresh: an empty memory with fixed areas, each an address and a size in bytes, that are there from the start and read as 0.
 """
@@ -34,16 +36,34 @@ def fresh(areas)
   )
 end
 
+@doc """
+page: the page of 4 KiB an address lies in, as a key of a memory's `pages`.
+"""
 def page(addr)
   shift_right_logical(addr, 12)
 end
 
-def pages_of(at, size)
-  range(page(at), page(at + max(size, 1) - 1) + 1)
+@doc """
+corner: the 64 bytes an address lies in, as a key below 0, so that `pages` holds both.
+"""
+def corner(addr)
+  -1 - shift_right_logical(addr, 6)
 end
 
 @doc """
-with_block: a memory with one block more. A block is found by its pages; one of `WIDE` bytes or more is found in a short list instead, so its size costs nothing. The newest block comes first, since a guest mostly writes to what it was just given.
+pages_of: the keys a block is found by: its corners when it is at most `SMALL` bytes, so that few blocks share a key, and its pages when it is more.
+"""
+def pages_of(at, size)
+  ending = at + max(size, 1) - 1
+  if size <= SMALL
+    range(corner(ending), corner(at) + 1)
+  else
+    range(page(at), page(ending) + 1)
+  end
+end
+
+@doc """
+with_block: a memory with one block more. A block is found by its corners or its pages, `pages_of`; one of `WIDE` bytes or more is found in a short list instead, so its size costs nothing. The newest block comes first, since a guest mostly writes to what it was just given.
 """
 def with_block(m, at, size)
   found = if size >= WIDE
@@ -170,7 +190,9 @@ end
 
 def in_one?(m, addr, n)
   holds = (b) -> addr >= b[0] and addr + n <= b[0] + b[1]
-  any?(holds, get(m.pages, page(addr)) or []) or any?(holds, m.wide)
+  any?(holds, get(m.pages, corner(addr)) or []) or
+    any?(holds, get(m.pages, page(addr)) or []) or
+    any?(holds, m.wide)
 end
 
 def word_at(m, w)
