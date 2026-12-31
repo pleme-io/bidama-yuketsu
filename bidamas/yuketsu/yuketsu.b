@@ -1019,6 +1019,21 @@ test "an array of no items has the size 0"
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
 end
 
+test "a program's own type is not taken for one the library has under the same name"
+  text = join_lines(
+    [
+      "struct lib.Tok { a: u8 }",
+      "pub fn lib.size<T>() -> u64 = @intrinsic(\"size_of\")",
+      "pub fn lib.both<T>() -> u64 { lib.size<T>() }",
+      "struct Tok { a: u64 }",
+      "test \"mine\" { assert lib.both<Tok>() == 8u64 }",
+      "test \"lib\" { assert lib.size<lib.Tok>() == 1u64 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""]]
+end
+
 test "a trait's function finds its type inside the type of an argument, or of what is asked for"
   text = join_lines(
     [

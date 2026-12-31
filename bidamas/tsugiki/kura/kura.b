@@ -40,13 +40,27 @@ def kept(dir, kind, text, make, read)
 end
 
 @doc """
+kind_of: what tells one way to make a value from another: the text given, or for a function its `def_hash`, which changes when it or anything it reaches does. A store kept by a function is never read by a later version that makes something else. Nil where blue gives a function no identity, and then nothing is kept.
+
+    kind_of("k") #=> "k"
+"""
+def kind_of(kind)
+  if string?(kind)
+    kind
+  else
+    def_hash(kind)
+  end
+end
+
+@doc """
 kept_in_part: `kept` for a tree that is read back in part. `whole` reads all of it, and is what a value must come back equal through; `read` is what a later run gets, which may leave a branch as it was stored.
 """
 def kept_in_part(dir, kind, text, make, whole, read)
-  if dir.nil?
+  known = kind_of(kind)
+  if dir.nil? or known.nil?
     make()
   else
-    held = "#{dir}/#{blake3_hex("#{kind}#{text}")}.json"
+    held = "#{dir}/#{blake3_hex("#{known}#{text}")}.json"
     if path_exists(held)
       read(json_read(read_file(held)))
     else
@@ -65,6 +79,32 @@ end
 
 test "no items is a tree too"
   assert alive({}, []) == []
+end
+
+def one_way(x)
+  x
+end
+
+def other_way(x)
+  [x]
+end
+
+test "a value is kept for the function that made it, and not read by another", {
+  kind: :integration,
+  allow: %i[entropy filesystem]
+}
+  dir = temp_dir("kura-made")
+  make = () -> ["x"]
+  same = (x) -> x
+  kept(dir, one_way, "text", make, same)
+  kept(dir, one_way, "text", make, same)
+  assert length(walk_dir(dir)) == 1
+  kept(dir, other_way, "text", make, same)
+  assert length(walk_dir(dir)) == 2
+  assert kind_of(one_way) != kind_of(other_way)
+  assert kind_of((x) -> x).nil?
+  assert kept(dir, (x) -> x, "text", make, same) == ["x"]
+  assert length(walk_dir(dir)) == 2
 end
 
 test "a word is worked out once for each text", {

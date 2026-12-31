@@ -1638,8 +1638,6 @@ def shape(e)
   end
 end
 
-FORM = "10"
-
 NAMES = reduce(
   (m, n) -> assoc(m, to_s(n), n),
   {},
@@ -1784,13 +1782,13 @@ NAMES = reduce(
 )
 
 @doc """
-stored: the items of a Blood file, parsed once for each text.
+stored: the items of a Blood file, parsed once for each text by the reader as it is now.
 """
 def stored(dir, path)
   text = read_file(path)
   kept_in_part(
     dir,
-    FORM,
+    items,
     text,
     () -> items(text),
     (x) -> alive(NAMES, x),

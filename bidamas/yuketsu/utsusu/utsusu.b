@@ -1082,13 +1082,20 @@ def number_of(c, ns, e)
 end
 
 def measured(c, env, t)
-  looked_into(c, env, t, room)
+  looked_into(c, ns_of(env), vars_of(env), t, room)
 end
 
 @doc """
-looked_into: what `ask` finds of a type, `room` or `shape`, with the program's declarations at hand.
+of_settled: what `ask` finds of a type whose names are already in full, as `settle` leaves them. It is asked from no namespace: from inside another one, a program's own type could be taken for one the library has under the same name.
 """
-def looked_into(c, env, t, ask)
+def of_settled(c, t, ask)
+  looked_into(c, "", {}, t, ask)
+end
+
+@doc """
+looked_into: what `ask` finds of a type as written in a namespace, `room`, `shape` or `plan`, with the program's declarations at hand.
+"""
+def looked_into(c, from, vars, t, ask)
   ask(
     fn(ns, name)
       full = resolve(c, :types, ns, name)
@@ -1103,9 +1110,9 @@ def looked_into(c, env, t, ask)
       end
       n
     end,
-    ns_of(env),
+    from,
     t,
-    env["#vars"],
+    vars,
     []
   )
 end
@@ -2868,7 +2875,7 @@ end
 @doc """
 worked_out: the number an intrinsic about a type answers, known while the program is lowered: its size, its alignment, or a mark of its shape in two halves. Nil for any other function.
 """
-def worked_out(c, env, d, vars)
+def worked_out(c, d, vars)
   name = if d.body != nil and d.body.k == :intrinsic
     d.body.name
   end
@@ -2878,21 +2885,21 @@ def worked_out(c, env, d, vars)
   if t.nil?
     nil
   elsif name == "size_of"
-    measured(c, env, t).size
+    of_settled(c, t, room).size
   elsif name == "align_of"
-    measured(c, env, t).align
+    of_settled(c, t, room).align
   elsif name == "state_abi_lo" or name == "state_abi_hi"
-    yuketsu::miyaku::type_mark(name, looked_into(c, env, t, shape))
+    yuketsu::miyaku::type_mark(name, of_settled(c, t, shape))
   end
 end
 
 @doc """
 planned: how a value of a type lies in memory, as a form.
 """
-def planned(c, env, t)
+def planned(c, t)
   as_form(
     if known?(t)
-      looked_into(c, env, t, plan) rescue WHOLE
+      of_settled(c, t, plan) rescue WHOLE
     else
       WHOLE
     end
@@ -3063,7 +3070,7 @@ def user_call(c, env, f0, args, targs, want)
   vars = settled[0]
   wants = map((q) -> settle(c, d.ns, q.type, vars), d.params)
   ret = settle(c, d.ns, d.ret, vars)
-  worked = worked_out(c, env, d, vars)
+  worked = worked_out(c, d, vars)
   form = if worked != nil
     worked
   elsif gives_out?(c, env, d, settled[1])
@@ -3098,9 +3105,9 @@ def user_call(c, env, f0, args, targs, want)
             d.body.name,
             ts,
             if d.body.name == "cell_load_at"
-              append(xs, [planned(c, env, ret)])
+              append(xs, [planned(c, ret)])
             elsif d.body.name == "cell_store_at"
-              append(xs, [planned(c, env, last(wants))])
+              append(xs, [planned(c, last(wants))])
             else
               xs
             end
