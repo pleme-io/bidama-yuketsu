@@ -17,11 +17,11 @@
         "tatara-rust-ast": "tatara-rust-ast_2"
       },
       "locked": {
-        "lastModified": 1798604486,
-        "narHash": "sha256-jkjJO2XlSwsc5hJeZB/uTaOowTt2u2evs6aAC+lpCoQ=",
+        "lastModified": 1798736172,
+        "narHash": "sha256-gq8meJpBmYhTzj6T+hIBUgsVTo3k1edNJiU26Md+Y9E=",
         "owner": "pleme-io",
         "repo": "blue",
-        "rev": "6548492948eadfc82bf0273839bcd2b9133795a7",
+        "rev": "55ab864e65fcff14b79c5a968c7d7f18ba2986dd",
         "type": "github"
       },
       "original": {
