@@ -9,6 +9,7 @@ use("retsu", %i[first flat_map last])
 use("seikika", [:bits_float])
 use("tsugiki/haba", %i[bits_of number_bits show_u64])
 use("yuketsu/miyaku", %i[field_of made])
+use("yuketsu/sunpou")
 
 use(
   "yuketsu/utsusu",
@@ -764,14 +765,17 @@ def def_row(w, full, d, trait)
     case_of(
       "std.meta.DefShape",
       "Struct",
-      [["linear", false], ["fields", map((f) -> field_row(w, d, f), d.fields)]]
+      [
+        ["linear", yuketsu::sunpou::written(d, "linear") != nil],
+        ["fields", map((f) -> field_row(w, d, f), d.fields)]
+      ]
     )
   elsif d.k == :enum
     case_of(
       "std.meta.DefShape",
       "Enum",
       [
-        ["linear", false],
+        ["linear", yuketsu::sunpou::written(d, "linear") != nil],
         [
           "variants",
           map(

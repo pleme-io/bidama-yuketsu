@@ -230,19 +230,31 @@ def attributes(p, acc)
   end
 end
 
-def modifiers(p)
-  if member?(peek(p).s, %w[pub priv linear shareable extern]) and
+@doc """
+modifiers: the words before a definition, passed over. `linear` says something of the type itself, so it is kept as an attribute.
+"""
+def modifiers(p, attrs)
+  word = peek(p).s
+  if member?(word, %w[pub priv linear shareable extern]) and
       peek(p).t == :id and
       ahead(p, 1).t == :id
     advance(p)
-    modifiers(p)
+    modifiers(
+      p,
+      if word == "linear"
+        append(attrs, [{name: word, args: []}])
+      else
+        attrs
+      end
+    )
+  else
+    attrs
   end
 end
 
 def item(p)
   doc = peek(p)[:doc]
-  attrs = attributes(p, [])
-  modifiers(p)
+  attrs = modifiers(p, attributes(p, []))
   word = peek(p).s
   it = if word == "fn"
     fn_item(p)
@@ -463,7 +475,7 @@ def field(p)
   doc = peek(p)[:doc]
   attrs = attributes(p, [])
   private = sees?(p, "priv") and ahead(p, 1).t == :id
-  modifiers(p)
+  modifiers(p, [])
   if eat(p, "..")
     {name: "..", type: read_type(p), default: nil}
   else
@@ -477,7 +489,7 @@ end
 def variant(p)
   doc = peek(p)[:doc]
   attrs = attributes(p, [])
-  modifiers(p)
+  modifiers(p, [])
   name = ident(p)
   positional = op?(peek(p), "(")
   fields = if eat(p, "{")

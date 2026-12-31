@@ -121,6 +121,86 @@ def named(look, count, ns, t, vars, path)
   end
 end
 
+@doc """
+shape: what a type is made of, as a text two types share when a value of one may be read as the other: the names and types of the fields in order, whether it is linear and whether it is copied. The type's own name and what is private are no part of it.
+
+    shape(none_named, none_counted, "", {n: "()", a: [{n: "u8", a: []}]}, {}, []) #=> "()(u8())"
+"""
+def shape(look, count, ns, t, vars, path)
+  bound = get(vars, t.n)
+  if bound != nil and bound[:vars] != nil
+    shape(look, count, bound.ns, bound.t, bound.vars, path)
+  elsif bound != nil
+    shape(look, count, "", bound, {}, path)
+  else
+    found = if get(SCALARS, t.n).nil? and get(HANDLES, t.n).nil?
+      look(ns, get(NAMED, t.n) or t.n)
+    end
+    if found.nil? or get(HANDLES, found[0]) != nil
+      size = if t[:size] != nil
+        "[#{count(ns, t.size)}]"
+      end
+      kind = filter((k) -> get(t, k) == true, %i[bytes char raw slice])
+      args = map(
+        (x) -> shape(look, count, ns, x, vars, path),
+        value_or(t[:a], [])
+      )
+      "#{t.n}#{size}#{join(map(to_s, kind), " ")}(#{join(args, ",")})"
+    elsif member?(found[0], path)
+      "up #{position(found[0], path)}"
+    else
+      d = found[1]
+      inner = reduce(
+        (m, i) -> assoc(m, d.params[i], {ns:, t: t.a[i], vars:}),
+        {},
+        range(min(length(d.params), length(value_or(t[:a], []))))
+      )
+      of = (x) -> shape(look, count, d.ns, x, inner, cons(found[0], path))
+      made_of(of, d)
+    end
+  end
+end
+
+def none_named(_ns, _name)
+  nil
+end
+
+def none_counted(_ns, _e)
+  0
+end
+
+def made_of(of, d)
+  fields = (fs) -> join(map((f) -> "#{f.name}:#{of(f.type)}", fs), ",")
+  marks = join(
+    append(
+      map(
+        (a) -> a.name,
+        filter((a) -> a.name == "linear", value_or(d[:attrs], []))
+      ),
+      if copied?(d)
+        ["Copy"]
+      else
+        []
+      end
+    ),
+    " "
+  )
+  if d.k == :type
+    of(d.type)
+  elsif d.k == :struct
+    "#{marks} {#{fields(d.fields)}}"
+  elsif d.k == :enum
+    "#{marks} |#{join(map((v) -> "#{v.name}{#{fields(v.fields)}}", d.variants), "|")}"
+  else
+    missing("the shape of `#{d.name}`")
+  end
+end
+
+def copied?(d)
+  a = written(d, "derive")
+  a != nil and any?((x) -> last(split(to_s(x[:n]), ".")) == "Copy", a.args)
+end
+
 def declared(measure, d)
   if d.k == :type
     r = measure(d.type)
@@ -344,6 +424,32 @@ test "an enum hides in the values its payload never holds"
   )
   assert choice(sized, u64).size == 16
   assert choice(sized, text).size == 24
+end
+
+test "two types with the same fields have one shape, and a name, a type or a mark changes it"
+  field = (n, t) -> {name: n, type: {n: t, a: []}}
+  type_of = (fields, attrs) -> {k: :struct, params: [], ns: "", attrs:, fields:}
+  linear = {name: "linear", args: []}
+  copy = {name: "derive", args: [{k: :id, n: "Copy"}]}
+  types = {
+    "A" => type_of([field("x", "u64"), field("y", "u8")], []),
+    "B" => type_of([field("x", "u64"), field("y", "u8")], []),
+    "C" => type_of([field("x", "u64"), field("z", "u8")], []),
+    "D" => type_of([field("x", "u64"), field("y", "u16")], []),
+    "E" => type_of([field("x", "u64"), field("y", "u8")], [linear]),
+    "F" => type_of([field("x", "u64"), field("y", "u8")], [copy]),
+    "G" => type_of([field("next", "G")], [])
+  }
+  look = fn(_ns, n)
+    if get(types, n) != nil
+      [n, get(types, n)]
+    end
+  end
+  of = (n) -> shape(look, none_counted, "", {n:, a: []}, {}, [])
+  assert of("A") == of("B")
+  assert not any?((n) -> of(n) == of("A"), %w[C D E F G str u64])
+  assert of("E") != of("F")
+  assert contains?(of("G"), "up 0")
 end
 
 test "a type nobody declared has no size"

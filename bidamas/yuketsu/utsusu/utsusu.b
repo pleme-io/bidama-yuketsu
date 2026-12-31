@@ -11,7 +11,7 @@ use("tsugiki/nagare", [:missing])
 use("yuketsu/hon", [:full])
 use("yuketsu/kumu", %i[capital? items whole])
 use("yuketsu/miyaku", %i[IN_PLACE code_of_bytes knows? seat])
-use("yuketsu/sunpou", %i[room written])
+use("yuketsu/sunpou", %i[room shape written])
 
 PRELUDE = unlines(
   [
@@ -1082,7 +1082,14 @@ def number_of(c, ns, e)
 end
 
 def measured(c, env, t)
-  room(
+  looked_into(c, env, t, room)
+end
+
+@doc """
+looked_into: what `ask` finds of a type, `room` or `shape`, with the program's declarations at hand.
+"""
+def looked_into(c, env, t, ask)
+  ask(
     fn(ns, name)
       full = resolve(c, :types, ns, name)
       if full != nil
@@ -2859,6 +2866,27 @@ def fails?(d)
 end
 
 @doc """
+worked_out: the number an intrinsic about a type answers, known while the program is lowered: its size, its alignment, or a mark of its shape in two halves. Nil for any other function.
+"""
+def worked_out(c, env, d, vars)
+  name = if d.body != nil and d.body.k == :intrinsic
+    d.body.name
+  end
+  t = if length(d.tparams) == 1
+    get(vars, first(d.tparams))
+  end
+  if t.nil?
+    nil
+  elsif name == "size_of"
+    measured(c, env, t).size
+  elsif name == "align_of"
+    measured(c, env, t).align
+  elsif name == "state_abi_lo" or name == "state_abi_hi"
+    yuketsu::miyaku::type_mark(name, looked_into(c, env, t, shape))
+  end
+end
+
+@doc """
 gives_out?: whether a call asks where a list lies so that others may write there: the address stays tied to the place the list is in, after the call as well.
 """
 def gives_out?(c, env, d, args)
@@ -3014,7 +3042,10 @@ def user_call(c, env, f0, args, targs, want)
   vars = settled[0]
   wants = map((q) -> settle(c, d.ns, q.type, vars), d.params)
   ret = settle(c, d.ns, d.ret, vars)
-  form = if gives_out?(c, env, d, settled[1])
+  worked = worked_out(c, env, d, vars)
+  form = if worked != nil
+    worked
+  elsif gives_out?(c, env, d, settled[1])
     intrinsic_call(
       d.body.name,
       [type_text(ret), type_text(first(wants))],
