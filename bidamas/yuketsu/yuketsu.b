@@ -1442,3 +1442,16 @@ test "a fraction written with no size is an f64 to a word for any type"
   )
   assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
 end
+
+test "a default left out before a block is read where the word was written"
+  text = unlines(
+    [
+      "namespace far",
+      "pub struct Room.Rule { size: u64 = 3u64 }",
+      "pub fn Room.with(n: u64, rule: Room.Rule = Room.Rule {}, f: |u64| -> u64) -> u64 { f(n + rule.size) }",
+      "namespace near",
+      "test \"held\" { assert far.Room.with(1u64) { x => x * 2u64 } == 8u64 }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
+end

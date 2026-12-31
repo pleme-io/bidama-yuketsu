@@ -3230,7 +3230,10 @@ def user_call(c, env, f0, args, targs, want)
     append(
       append(
         take(at, plain),
-        map((i) -> d.params[i].default, range(at, n - 1))
+        map(
+          (i) -> {k: :within, ns: d.ns, e: d.params[i].default},
+          range(at, n - 1)
+        )
       ),
       [last(plain)]
     )
