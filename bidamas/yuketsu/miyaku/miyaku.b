@@ -1609,8 +1609,9 @@ def intrinsic(name, ts, xs)
     nil
   elsif name == "buf_pop"
     held_items = cell_get(a)
+    out = item_at(held_items, length(held_items) - 1)
     cell_put(a, take(length(held_items) - 1, held_items))
-    last(held_items)
+    out
   elsif name == "buf_grow_u8"
     held_bytes = take(b, cell_get(a))
     cell_put(

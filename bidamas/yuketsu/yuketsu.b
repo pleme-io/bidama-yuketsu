@@ -1274,3 +1274,20 @@ end
 test "passed"
   assert passed([]) == 0
 end
+
+test "a write through the slice of a box is a write to what it holds, and a pop of nothing traps"
+  text = unlines(
+    [
+      "namespace std",
+      "pub fn std.buf.new<T>() -> buf<T> = @intrinsic(\"buf_new\")",
+      "pub fn std.buf.push<T>(mut b: buf<T>, x: T) = @intrinsic(\"buf_push\")",
+      "pub fn std.buf.pop<T>(mut b: buf<T>) -> T = @intrinsic(\"buf_pop\")",
+      "pub struct std.Box<T> { slot: buf<T> }",
+      "pub fn std.Box.view_of_mut<T>(mut b: std.Box<T>) -> [T] { b.slot }",
+      "test \"written\" { let s = std.buf.new<u64>(); std.buf.push<u64>(mut s, 19u64); let b = std.Box<u64> { slot: s }",
+      "  { let m = b.view_of_mut(); m[0] = 55u64 }; assert b.slot[0] == 55u64 }",
+      "test \"empty\" { let s = std.buf.new<u64>(); let _ = std.buf.pop<u64>(mut s) }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == %i[pass fail]
+end
