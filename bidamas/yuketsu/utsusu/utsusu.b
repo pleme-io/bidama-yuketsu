@@ -5829,9 +5829,62 @@ def supply(c, env, e, want)
   form = reduce(
     (body, l) -> call_rt("provided", [layer_form(c, env, l), thunk(body)]),
     r[0],
-    reverse(retsu::flat_map(e.layers, (l) -> spread_layers(c, env, l)))
+    reverse(
+      wired(c, retsu::flat_map(e.layers, (l) -> spread_layers(c, env, l)), [])
+    )
   )
   [form, r[1]]
+end
+
+@doc """
+wired: the layers of one `provide` in the order they stand: as written, but a layer that needs a service waits for the one in the same list that gives it.
+"""
+def wired(c, left, placed)
+  if length(left) == 0
+    placed
+  else
+    at = find(range(length(left)), (i) -> not waits?(c, left, i, placed)) or 0
+    wired(
+      c,
+      append(take(at, left), drop(at + 1, left)),
+      append(placed, [left[at]])
+    )
+  end
+end
+
+def waits?(c, left, i, placed)
+  own = served(c, left[i])
+  any?(
+    fn(s)
+      not any?((l) -> member?(s, served(c, l)), placed) and
+        any?(
+          fn(j)
+            theirs = served(c, left[j])
+            j > i and
+              member?(s, theirs) and
+              not any?((o) -> member?(o, theirs), own)
+          end,
+          range(length(left))
+        )
+    end,
+    services_named(c, layer_part(left[i], :needs), left[i])
+  )
+end
+
+def layer_part(l, key)
+  if l[:layer].nil?
+    []
+  else
+    value_or(get(l.layer, key), [])
+  end
+end
+
+def served(c, l)
+  services_named(c, layer_part(l, :services), l)
+end
+
+def services_named(c, ts, l)
+  map((t) -> resolve(c, :services, l.layer.ns, t.n) or t.n, ts)
 end
 
 @doc """

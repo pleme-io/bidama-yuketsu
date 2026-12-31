@@ -335,7 +335,7 @@ def fn_item(p)
   else
     {n: "()", a: []}
   end
-  checks = clauses(p, [])
+  checks = filter((k) -> k.kind != "needs", clauses(p, []))
   body = if eat(p, "=")
     e = if op?(peek(p), "@")
       derived_body(first(attributes(p, [])))
@@ -365,7 +365,7 @@ def clauses(p, acc)
     reverse(acc)
   elsif sees?(p, "needs") or sees?(p, "fails") or sees?(p, "from")
     from = peek(p).s == "from"
-    fails = peek(p).s == "fails"
+    kind = peek(p).s
     advance(p)
     named = if op?(peek(p), "{")
       braces(p)
@@ -378,10 +378,10 @@ def clauses(p, acc)
     end
     clauses(
       p,
-      if fails
-        cons({kind: "fails", types: named}, acc)
-      else
+      if from
         acc
+      else
+        cons({kind:, types: named}, acc)
       end
     )
   elsif eat(p, "where")
@@ -603,9 +603,19 @@ def layer_item(p)
     end
     want(p, ":")
     services = comma_types(p, [read_type(p)])
-    clauses(p, [])
+    needs = retsu::flat_map(
+      filter((k) -> k.kind == "needs", clauses(p, [])),
+      (k) -> k.types
+    )
     want(p, "{")
-    {k: :layer, name:, params:, services:, members: until_close(p, "}", item)}
+    {
+      k: :layer,
+      name:,
+      params:,
+      services:,
+      needs:,
+      members: until_close(p, "}", item)
+    }
   end
 end
 
@@ -1721,6 +1731,7 @@ NAMES = reduce(
     mut
     n
     name
+    needs
     no
     ns
     num

@@ -1455,3 +1455,17 @@ test "a default left out before a block is read where the word was written"
   )
   assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
 end
+
+test "a layer finds the one it needs beside it, in any order"
+  text = unlines(
+    [
+      "service Tick { fn now() -> u64 }",
+      "service Tag { fn tag() -> u64 }",
+      "layer Fixed: Tick { fn now() -> u64 { 100u64 } }",
+      "layer Tagged: Tag needs { Tick } { fn tag() -> u64 { Tick.now() + 7u64 } }",
+      "fn read() -> u64 needs { Tag } { Tag.tag() }",
+      "test \"held\" { assert provide { Tagged, Fixed } { read() } == 107u64; assert provide { Fixed, Tagged } { read() } == 107u64 }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
+end
