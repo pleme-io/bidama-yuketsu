@@ -1407,3 +1407,38 @@ test "a default is made part by part, and a part with its own rule keeps it"
   )
   assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
 end
+
+test "a list a type lends whole for writing is written in the value that has it"
+  text = unlines(
+    [
+      "struct Held { items: Vec<u64> }",
+      "fn Held.all_mut(mut h: Held) -> [u64] from { h } { let n: u64 = h.items.len(); std.buf.slice_mut(mut h.items, 0u64, n) }",
+      "test \"held\" { let h = Held { items: [1, 2, 3] }; let s = h.all_mut(); s[1] = 9; assert h.items == [1, 9, 3] }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
+end
+
+test "a word a trait gives a type of Blood's own is asked of the type, each time by its own parts"
+  text = unlines(
+    [
+      "namespace std",
+      "pub trait Named { fn named() -> str }",
+      "impl Named for u64 { fn named() -> str { \"u64\" } }",
+      "impl Named for bool { fn named() -> str { \"bool\" } }",
+      "impl<T: Named> Named for Vec<T> { fn named() -> str { \"list of \".concat(T.named()) } }",
+      "test \"held\" { assert Vec<bool>.named() == \"list of bool\"; assert Vec<u64>.named() == \"list of u64\"; assert u64.named() == \"u64\" }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
+end
+
+test "a fraction written with no size is an f64 to a word for any type"
+  text = unlines(
+    [
+      "fn twice<T: std.Add>(x: T) -> T { x + x }",
+      "test \"held\" { assert twice(1.5) == 3.0; assert twice<f32>(1.5) == 3.0f32 }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
+end

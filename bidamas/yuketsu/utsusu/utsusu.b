@@ -18,6 +18,7 @@ PRELUDE = unlines(
     "namespace std",
     "@derive(Ord, Hash)",
     "pub enum Option<T> { None, Some { value: T } }",
+    "@derive(Ord, Hash)",
     "pub enum Result<T, E> { Ok { value: T }, Err { error: E } }",
     "pub enum Ordering { Less, Equal, Greater }",
     "pub struct Overflow { }",
@@ -2572,7 +2573,7 @@ def call(c, env, e, want)
         ty("u64", [])
       ]
     else
-      user_call(c, env, f, e.args, given_types(c, env, e), hoped)
+      user_call(c, env, f, e.args, asked_types(c, env, e, p, f), hoped)
     end
   elsif e.f.k == :variant
     built = construct(c, env, e.f.n, want, e.args, nil)
@@ -2597,6 +2598,29 @@ def call(c, env, e, want)
         f[1].r
       end
     ]
+  end
+end
+
+@doc """
+asked_types: the types a call names: after its own name, or before it where a trait's word is asked of a type.
+"""
+def asked_types(c, env, e, p, f)
+  given = given_types(c, env, e)
+  owner = if e.f.k == :field
+    targs_of(e.f.o)
+  end
+  if length(given) == 0 and
+      owner != nil and
+      length(owner) > 0 and
+      get(tables(c, :fns), f)[:self] != nil
+    t = type_asked(c, env, e, p)
+    if t.nil?
+      given
+    else
+      self_types(c, {word: f, type: t}, given)
+    end
+  else
+    given
   end
 end
 
@@ -3244,7 +3268,16 @@ def user_call(c, env, f0, args, targs, want)
           all[i]
         end
         [
-          unify(d.tparams, self_type(d, d.params[i].type), r[1], v),
+          unify(
+            d.tparams,
+            self_type(d, d.params[i].type),
+            if r[1] != nil and r[1].n == "flit"
+              sized(r[1])
+            else
+              r[1]
+            end,
+            v
+          ),
           append(acc[1], [kept])
         ]
       end
@@ -3610,7 +3643,11 @@ NATIVE = %w[std.Eq std.Default std.Copy std.Clone]
 derives_of: the traits a type derives through a deriver written in Blood, by full name.
 """
 def derives_of(c, target)
-  d = get(tables(c, :types), target)
+  d = if contains?(target, ".") and holds?(c, :types, target)
+    get(tables(c, :types), target)
+  else
+    get(tables(c, :types), target)
+  end
   attrs = if d.nil?
     []
   else
@@ -4403,12 +4440,37 @@ def known_call_plain(c, env, e, p, w, want)
       nil
     )
     if built.nil?
-      refuse("the word `#{p}`")
+      asked_of_type(c, env, e, p, want)
+    else
+      built
     end
-    built
   else
+    asked_of_type(c, env, e, p, want)
+  end
+end
+
+@doc """
+type_asked: the type a call is asked of, where it is written out before the name, as `Vec<u8>` in `Vec<u8>.json_schema()`; nil for any other call.
+"""
+def type_asked(c, env, e, p)
+  if e.f.k == :field
+    typed(c, env, ty(butlast_name(p), value_or(targs_of(e.f.o), []))) rescue nil
+  end
+end
+
+@doc """
+asked_of_type: a call of a word a trait gives a type of Blood's own, asked of the type itself.
+"""
+def asked_of_type(c, env, e, p, want)
+  t = type_asked(c, env, e, p)
+  f = if known?(t)
+    trait_fn(c, t, last(split(p, ".")))
+  end
+  if f.nil?
     refuse("the word `#{p}`")
   end
+  tf = {word: f, type: t}
+  user_call(c, env, f, e.args, self_types(c, tf, targs_types(c, env, e)), want)
 end
 
 def keeps_rule(c, env, p, x)
@@ -4690,11 +4752,71 @@ def box_window?(c, env, e, owner)
 end
 
 @doc """
+shown_whole: the list a type's own method lends for writing, as a place in the value it is asked of; nil where the method lends a part, or is no such method.
+"""
+def shown_whole(c, env, e)
+  if e.f.k == :field and
+      ends_with?(e.f.n, "_mut") and
+      length(e.args) == 0 and
+      place?(env, bare(e.f.o))
+    owner = bare(e.f.o)
+    f = method_fn(c, low(c, env, owner, nil)[1], e.f.n)
+    d = if f != nil
+      get(tables(c, :fns), f)
+    end
+    if d != nil and length(d.params) == 1 and d.ret != nil and d.ret.n == "Vec"
+      at = shown_by_call(first(d.params).name, whole(d.body))
+      if at != nil
+        assoc(at, :o, owner)
+      end
+    end
+  end
+end
+
+def shown_by_call(name, body)
+  made = last_of(body)
+  parts = if made != nil and made.k == :call
+    window_parts({}, made)
+  end
+  if parts != nil and
+      (length(parts) == 1 or length_of?(parts[0], parts[2], body))
+    place_shown(name, parts)
+  end
+end
+
+@doc """
+length_of?: whether the end a slice is cut at is the length of the list it is cut from, said there or in a name before it.
+"""
+def length_of?(list, stop, body)
+  said = if stop.k == :id
+    let = find(
+      body.body,
+      (s) -> s.k == :let and s.pattern.k == :id and s.pattern.n == stop.n
+    )
+    if let != nil
+      let.value
+    end
+  else
+    stop
+  end
+  said != nil and
+    said.k == :call and
+    said.f.k == :field and
+    said.f.n == "len" and
+    plain_path(said.f.o) == plain_path(bare(list))
+end
+
+@doc """
 window_of: a writable slice as a window on its owner. Blood lets one writer hold a value at a time, so a read cuts the owner and a write puts the part back, and no address is needed.
 """
 def window_of(c, env, e)
   said = window_parts(env, e)
-  parts = if said != nil and box_window?(c, env, e, first(said))
+  whole_of = if said.nil? or own_window?(c, env, e, first(said))
+    shown_whole(c, env, e)
+  end
+  parts = if whole_of != nil
+    [whole_of]
+  elsif said != nil and box_window?(c, env, e, first(said))
     [{k: :field, o: bare(first(said)), n: "slot"}]
   elsif said != nil and e.f.n == "values_view_mut"
     [{k: :values, o: bare(first(said))}]
@@ -4817,7 +4939,7 @@ def views_of(c, env, e)
       get(tables(c, :fns), f)
     end
     if d != nil and length(d.params) > 0
-      made_of = last_of(d[:body])
+      made_of = last_of(whole(d[:body]))
       if made_of != nil and made_of.k == :make
         shown = map(
           (f) -> [f[:name], shown_place(first(d.params).name, f)],
@@ -4848,13 +4970,17 @@ def shown_place(name, f)
     window_parts({}, f.e)
   end
   if parts != nil
-    at = bare(first(parts))
-    if at.k == :field and
-        at.o.k == :id and
-        at.o.n == name and
-        (length(parts) == 1 or parts[1].k == :num and starts_zero?(parts[1].s))
-      at
-    end
+    place_shown(name, parts)
+  end
+end
+
+def place_shown(name, parts)
+  at = bare(first(parts))
+  if at.k == :field and
+      at.o.k == :id and
+      at.o.n == name and
+      (length(parts) == 1 or parts[1].k == :num and starts_zero?(parts[1].s))
+    at
   end
 end
 

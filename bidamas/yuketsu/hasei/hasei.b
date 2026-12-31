@@ -8,12 +8,12 @@ use("moji", [:after_first])
 use("retsu", %i[first flat_map last])
 use("seikika", [:bits_float])
 use("tsugiki/haba", %i[bits_of number_bits show_u64])
-use("yuketsu/miyaku", %i[field_of made])
+use("yuketsu/miyaku", %i[code_of_bytes field_of made])
 use("yuketsu/sunpou")
 
 use(
   "yuketsu/utsusu",
-  %i[derived? holds_trait? kept_at resolve_type routine tables ty]
+  %i[derived? holds_trait? kept_at raw_bytes resolve_type routine tables ty]
 )
 
 @doc """
@@ -951,6 +951,12 @@ end
 def default_row(e, t)
   if e.nil?
     case_of("std.meta.Default", "Required", [])
+  elsif e.k == :char
+    case_of(
+      "std.meta.Default",
+      "Literal",
+      [["value", whole_literal(t, code_of_bytes(flat_map(e.bytes, raw_bytes)))]]
+    )
   elsif whole_text(e) != nil
     case_of(
       "std.meta.Default",
@@ -1062,13 +1068,30 @@ def signature(w, trait, m)
 end
 
 @doc """
+attr_owner: the trait whose settings a derive reads: its own, or the one its deriver names.
+"""
+def attr_owner(t, trait)
+  at = if t != nil
+    find(value_or(t[:attrs], []), (a) -> a.name == "deriver")
+  end
+  said = if at != nil
+    find(at.args, (a) -> a.k == :label and a.name == "attr_owner")
+  end
+  if said.nil?
+    trait
+  else
+    path_text(said.e)
+  end
+end
+
+@doc """
 attrs_of: the arguments a type, a field or a variant gives the trait being derived.
 """
 def attrs_of(w, ns, attrs)
   flat_map(
     attrs,
     fn(a)
-      if a.name == w.trait or ends_with?(w.trait, ".#{a.name}")
+      if a.name == w.attrs_of or ends_with?(w.attrs_of, ".#{a.name}")
         map(
           fn(x)
             if x.k == :label
@@ -1141,6 +1164,7 @@ def schema(c, target, trait, uses, constant)
     c:,
     target:,
     trait:,
+    attrs_of: attr_owner(get(tables(c, :traits), trait), trait),
     constant:,
     types: empty(),
     defs: empty(),
