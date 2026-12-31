@@ -242,11 +242,26 @@ def spelled_text(e)
   end
 end
 
+HOMES = {
+  "Shared" => "std.sync",
+  "Atomic" => "std.sync",
+  "Mutex" => "std.sync",
+  "Arena" => "std.mem"
+}
+
 @doc """
 resolve: the full name `name` has among `kind` as seen from `ns`: its own namespace, then each one above, then the whole program, then Blood's prelude; nil when nothing holds it.
 """
 def resolve(c, kind, ns, name)
-  tries = append(map((p) -> "#{p}.#{name}", parents(ns)), [name, "std.#{name}"])
+  home = get(HOMES, first(split(name, ".")))
+  tries = append(
+    map((p) -> "#{p}.#{name}", parents(ns)),
+    if home.nil?
+      [name, "std.#{name}"]
+    else
+      [name, "std.#{name}", "#{home}.#{name}"]
+    end
+  )
   find(tries, (n) -> holds?(c, kind, n))
 end
 
@@ -3229,7 +3244,11 @@ def user_call(c, env, f0, args, targs, want)
     given,
     map(
       fn(i)
-        x = d.params[i].default
+        x = if f == "std.dbg"
+          {k: :num, s: "0"}
+        else
+          d.params[i].default
+        end
         if x.nil?
           refuse("`#{f}` without its argument `#{d.params[i].name}`")
         end

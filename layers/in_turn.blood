@@ -144,6 +144,8 @@ pub fn next_unique_id() -> u64 = @intrinsic("turn_name")
 namespace std.rt
 
 pub fn run_sigterm_take() -> bool { false }
+fn host_put(fd: i32, bytes: [u8]) -> i32 = @intrinsic("host_put")
+pub fn std.rt.diag_write(_site: u64, text: str) { let _ = host_put(2, text.concat("\n").as_bytes()) }
 
 namespace std.sys
 
