@@ -9,7 +9,7 @@ use("retsu", %i[first last rest])
 use("tsugiki/haba", %i[INTS limits narrowed number_bits wrap_neg])
 use("tsugiki/nagare", [:missing])
 use("yuketsu/hon", [:full])
-use("yuketsu/kumu", %i[capital? items])
+use("yuketsu/kumu", %i[capital? items whole])
 use("yuketsu/miyaku", %i[IN_PLACE code_of_bytes knows? seat])
 use("yuketsu/sunpou", %i[room written])
 
@@ -5525,7 +5525,7 @@ def function_in(c, d, outer)
   )
   held = cell_get(c.wraps)
   cell_put(c.wraps, wraps?(d))
-  body = body_of(c, env, d.body, settle(c, d.ns, d.ret, base["#vars"]))
+  body = body_of(c, env, whole(d.body), settle(c, d.ns, d.ret, base["#vars"]))
   cell_put(c.wraps, held)
   ret = settle(c, d.ns, d.ret, base["#vars"])
   ends = map(
@@ -5641,7 +5641,7 @@ def test_body(d)
     end,
     extra
   )
-  body = {k: :block, body: append(tapes, d.body.body)}
+  body = {k: :block, body: append(tapes, whole(d.body).body)}
   if length(d.layers) == 0
     body
   else

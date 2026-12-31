@@ -6,7 +6,7 @@ kumu: Blood tokens as a tree. Every node is a map whose `k` names its kind. Patt
 
 use("kazu", [:min])
 use("retsu", %i[first last])
-use("tsugiki/kura", %i[alive kept])
+use("tsugiki/kura", %i[alive kept_in_part])
 use("yuketsu/yomu", [:tokens])
 
 POWER = {
@@ -1776,7 +1776,43 @@ stored: the items of a Blood file, parsed once for each text.
 """
 def stored(dir, path)
   text = read_file(path)
-  kept(dir, FORM, text, () -> items(text), (x) -> alive(NAMES, x))
+  kept_in_part(
+    dir,
+    FORM,
+    text,
+    () -> items(text),
+    (x) -> alive(NAMES, x),
+    (x) -> map(in_part, x)
+  )
+end
+
+@doc """
+in_part: an item read back with the bodies of its functions left as they were stored. A run calls few of the functions a library has, and `whole` reads a body when one is.
+"""
+def in_part(x)
+  body = x["body"]
+  if x["members"] != nil
+    assoc(
+      alive(NAMES, dissoc(x, "members")),
+      :members,
+      map(in_part, x["members"])
+    )
+  elsif member?(x["k"], %w[fn test]) and body != nil and body["k"] == "block"
+    assoc(alive(NAMES, dissoc(x, "body")), :body, {k: :stored, tree: body})
+  else
+    alive(NAMES, x)
+  end
+end
+
+@doc """
+whole: the body of a function, read from its stored form when it was left in it.
+"""
+def whole(body)
+  if body.k == :stored
+    alive(NAMES, body.tree)
+  else
+    body
+  end
 end
 
 test "a tree comes back as it was"
@@ -1784,11 +1820,28 @@ test "a tree comes back as it was"
     [
       "/// Says hello.",
       "@derive(Show) pub struct P { x: i64 = -1, y: [u8; 4] }",
+      "impl Show for P { fn show(self: P) -> str { \"p\" } }",
+      "service Clock { fn now() -> u64 = \"now\"; }",
+      "test \"t\" { assert true }",
       "fn f<T>(mut a: T, b: |u64| -> str) -> u64 fails E { let c = \"n ${a}\" ; b(1)?; match a { 1 | 2 => { return 3 }, _ if c => 'x' } }"
     ]
   )
   its = items(text)
-  assert alive(NAMES, json_read(json_write(its))) == its
+  raw = json_read(json_write(its))
+  assert alive(NAMES, raw) == its
+  part = map(in_part, raw)
+  assert last(part).body.k == :stored
+  assert map((i) -> filled(i), part) == its
+end
+
+def filled(i)
+  if i[:members] != nil
+    assoc(i, :members, map(filled, i.members))
+  elsif member?(i.k, %i[fn test]) and i[:body] != nil
+    assoc(i, :body, whole(i.body))
+  else
+    i
+  end
 end
 
 test "operators bind as Blood's grammar says"
@@ -1833,8 +1886,8 @@ test "a file is parsed once for its text", {
   dir = temp_dir("kumu")
   path = "#{dir}/a.blood"
   write_file(path, unlines(["fn f() {}"]))
-  assert stored(dir, path) == items(unlines(["fn f() {}"]))
-  assert stored(dir, path) == items(unlines(["fn f() {}"]))
+  assert map(filled, stored(dir, path)) == items(unlines(["fn f() {}"]))
+  assert map(filled, stored(dir, path)) == items(unlines(["fn f() {}"]))
   rm_rf(dir)
 end
 
