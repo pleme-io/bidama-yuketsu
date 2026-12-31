@@ -82,7 +82,7 @@ use(
   ]
 )
 
-use("tsugiki/namamoji", %i[broken_at raw_bytes raw_joined raw_text])
+use("tsugiki/namamoji", %i[broken_at mended raw_bytes raw_joined raw_text])
 
 use("yuketsu/yomu", [:code_text])
 
@@ -758,13 +758,28 @@ def as_bytes(x)
 end
 
 def as_text(xs)
+  if string?(xs)
+    return xs
+  end
+  if bytes_text(xs).nil?
+    fail_with(made("std.Malformed", nil, 0, ["at"], [broken_at(xs, 0)]))
+  end
+  raw_text(xs)
+end
+
+@doc """
+loose_text: bytes a program says are text, unasked: ones that are not UTF-8 need a run whose text may hold any byte.
+
+    loose_text([104, 105]) #=> "hi"
+"""
+def loose_text(xs)
   t = if string?(xs)
     xs
   else
     raw_text(xs)
   end
   if t.nil?
-    fail_with(made("std.Malformed", nil, 0, ["at"], [broken_at(xs, 0)]))
+    missing("a text that is not UTF-8, without `at.text: bytes`")
   end
   t
 end
@@ -858,7 +873,7 @@ def text_word(name, s, args)
   elsif name == "cmp"
     ordered(s, a)
   elsif name == "chars"
-    map((ch) -> code_of_bytes(text_bytes(ch)), chars(s))
+    map((ch) -> code_of_bytes(text_bytes(ch)), chars(mended(s)))
   elsif name == "bytes" or name == "as_bytes" or name == "to_vec"
     raw_bytes(s)
   elsif name == "replace"
@@ -868,9 +883,9 @@ def text_word(name, s, args)
       replace(s, a, args[1])
     end
   elsif name == "to_upper"
-    upcase(s)
+    upcase(mended(s))
   elsif name == "to_lower"
-    downcase(s)
+    downcase(mended(s))
   elsif member?(name, %w[clone to_owned to_str as_str view_of])
     s
   else
@@ -1599,9 +1614,9 @@ def intrinsic(name, ts, xs)
   elsif name == "buf_new"
     []
   elsif name == "str_from_utf8_unchecked"
-    as_text(a)
+    loose_text(a)
   elsif name == "buf_into_str_unchecked"
-    as_text(take(b, a))
+    loose_text(take(b, a))
   elsif name == "slice_swap" or name == "buf_swap"
     cell_put(a, list_edit("swap", cell_get(a), [b, xs[2]])[0])
     nil
@@ -2018,7 +2033,7 @@ end
 def filter_text(text, f)
   out = cell([])
   f(raw_bytes(text), out)
-  as_text(cell_get(out))
+  loose_text(cell_get(out))
 end
 
 def each_line(xs, out, f)

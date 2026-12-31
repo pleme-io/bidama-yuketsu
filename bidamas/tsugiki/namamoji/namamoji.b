@@ -140,6 +140,57 @@ def broken_at(bs, i)
   end
 end
 
+def tail_end(bs, at, stop)
+  if at < stop and at < length(bs) and bit_and(bs[at], 192) == 128
+    tail_end(bs, at + 1, stop)
+  else
+    at
+  end
+end
+
+def mended_from(bs, at, acc)
+  if at >= length(bs)
+    return join(reverse(acc), "")
+  end
+  stop = tail_end(bs, at + 1, at + length_at(bs[at]))
+  ch = bytes_text(map((i) -> bs[at + i], range(stop - at)))
+  mended_from(
+    bs,
+    stop,
+    cons(
+      if ch.nil?
+        MARK
+      else
+        ch
+      end,
+      acc
+    )
+  )
+end
+
+MARK = bytes_text([239, 191, 189])
+
+@doc """
+mended: a text with the mark for a broken character, U+FFFD, in place of each run of stray bytes that starts one.
+
+    mended("é") #=> "é"
+"""
+def mended(s)
+  if cell_get(CARRIED) and any?(carrier?, chars(s))
+    mended_from(raw_bytes(s), 0, [])
+  else
+    s
+  end
+end
+
+test "a mended text has one mark for each broken character"
+  assert mended_from([97, 226, 130, 98], 0, []) == "a#{MARK}b"
+  assert mended_from([128, 128], 0, []) == "#{MARK}#{MARK}"
+  assert mended_from(text_bytes("aé€😀"), 0, []) == "aé€😀"
+  assert mended_from([], 0, []) == ""
+  assert carrying(() -> mended(raw_text([240, 159]))) == MARK
+end
+
 test "a broken text says where: a stray byte, a cut character, a surrogate"
   assert broken_at([], 0).nil?
   assert broken_at(text_bytes("aé€😀"), 0).nil?
