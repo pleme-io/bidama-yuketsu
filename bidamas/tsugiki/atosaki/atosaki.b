@@ -15,18 +15,33 @@ end
 entered: a new frame on top: `of` is what the guest says of the call, `line` where it starts.
 """
 def entered(s, of, line)
+  f = standing(s, of, cell(line))
+  again_in(s, f)
+end
+
+@doc """
+standing: a frame that is on no stack yet, for a body that starts later; its line is what `at` holds.
+"""
+def standing(s, of, at)
   id = cell_get(s.count) + 1
   cell_put(s.count, id)
-  f = {id:, of:, at: cell(line), back: cell(cell_get(s.now))}
-  cell_put(s.now, f)
-  f
+  {id:, of:, at:, back: cell(nil), deep: cell(0)}
 end
 
 @doc """
 again_in: a frame that was left goes on, called from where the program is now.
 """
 def again_in(s, f)
-  cell_put(f.back, cell_get(s.now))
+  b = cell_get(s.now)
+  cell_put(f.back, b)
+  cell_put(
+    f.deep,
+    if b.nil?
+      1
+    else
+      cell_get(b.deep) + 1
+    end
+  )
   cell_put(s.now, f)
   f
 end
@@ -47,6 +62,21 @@ now: the frame on top, nil when the program is in none.
 """
 def now(s)
   cell_get(s.now)
+end
+
+@doc """
+back_to: the stack as it was when `f` was on top, for a fault that is caught and forgotten.
+"""
+def back_to(s, f)
+  cell_put(s.now, f)
+  nil
+end
+
+@doc """
+deep: how many calls a frame has under it, itself counted.
+"""
+def deep(f)
+  cell_get(f.deep)
 end
 
 @doc """
@@ -95,6 +125,7 @@ test "a frame that is left gives back the one before"
   a = entered(s, "a", 1)
   entered(s, "b", 5)
   assert over(s, 1).of == "a"
+  assert deep(now(s)) == 2
   assert over(s, 2).nil?
   left(s)
   assert now(s).of == a.of
@@ -113,6 +144,8 @@ test "the way a fault came is read once, and the stack is whole again"
   assert now(s).of == "a"
   assert map((r) -> r.of, came_by(s, nil)) == ["a"]
   assert came_by(s, nil) == []
+  back_to(s, a)
+  assert deep(now(s)) == 1
 end
 
 test "a frame that goes on again is called from where the program is"
