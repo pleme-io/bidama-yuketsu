@@ -17,7 +17,7 @@ use("tsugiki/yado", %i[given host_word])
 use("umu", %i[from_nil value_or])
 use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index packed shelf value_or_none])
-use("yuketsu/jiban", %i[cleared grounded system_word])
+use("yuketsu/jiban", %i[cleared grounded system_word through_lent])
 
 use(
   "yuketsu/junban",
@@ -144,7 +144,7 @@ def word_of(p, n)
         args,
         spare,
         if string?(base)
-          own or c_word(base)
+          own or on_lent(c_word(base))
         else
           base or own
         end
@@ -157,6 +157,12 @@ def word_of(p, n)
     (*xs) -> named_break(n, () -> f(*xs))
   else
     f
+  end
+end
+
+def on_lent(f)
+  if f != nil
+    (*xs) -> through_lent(xs, () -> f(*xs))
   end
 end
 
@@ -1006,6 +1012,21 @@ test "a refined type's own name stops at a value that breaks its rule, and `chec
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
     [[:pass, ""], [:fail, "guest_assert: requires Pct"], [:pass, ""]]
+end
+
+test "a trait's function finds its type inside the type of an argument, or of what is asked for"
+  text = join_lines(
+    [
+      "pub trait Bulk { fn some(_x: Vec<Self>) -> bool { false }  fn none() -> Option<Vec<Self>> { .None } }",
+      "impl Bulk for u8 { fn some(_x: Vec<u8>) -> bool { true }  fn none() -> Option<Vec<u8>> { .Some([7u8]) } }",
+      "impl Bulk for u16 {}",
+      "test \"u8\" { let xs: Vec<u8> = [1u8]; assert Bulk.some(xs) }",
+      "test \"u16\" { let xs: Vec<u16> = [1u16]; assert !Bulk.some(xs) }",
+      "test \"asked\" { let a: Option<Vec<u8>> = Bulk.none(); assert a is .Some(_); let b: Option<Vec<u16>> = Bulk.none(); assert b is .None }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""], [:pass, ""]]
 end
 
 test "`??` answers for the call at its left, not for a failure in that call's arguments"

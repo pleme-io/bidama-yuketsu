@@ -1940,6 +1940,7 @@ def words()
     "each-of" => each_of,
     "edited" => edited,
     "after" => after,
+    "place" => (read, write) -> {read:, write:},
     "deferred" => deferred,
     "defer-step" => defer_step,
     "assert-true" => assert_true,

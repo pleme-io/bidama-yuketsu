@@ -6,10 +6,10 @@ madoguchi (窓口, the counter where calls arrive): the C library by its own nam
 
 use("hizuke", [:rfc3339_of_ms])
 use("kazu", %i[abs max min sum])
-use("moji", %i[after_first before_first pad_left])
-use("retsu", [:first])
+use("moji", %i[after_first before_first before_last pad_left])
+use("retsu", %i[first take_while])
 use("tsugiki/haken")
-use("tsugiki/kiokuiki", [:run_to_zero])
+use("tsugiki/kiokuiki", %i[given poked run_to_zero])
 use("tsugiki/mihari")
 use("tsugiki/nagare", %i[exit_with fail_with missing trap])
 
@@ -51,7 +51,11 @@ use(
   ]
 )
 
-use("yuketsu/jiban", %i[address_of text_at text_put])
+use(
+  "yuketsu/jiban",
+  %i[address_of ground number_at number_put text_at text_from text_put]
+)
+
 use("yuketsu/junban", %i[pump waited waited_outside])
 use("yuketsu/miyaku", %i[NONE made some_of])
 use("yuketsu/sanbashi")
@@ -163,7 +167,7 @@ def failure_kept()
   if cell_get(FAILURE_AT).nil?
     cell_put(FAILURE_AT, text_put("0000"))
   end
-  yuketsu::jiban::number_put(cell_get(FAILURE_AT), 4, cell_get(LAST_FAILURE))
+  number_put(cell_get(FAILURE_AT), 4, cell_get(LAST_FAILURE))
   some_of(cell_get(FAILURE_AT))
 end
 
@@ -575,6 +579,131 @@ def file_word(name)
 end
 
 @doc """
+WHERE_IT_IS: Darwin's `F_GETPATH`: the whole path of an open file, with no link in it, put in memory as a C string.
+"""
+WHERE_IT_IS = 50
+
+def told_where(h, at)
+  if h.nil? or h.path == ""
+    c_failed(9)
+  end
+  path = exec_capture("realpath", h.path).stdout
+  poked(ground, at, append(text_bytes(trim_line(path)), [0]))
+  0
+end
+
+@doc """
+ROOM_KEPT: Darwin's `F_PREALLOCATE`. It keeps room on the disk and changes neither the file nor its length, so here it only says how much it kept.
+"""
+ROOM_KEPT = 42
+
+@doc """
+RANGE_HELD, RANGE_ASKED: Darwin's `F_OFD_SETLK` and `F_OFD_GETLK`: a lock on a part of a file, held by the open file and not by the program.
+"""
+RANGE_HELD = 90
+
+RANGE_ASKED = 92
+READING = 1
+LEFT = 2
+WRITING = 3
+RANGES = cell([])
+NO_LAST = 9_223_372_036_854_775_807
+
+@doc """
+ranged: `struct flock` in memory taken as a lock, let go, or asked about. A lock goes when its number is shut.
+"""
+def ranged(fd, ask, at)
+  [from, size, rest_of] = map((i) -> number_at(at + 8 * i, 8), range(3))
+  kind = bit_and(shift_right_logical(rest_of, 32), 65535)
+  to = if size == 0
+    NO_LAST
+  else
+    from + size
+  end
+  can = allowed(fd)[1]
+  if held(fd).nil? or
+      not ask and
+        (
+          kind == READING and bit_and(can, 1) == 0 or
+          kind == WRITING and bit_and(can, 2) == 0
+        )
+    c_failed(9)
+  end
+  inode = file_status(held(fd).path).inode
+  live = filter((l) -> held(l.fd) != nil, cell_get(RANGES))
+  other = find(
+    live,
+    fn(l)
+      kind != LEFT and
+        l.fd != fd and
+        l.inode == inode and
+        l.from < to and
+        from < l.to and
+        (kind == WRITING or l.kind == WRITING)
+    end
+  )
+  if ask and other != nil
+    number_put(at, 8, other.from)
+    number_put(
+      at + 8,
+      8,
+      if other.to == NO_LAST
+        0
+      else
+        other.to - other.from
+      end
+    )
+    number_put(at + 16, 8, shift_left(other.kind, 32) + 4_294_967_295)
+  elsif ask
+    number_put(at + 20, 2, LEFT)
+  elsif other != nil
+    c_failed(EAGAIN)
+  else
+    [
+      own,
+      others
+    ] = [
+      filter((l) -> l.fd == fd and l.inode == inode, live),
+      filter((l) -> l.fd != fd or l.inode != inode, live)
+    ]
+    taken_now = if kind == LEFT
+      []
+    else
+      [{fd:, inode:, kind:, from:, to:}]
+    end
+    cell_put(
+      RANGES,
+      append(
+        others,
+        retsu::flat_map(own, (l) -> outside(l, from, to)),
+        taken_now
+      )
+    )
+  end
+  0
+end
+
+@doc """
+outside: what is left of a lock when a part of it is taken away: none, one or two.
+
+    map((l) -> [l.from, l.to], outside({from: 0, to: 9}, 3, 5)) #=> [[0, 3], [5, 9]]
+"""
+def outside(l, from, to)
+  filter(
+    (p) -> p.from < p.to,
+    [assoc(l, :to, min(l.to, from)), assoc(l, :from, max(l.from, to))]
+  )
+end
+
+def trim_line(text)
+  if ends_with?(text, line_break)
+    before_last(text, line_break)
+  else
+    text
+  end
+end
+
+@doc """
 locked_whole: `flock`: one number holds a file alone, or many share it. A lock goes when its number is shut.
 """
 def locked_whole(fd, how)
@@ -632,6 +761,13 @@ def managed(fd, ask, arg)
     0
   elsif member?(ask, [51, 85])
     0
+  elsif ask == WHERE_IT_IS
+    told_where(h, arg)
+  elsif ask == ROOM_KEPT
+    number_put(arg + 24, 8, number_at(arg + 16, 8))
+    0
+  elsif member?(ask, [RANGE_HELD, RANGE_ASKED])
+    ranged(fd, ask == RANGE_ASKED, arg)
   elsif ask == 3
     can = allowed(fd)[1]
     bit_or(
@@ -1246,8 +1382,8 @@ def socket_word(name)
           rows,
           fn(i)
             bytes_there(
-              yuketsu::jiban::number_at(at + 16 * i, 8),
-              yuketsu::jiban::number_at(at + 16 * i + 8, 8)
+              number_at(at + 16 * i, 8),
+              number_at(at + 16 * i + 8, 8)
             )
           end
         ),
@@ -1329,7 +1465,7 @@ def socket_word(name)
 end
 
 def bytes_there(at, n)
-  map((i) -> yuketsu::jiban::number_at(at + i, 1), range(n))
+  map((i) -> number_at(at + i, 1), range(n))
 end
 
 @doc """
@@ -1619,10 +1755,7 @@ def machine_word(name)
     (p) -> yuketsu::jiban::room_back(c_address(p))
   elsif name == "memset"
     fn(at, byte, n)
-      map(
-        (i) -> yuketsu::jiban::number_put(at.p[0] + i, 1, byte % 256),
-        range(count_of(n))
-      )
+      map((i) -> number_put(at.p[0] + i, 1, byte % 256), range(count_of(n)))
       at.p[0]
     end
   elsif name == "strerror"
@@ -1692,6 +1825,8 @@ def c_text(v)
     v
   elsif map?(v)
     c_text(v.p[0])
+  elsif list?(v)
+    text_from(take_while((b) -> b != 0, v))
   else
     text_at(v)
   end
@@ -1728,7 +1863,7 @@ end
 def found_byte(at, byte, n)
   if n <= 0
     NONE
-  elsif yuketsu::jiban::number_at(at, 1) == byte
+  elsif number_at(at, 1) == byte
     some_of(at)
   else
     found_byte(at + 1, byte, n - 1)
@@ -1741,7 +1876,7 @@ def c_length(v)
   elsif map?(v)
     c_length(v.p[0])
   else
-    length(run_to_zero(yuketsu::jiban::ground, v))
+    length(run_to_zero(ground, v))
   end
 end
 
@@ -1801,7 +1936,7 @@ SELF_HERE = cell(SELF)
 copied: C's `fork`, for a `let` whose value asks for it. `rest` is the rest of the block as a function of that value. It runs first as the copy, where `fork` answered 0, on a state of its own that `kept` puts back, and then here, where `fork` answered the copy's number.
 """
 def copied(value, rest, kept)
-  mem = yuketsu::jiban::ground
+  mem = ground
   back = kept()
   pid = tsugiki::nagare::after(
     fn()
@@ -2203,6 +2338,71 @@ test "poll says which numbers are ready", {
   assert c_word("poll")(out, 1, -1) == 1
 end
 
+test "an open file says its whole path with no link in it, and room kept changes no length", {
+  kind: :integration,
+  allow: %i[entropy filesystem process]
+}
+  dir = temp_dir("madoguchi-where")
+  write_file("#{dir}/f", "abc")
+  c_word("symlink")("f", "#{dir}/l")
+  ask = c_word("fcntl")
+  fd = opened("#{dir}/l", ["reads"])[1]
+  at = given(ground, 1024)
+  assert ask(fd, WHERE_IT_IS, at) == 0
+  assert text_at(at) == trim_line(exec_capture("realpath", "#{dir}/f").stdout)
+  assert refusal(() -> ask(9999, WHERE_IT_IS, at)) == 9
+  number_put(at + 16, 8, 500)
+  assert ask(fd, ROOM_KEPT, at) == 0
+  assert number_at(at + 24, 8) == 500
+  assert file_size("#{dir}/f") == 3
+  rm_rf(dir)
+end
+
+test "a part of a file is locked by one number, asked about, and let go in part", {
+  kind: :integration,
+  allow: %i[entropy filesystem]
+}
+  dir = temp_dir("madoguchi-range")
+  write_file("#{dir}/f", "abc")
+  [
+    a,
+    b,
+    r
+  ] = [
+    opened("#{dir}/f", %w[reads writes])[1],
+    opened("#{dir}/f", %w[reads writes])[1],
+    opened("#{dir}/f", ["reads"])[1]
+  ]
+  at = given(ground, 24)
+  asked = fn(fd, ask, kind, from, size)
+    number_put(at, 8, from)
+    number_put(at + 8, 8, size)
+    number_put(at + 16, 8, shift_left(kind, 32))
+    c_word("fcntl")(fd, ask, at)
+    [number_at(at + 20, 2), number_at(at, 8), number_at(at + 8, 8)]
+  end
+  says = (fd, kind, from, size) -> asked(fd, RANGE_ASKED, kind, from, size)
+  sets = (fd, kind, from, size) -> asked(fd, RANGE_HELD, kind, from, size)
+  sets(a, WRITING, 10, 10)
+  assert says(b, READING, 0, 11) == [WRITING, 10, 10]
+  assert says(b, WRITING, 0, 10)[0] == LEFT
+  assert says(b, WRITING, 20, 0)[0] == LEFT
+  assert says(a, WRITING, 0, 0)[0] == LEFT
+  assert refusal(() -> sets(b, WRITING, 19, 1)) == EAGAIN
+  sets(a, LEFT, 12, 3)
+  assert sets(b, WRITING, 12, 3)[0] == WRITING
+  assert says(b, READING, 11, 1) == [WRITING, 10, 2]
+  assert says(b, READING, 15, 9) == [WRITING, 15, 5]
+  sets(a, READING, 100, 0)
+  assert sets(r, READING, 100, 5)[0] == READING
+  assert says(b, WRITING, 200, 1) == [READING, 100, 0]
+  assert refusal(() -> sets(r, WRITING, 300, 1)) == 9
+  shut(a)
+  shut(r)
+  assert says(b, WRITING, 0, 0)[0] == LEFT
+  rm_rf(dir)
+end
+
 test "a signal held back waits until it is let through", {
   kind: :integration,
   allow: [:network]
@@ -2433,7 +2633,7 @@ test "joined sockets take two buffers from memory and a file's bytes, and the la
   assert c_word("close")(ends[1]) == 0
   assert c_word("-sendfile")(file, ends[0], 0, size, 0, 0) == -1
   place = c_word("=Ptr=-__error")().p[0].p[0]
-  assert yuketsu::jiban::number_at(place, 4) == 32
+  assert number_at(place, 4) == 32
   fcntl = c_word("fcntl")
   assert fcntl(ends[0], 1, 0) == 1
   assert fcntl(ends[0], 2, 0) == 0

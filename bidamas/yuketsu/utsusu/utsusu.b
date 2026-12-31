@@ -2495,12 +2495,14 @@ def static_fn(c, env, e, p, want)
     trait = get(tables(c, :traits), resolve(c, :traits, ns_of(env), owner))
     m = find(trait.members, (x) -> x.name == name)
     at = if m != nil and m.k == :fn
-      find(range(length(m.params)), (i) -> m.params[i].type.n == "Self")
+      find(range(length(m.params)), (i) -> tells_self?(m.params[i].type))
     end
     if length(value_or(e[:targs], [])) > 0
       typed(c, env, first(e.targs))
     elsif at != nil and at < length(e.args)
-      low(c, env, bare(e.args[at]), nil)[1]
+      self_in(m.params[at].type, low(c, env, bare(e.args[at]), nil)[1])
+    elsif m != nil and m.k == :fn and tells_self?(m.ret)
+      self_in(m.ret, either(want, e[:asked]))
     elsif m.nil? and length(e.args) > 0
       low(c, env, bare(first(e.args)), nil)[1]
     else
@@ -2537,6 +2539,26 @@ def value_or(x, other)
     other
   else
     x
+  end
+end
+
+@doc """
+tells_self?: whether a written type names the type a trait is for, as itself or inside another.
+"""
+def tells_self?(t)
+  t != nil and (t.n == "Self" or any?(tells_self?, value_or(t[:a], [])))
+end
+
+@doc """
+self_in: the type that stands where `Self` is written, once the whole type is known; nil when the two are not alike.
+
+    self_in({n: "buf", a: [{n: "Self", a: []}]}, {n: "buf", a: [{n: "u8", a: []}]}).n #=> "u8"
+"""
+def self_in(written, t)
+  if written.n == "Self"
+    t
+  elsif t != nil
+    unify(["Self"], written, t, {})["Self"]
   end
 end
 
@@ -2818,6 +2840,38 @@ def fails?(d)
   any?((k) -> k.kind == "fails", value_or(d[:checks], []))
 end
 
+@doc """
+gives_out?: whether a call asks where a list lies so that others may write there: the address stays tied to the place the list is in, after the call as well.
+"""
+def gives_out?(c, env, d, args)
+  d.body != nil and
+    d.body.k == :intrinsic and
+    d.body.name == "rt_slice_ptr" and
+    place?(env, bare(first(args))) and
+    (
+      first(d.params).mode == "mut" or
+      first(args).k == :mut or
+      bare(first(args)).k == :call and
+        window_of(c, env, bare(first(args))) != nil
+    )
+end
+
+@doc """
+place_of: a place as the two functions that read it and write it.
+"""
+def place_of(c, env, e)
+  v = fresh(c, "v")
+  call_rt(
+    "place",
+    [thunk(low(c, env, e, nil)[0]), fun_of([v], put_place(c, env, e, v))]
+  )
+end
+
+@doc """
+OF_ITEMS: the intrinsics that lay a list in memory or read one back, which must be told the type of its items.
+"""
+OF_ITEMS = %w[rt_slice_ptr rt_slice_from_parts rt_buf_from_parts]
+
 def intrinsic_call(name, ts, xs)
   bits = if length(ts) > 1
     get({"u8" => 8, "u16" => 16, "u32" => 32}, ts[1])
@@ -2942,32 +2996,41 @@ def user_call(c, env, f0, args, targs, want)
   vars = settled[0]
   wants = map((q) -> settle(c, d.ns, q.type, vars), d.params)
   ret = settle(c, d.ns, d.ret, vars)
-  form = passed(
-    c,
-    env,
-    settled[1],
-    wants,
-    map((q) -> q.mode, d.params),
-    fn(xs)
-      if d.body != nil and d.body.k == :intrinsic
-        vector = starts_with?(d.body.name, "simd_") or
-          starts_with?(d.body.name, "type_id") or
-          starts_with?(d.body.name, "rotate_") and first(wants).n == "simd"
-        spell = if vector
-          type_text
+  form = if gives_out?(c, env, d, settled[1])
+    intrinsic_call(
+      d.body.name,
+      [type_text(ret), type_text(first(wants))],
+      [place_of(c, env, bare(first(settled[1])))]
+    )
+  else
+    passed(
+      c,
+      env,
+      settled[1],
+      wants,
+      map((q) -> q.mode, d.params),
+      fn(xs)
+        if d.body != nil and d.body.k == :intrinsic
+          whole = starts_with?(d.body.name, "simd_") or
+            starts_with?(d.body.name, "type_id") or
+            member?(d.body.name, OF_ITEMS) or
+            starts_with?(d.body.name, "rotate_") and first(wants).n == "simd"
+          spell = if whole
+            type_text
+          else
+            type_name
+          end
+          ts = append(
+            [spell(ret)],
+            map(spell, append(wants, map((q) -> get(vars, q), d.tparams)))
+          )
+          intrinsic_call(d.body.name, ts, xs)
         else
-          type_name
+          cons(wanted_at(c, f, vars), xs)
         end
-        ts = append(
-          [spell(ret)],
-          map(spell, append(wants, map((q) -> get(vars, q), d.tparams)))
-        )
-        intrinsic_call(d.body.name, ts, xs)
-      else
-        cons(wanted_at(c, f, vars), xs)
       end
-    end
-  )
+    )
+  end
   cell_put(c.fallible, fails?(d))
   note_fails(c, d, vars)
   [form, ret]

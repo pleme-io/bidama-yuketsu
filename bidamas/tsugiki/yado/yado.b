@@ -41,9 +41,27 @@ def host_word(name, xs)
   f(*xs)
 end
 
+@doc """
+absent: why a path is not there: a name above it is no folder, or nothing has the name.
+
+    absent("/nowhere/at/all") #=> NOT_FOUND
+"""
+def absent(path)
+  above = folder(path)
+  if is_dir?(above)
+    NOT_FOUND
+  elsif path_exists(above)
+    NOT_DIR
+  elsif above == path or above == "."
+    NOT_FOUND
+  else
+    absent(above)
+  end
+end
+
 def guarded(path, f)
   if not path_exists(path)
-    [NOT_FOUND, nil]
+    [absent(path), nil]
   else
     f() rescue [IO_FAULT, nil]
   end
@@ -53,7 +71,7 @@ def whole(path)
   if is_dir?(path)
     [IS_DIR, []]
   elsif not path_exists(path)
-    [NOT_FOUND, []]
+    [absent(path), []]
   else
     [0, read_bytes(path)] rescue [13, []]
   end
@@ -63,7 +81,7 @@ def put_whole(path, bytes)
   if is_dir?(path)
     IS_DIR
   elsif not is_dir?(folder(path))
-    NOT_FOUND
+    absent(path)
   else
     begin
       write_bytes(path, bytes)
@@ -88,7 +106,7 @@ status_of: a file as numbers: the error, 0 for a file or 1 for a directory, its 
 """
 def status_of(path)
   if not path_exists(path)
-    [NOT_FOUND, 0, 0, 0]
+    [absent(path), 0, 0, 0]
   elsif is_dir?(path)
     [0, 1, 0, file_mtime_ms(path) * 1_000_000]
   else
@@ -135,7 +153,7 @@ def opened(path, can)
       (member?("writes", can) or member?("makes", can))
     [IS_DIR, 0]
   elsif not there and not member?("makes", can)
-    [NOT_FOUND, 0]
+    [absent(path), 0]
   else
     why = if not there or member?("empties", can)
       put_whole(path, [])
@@ -983,7 +1001,7 @@ end
 
 def gone(path)
   if not path_exists(path)
-    NOT_FOUND
+    absent(path)
   elsif is_dir?(path) and length(ls(path)) > 0
     NOT_EMPTY
   else
@@ -996,7 +1014,7 @@ def folder_made(path)
   if path_exists(path)
     EXISTS
   elsif not is_dir?(folder(path))
-    NOT_FOUND
+    absent(path)
   else
     mkdir(path)
     0
@@ -1023,7 +1041,7 @@ end
 
 def names_in(path)
   if not path_exists(path)
-    [NOT_FOUND, []]
+    [absent(path), []]
   elsif not is_dir?(path)
     [NOT_DIR, []]
   else
@@ -1393,6 +1411,20 @@ end
 
 test "a way to open a file is known by its name"
   assert HOWS["ReadWriteCreateTrunc"] == %w[reads writes makes empties]
+end
+
+test "a name below a file is refused as a file that is no folder"
+  dir = temp_dir("yado-below")
+  write_file("#{dir}/f", "x")
+  below = "#{dir}/f/a/b"
+  assert absent(below) == NOT_DIR
+  assert absent("#{dir}/a/b") == NOT_FOUND
+  assert opened(below, ["reads"]) == [NOT_DIR, 0]
+  assert opened(below, %w[writes makes]) == [NOT_DIR, 0]
+  assert whole(below) == [NOT_DIR, []]
+  assert folder_made(below) == NOT_DIR
+  assert first(status_of(below)) == NOT_DIR
+  rm_rf(dir)
 end
 
 test "a directory refuses what only a file does"

@@ -14,10 +14,10 @@ use(
   %i[freed fresh given lent moved order peek peeked poke poked run_to_zero]
 )
 
-use("tsugiki/nagare", %i[missing trap])
+use("tsugiki/nagare", %i[after missing trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
 
-use("tsugiki/yado", [:variables])
+use("tsugiki/yado", %i[allowed held read_from variables])
 use("yuketsu/junban", %i[LOOKS looked pump waited])
 use("yuketsu/miyaku", %i[IN_PLACE inside made merged])
 
@@ -40,6 +40,23 @@ ARENA_ROOM = 1_073_741_824
 GROUND = cell(nil)
 SCOPES = cell({})
 TIMED_OUT = 60
+BAD_FILE = 9
+DENIED = 13
+NO_DEVICE = 19
+INVALID = 22
+SHARED = 1
+TO_WRITE = 2
+
+@doc """
+FAILED: what `mmap` answers when it maps nothing: every bit set, which a `u64` here holds as -1.
+"""
+FAILED = -1
+
+@doc """
+LAST_ERROR: the error the last system word of the runtime left behind, which the guest reads at the address `darwin_error` gives.
+"""
+LAST_ERROR = cell(TIMED_OUT)
+
 NO_LIMIT = 9_223_372_036_854_775_807
 
 @doc """
@@ -60,6 +77,7 @@ cleared: the memory of this run given back, so that the next read of it starts f
 """
 def cleared()
   cell_put(GROUND, nil)
+  cell_put(GIVEN_OUT, [])
   cell_put(SCOPES, {})
 end
 
@@ -195,6 +213,57 @@ def address_of(a, items)
   end
 end
 
+@doc """
+GIVEN_OUT: the lists a guest gave the address of to have them changed: where the copy lies, the type of its items, and the place the list is in.
+"""
+GIVEN_OUT = cell([])
+
+@doc """
+STILL_GOOD: how many such addresses stay good. An older one is freed, so that a word told it stops by name.
+"""
+STILL_GOOD = 64
+
+@doc """
+given_out: the address of a list lent to be changed. The list and its copy in memory are kept the same around each word that is told the address, see `through_lent`.
+"""
+def given_out(t, a)
+  xs = (a.read)()
+  at = laid(t, xs)
+  size = width_of(t) * length(xs)
+  all = cons({at:, size:, t:, list: a}, cell_get(GIVEN_OUT))
+  map((g) -> freed(ground, g.at), drop(STILL_GOOD, all))
+  cell_put(GIVEN_OUT, take(STILL_GOOD, all))
+  at
+end
+
+@doc """
+through_lent: what a word answers when one of its arguments is an address in a list that was given out: memory gets the list as it is now, and the list gets what the word wrote.
+
+    through_lent([1], () -> 2) #=> 2
+"""
+def through_lent(args, f)
+  told = filter(
+    (g) -> any?((x) -> integer?(x) and x >= g.at and x < g.at + g.size, args),
+    cell_get(GIVEN_OUT)
+  )
+  if told == []
+    f()
+  else
+    map((g) -> all_put(g, (g.list.read)()), told)
+    after(f, () -> map((g) -> (g.list.write)(all_read(g)), told))
+  end
+end
+
+def all_put(g, xs)
+  n = width_of(g.t)
+  map((i) -> write_at(g.t, g.at + n * i, xs[i]), range(length(xs)))
+end
+
+def all_read(g)
+  n = width_of(g.t)
+  map((i) -> read_at(g.t, g.at + n * i), range(g.size / n))
+end
+
 def header(xs)
   [laid("u8", xs), length(xs), length(xs)]
 end
@@ -271,6 +340,44 @@ def trap_name(kind)
 end
 
 @doc """
+mapped: new pages, empty or with the bytes of an open file from a place on. A guest gets a copy of the file, which is what a private map may be; a shared one, whose changes others would see, is refused by name.
+"""
+def mapped(size, prot, flags, fd, off)
+  if fd < 0
+    tsugiki::kiokuiki::given_on(ground, size, PAGE)
+  else
+    code = unmappable(size, prot, flags, fd, off)
+    if code == 0 and bit_and(flags, SHARED) != 0
+      missing("a file mapped to be shared")
+    elsif code == 0
+      at = tsugiki::kiokuiki::given_on(ground, size, PAGE)
+      poked(ground, at, read_from(fd, off, size)[1])
+      at
+    else
+      cell_put(LAST_ERROR, code)
+      FAILED
+    end
+  end
+end
+
+def unmappable(size, prot, flags, fd, off)
+  h = held(fd)
+  can = allowed(fd)[1]
+  writes = bit_and(flags, SHARED) != 0 and bit_and(prot, TO_WRITE) != 0
+  if h.nil?
+    BAD_FILE
+  elsif size <= 0 or off < 0 or off % PAGE != 0
+    INVALID
+  elsif bit_and(can, 1) == 0 or writes and bit_and(can, 2) == 0
+    DENIED
+  elsif h.path == "" or is_dir?(h.path)
+    NO_DEVICE
+  else
+    0
+  end
+end
+
+@doc """
 system_word: what the system answers about memory, as `[f]`, or nil when it is another matter: pages come from the one memory, and an optional symbol is one that is not there.
 """
 def system_word(service, op)
@@ -292,7 +399,7 @@ def system_word(service, op)
   elsif op == "darwin_error"
     fn()
       at = given(ground, 16)
-      poke(ground, at, 4, TIMED_OUT)
+      poke(ground, at, 4, cell_get(LAST_ERROR))
       made(
         "std.Option",
         "Some",
@@ -308,13 +415,12 @@ def system_word(service, op)
       if waited(() -> peek(ground, at, size) != held, ns)
         0
       else
+        cell_put(LAST_ERROR, TIMED_OUT)
         -1
       end
     end
   elsif op == "mmap"
-    fn(_hint, size, _prot, _flags, _fd, _off)
-      tsugiki::kiokuiki::given_on(ground, size, PAGE)
-    end
+    (_hint, size, prot, flags, fd, off) -> mapped(size, prot, flags, fd, off)
   elsif op == "munmap"
     fn(at, size)
       if get(cell_get(ground).sizes, at) == size
@@ -361,7 +467,20 @@ end
 text_at: the text of a C string that starts at an address, up to its zero; nil when its bytes are not UTF-8.
 """
 def text_at(addr)
-  bytes_text(run_to_zero(ground, addr))
+  raw_text(run_to_zero(ground, addr))
+end
+
+@doc """
+text_from: the text some bytes of C's stand for; bytes that are no text are refused by name, unless stray bytes are carried.
+
+    text_from([97, 98]) #=> "ab"
+"""
+def text_from(bytes)
+  text = raw_text(bytes)
+  if text.nil?
+    missing("a text of C's that is not UTF-8, without `at.text: bytes`")
+  end
+  text
 end
 
 @doc """
@@ -370,7 +489,7 @@ text_put: a text in memory as a C string, by its address.
     text_at(text_put("ab")) #=> "ab"
 """
 def text_put(text)
-  bytes = text_bytes(text)
+  bytes = raw_bytes(text)
   at = given(ground, length(bytes) + 1)
   poked(ground, at, bytes)
   at
@@ -523,10 +642,11 @@ def ground_word(name, ts, xs, only)
   elsif name == "rt_str_from_parts"
     [raw_text(peeked(ground, a, xs[1]))]
   elsif name == "rt_slice_ptr"
-    if cell?(a)
-      missing("the address of a list lent to be changed")
+    if map?(a) and a[:write] != nil
+      [given_out(element_of(ts[1]), a)]
+    else
+      [laid(element_of(ts[1]), a)]
     end
-    [laid(element_of(ts[1]), a)]
   elsif name == "rt_slice_from_parts" or name == "rt_buf_from_parts"
     base = nth(
       length(xs) -
@@ -553,7 +673,11 @@ grounded: a table of machine words with memory in front of it: a word on address
 """
 def grounded(f, only)
   fn(name, ts, xs)
-    r = ground_word(name, ts, xs, only)
+    r = if cell_get(GIVEN_OUT) == []
+      ground_word(name, ts, xs, only)
+    else
+      through_lent(xs, () -> ground_word(name, ts, xs, only))
+    end
     if name == "atomic_into_inner" and map?(first(xs))
       worn(only, first(ts), inside(first(xs), 0))
     elsif r.nil?
@@ -648,8 +772,6 @@ test "a value has an address its bytes are read back from"
   assert peeked(ground, name, 2) == [104, 0]
   pair = address_of(made("Pair", nil, 0, %w[a b], [3, 4]), nil)
   assert peek(ground, pair + 8, 8) == 4
-  assert (ground_word("rt_slice_ptr", ["u64", "[u8]"], [cell([1])], none) rescue
-    :refused) == :refused
 end
 
 test "the system gives pages, and keeps bytes when a block grows"
@@ -666,6 +788,63 @@ test "the system gives pages, and keeps bytes when a block grows"
   assert cell_get(out) % 64 == 0
   assert system_word("std.rt.RtSys", "dlsym")(0, "malloc_trim") == 0
   assert system_word("std.rt.RtSys", "fork").nil?
+end
+
+test "a file is mapped as a copy of its bytes, and what cannot be mapped says why", {
+  kind: :integration,
+  allow: %i[entropy filesystem]
+}
+  cleared
+  dir = temp_dir("jiban-map")
+  path = "#{dir}/f"
+  write_bytes(path, append(map((_) -> 1, range(PAGE)), [7, 8, 9]))
+  opened = (how) -> tsugiki::yado::opened(path, how)[1]
+  fd = opened(["reads"])
+  last = () -> peek(ground, system_word("", "darwin_error")().p[0].p[0], 4)
+  at = mapped(4, 1, 2, fd, PAGE)
+  assert peeked(ground, at, 4) == [7, 8, 9, 0]
+  assert peek(ground, mapped(4, 1, 2, fd, 0), 4) == 16_843_009
+  refused = fn(size, prot, flags, fd, off)
+    assert mapped(size, prot, flags, fd, off) == FAILED
+    last()
+  end
+  assert refused(4, 1, 2, fd, 5) == INVALID
+  assert refused(0, 1, 2, fd, 0) == INVALID
+  assert refused(4, 1, 2, 9999, 0) == BAD_FILE
+  assert refused(4, 1, 2, opened(["writes"]), 0) == DENIED
+  assert refused(4, 3, 1, fd, 0) == DENIED
+  assert (mapped(4, 1, 1, fd, 0) rescue :no) == :no
+  rm_rf(dir)
+end
+
+test "a list whose address was given out is the same in memory and in the guest around each word told it"
+  xs = cell([1, 2, 3])
+  place = {read: () -> cell_get(xs), write: (v) -> cell_put(xs, v)}
+  out = () -> ground_word("rt_slice_ptr", ["u64", "[u64]"], [place], none)[0]
+  at = out()
+  assert peek(ground, at + 8, 8) == 2
+  cell_put(xs, [4, 5, 6])
+  told = through_lent(
+    [0, at],
+    fn()
+      was = peek(ground, at + 8, 8)
+      poke(ground, at + 16, 8, 9)
+      was
+    end
+  )
+  assert told == 5
+  assert cell_get(xs) == [4, 5, 9]
+  poke(ground, at, 8, 7)
+  assert through_lent([at + 24], () -> :other) == :other
+  assert cell_get(xs) == [4, 5, 9]
+  store = grounded((name, _ts, _xs) -> name, none)
+  store("rt_store_u64", ["()"], [at, 8, 1])
+  assert cell_get(xs) == [4, 1, 9]
+  assert store("rt_load_u64", ["u64"], [at, 8]) == 1
+  map((_) -> out(), range(STILL_GOOD - 1))
+  assert peek(ground, at + 8, 8) == 1
+  out()
+  assert (peek(ground, at + 8, 8) rescue :gone) == :gone
 end
 
 test "environ is a list of texts in memory that ends in a zero, written again after a change", {
