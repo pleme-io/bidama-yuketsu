@@ -1147,6 +1147,15 @@ def same_members?(a, b)
 end
 
 @doc """
+over_start: a list whose first items are the ones given.
+
+    over_start([1, 2, 3], [7, 8]) #=> [7, 8, 3]
+"""
+def over_start(xs, ys)
+  append(ys, drop(length(ys), xs))
+end
+
+@doc """
 with_values: a map whose values are the ones given, in the order of its keys.
 
     with_values([["a", 1], ["b", 2]], [3, 4]) #=> [["a", 3], ["b", 4]]
@@ -2186,6 +2195,7 @@ def words()
     "same-lists" => same_lists?,
     "same-in" => same_in?,
     "with-values" => with_values,
+    "over-start" => over_start,
     "same-sets" => same_sets,
     "map-edit" => map_edit,
     "word" => word,

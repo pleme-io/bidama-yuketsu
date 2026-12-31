@@ -2307,6 +2307,26 @@ def put_place(c, env, e, v)
       member?(e.n, STORES) and
       list_typed?(low(c, env, e.o, nil)[1])
     put_place(c, env, e.o, v)
+  elsif e.k == :field and viewed(env, e) != nil
+    x = get(env, e.o.n)
+    place = viewed(env, e)
+    begin_of(
+      [
+        [sym("set!"), x.s, call_rt("with-field", [x.s, e.n, v])],
+        put_place(
+          c,
+          x.views.env,
+          place,
+          call_rt(
+            "over-start",
+            [
+              low(c, x.views.env, place, nil)[0],
+              call_rt("field-of", [x.s, e.n])
+            ]
+          )
+        )
+      ]
+    )
   elsif e.k == :field and path_of(env, e).nil?
     put_place(
       c,
@@ -2334,6 +2354,21 @@ def put_place(c, env, e, v)
     )
   else
     refuse("a store to that place")
+  end
+end
+
+@doc """
+viewed: the place a field of a value of writable slices shows, or nil.
+"""
+def viewed(env, e)
+  if e.o.k == :id and get(env, e.o.n) != nil
+    views = get(env, e.o.n)[:views]
+    row = if views != nil
+      find(views.of, (kv) -> kv[0] == e.n)
+    end
+    if row != nil
+      row[1]
+    end
   end
 end
 
@@ -4593,6 +4628,10 @@ def window_parts(env, e)
     else
       cons(e.f.o, e.args)
     end
+  elsif e.f.k == :id and
+      member?(last(split(e.f.n, ".")), WINDOWS) and
+      member?(butlast_name(e.f.n), OWNERS)
+    e.args
   end
 end
 
@@ -4738,6 +4777,61 @@ def let_forked(c, env, x, v, body)
   call_rt("copied", [thunk(v), fun_of([x], body), kept])
 end
 
+@doc """
+views_of: for a call that answers a value of writable slices, each a field of the one it is asked of, the place each field shows; nil for any other. A store through such a field is a store to that place.
+"""
+def views_of(c, env, e)
+  if e.k == :call and
+      e.f.k == :field and
+      ends_with?(e.f.n, "_mut") and
+      place?(env, bare(e.f.o))
+    owner = bare(e.f.o)
+    f = method_fn(c, low(c, env, owner, nil)[1], e.f.n)
+    d = if f != nil
+      get(tables(c, :fns), f)
+    end
+    if d != nil and length(d.params) > 0
+      made_of = last_of(d[:body])
+      if made_of != nil and made_of.k == :make
+        shown = map(
+          (f) -> [f[:name], shown_place(first(d.params).name, f)],
+          made_of.fields
+        )
+        if not any?((kv) -> kv[1].nil?, shown)
+          {env:, of: map((kv) -> [kv[0], assoc(kv[1], :o, owner)], shown)}
+        end
+      end
+    end
+  end
+end
+
+def last_of(e)
+  if e != nil and e.k == :block and length(e.body) > 0
+    last_of(last(e.body))
+  else
+    e
+  end
+end
+
+def starts_zero?(s)
+  s == "0" or s == "0u64"
+end
+
+def shown_place(name, f)
+  parts = if f.k == :label and f.e.k == :call
+    window_parts({}, f.e)
+  end
+  if parts != nil
+    at = bare(first(parts))
+    if at.k == :field and
+        at.o.k == :id and
+        at.o.n == name and
+        (length(parts) == 1 or parts[1].k == :num and starts_zero?(parts[1].s))
+      at
+    end
+  end
+end
+
 def let_value(c, env, s, more, want)
   t = typed(c, env, s.type)
   cell_put(c.forks, false)
@@ -4756,7 +4850,18 @@ def let_value(c, env, s, more, want)
     else
       later(c, env, s.pattern.n, x, vt, more)
     end
-    r = statements(c, bind(env, s.pattern.n, x, guess, false), more, want)
+    known = bind(env, s.pattern.n, x, guess, false)
+    seen = views_of(c, env, s.value)
+    r = statements(
+      c,
+      if seen.nil?
+        known
+      else
+        assoc(known, s.pattern.n, assoc(get(known, s.pattern.n), :views, seen))
+      end,
+      more,
+      want
+    )
     [joined(x, v[0], r[0]), r[1]]
   else
     x = fresh(c, "p")

@@ -1320,3 +1320,17 @@ test "a `?` on a word that may fail leaves an option it answers as it is, called
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
 end
+
+test "a store through a value of writable slices is a store to the columns it shows"
+  text = unlines(
+    [
+      "struct Rows { x: Vec<u64>, y: Vec<u64> }",
+      "struct Shown { x: [u64], y: [u64] }",
+      "fn Rows.shown_mut(mut r: Rows) -> Shown { let n = r.x.len(); Shown { x: r.x.slice_mut(0u64, n), y: r.y.slice_mut(0u64, n) } }",
+      "test \"kept\" { let r = Rows { x: [1u64, 2u64], y: [3u64, 4u64] }; let v = r.shown_mut()",
+      "  v.x[1] = v.x[1] + v.y[0]; v.y[0] = 9u64",
+      "  assert r.x == [1u64, 5u64] && r.y == [9u64, 4u64] && v.x[1] == 5u64 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
