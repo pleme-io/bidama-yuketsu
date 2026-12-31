@@ -218,7 +218,14 @@ end
 def with_word(m, w, x)
   held = get(m.words, w)
   if map?(held) and held[:lent] != nil
-    cell_put(held.lent, x)
+    cell_put(
+      held.lent,
+      if boolean?(cell_get(held.lent)) and integer?(x)
+        x != 0
+      else
+        x
+      end
+    )
     m
   else
     assoc(m, :words, assoc(m.words, w, x))
@@ -254,7 +261,11 @@ def peek(mem, addr, n)
 end
 
 def number(x)
-  if integer?(x)
+  if x == true
+    1
+  elsif x == false
+    0
+  elsif integer?(x)
     x
   else
     trap("the bytes of a value that is not a number")
@@ -468,6 +479,19 @@ def lent(mem, held)
 end
 
 @doc """
+lent_at: the guest's own cell an address was given for, or nil.
+"""
+def lent_at(mem, addr)
+  m = cell_get(mem)
+  if bit_and(addr, 7) == 0 and in_one?(m, addr, 8)
+    held = get(m.words, shift_right_logical(addr, 3))
+    if map?(held)
+      held[:lent]
+    end
+  end
+end
+
+@doc """
 same_cell?: whether two cells are one: a mark put in the first is seen in the second.
 """
 def same_cell?(a, b)
@@ -614,6 +638,15 @@ test "a cell has one address, and both ways see a write"
   y = cell(3)
   at = lent(mem, x)
   assert lent(mem, x) == at
+  assert same_cell?(lent_at(mem, at), x)
+  yes = cell(false)
+  told = lent(mem, yes)
+  poke(mem, told, 1, 1)
+  assert cell_get(yes) == true
+  assert peek(mem, told, 1) == true
+  assert lent_at(mem, at + 1).nil?
+  assert lent_at(mem, given(mem, 8)).nil?
+  assert lent_at(mem, 7).nil?
   assert lent(mem, y) != at
   assert peek(mem, at, 8) == 3
   poke(mem, at, 8, 9)

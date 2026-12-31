@@ -186,6 +186,8 @@ WHOLE: the plan of a type whose value is not all plain numbers, so that it is ke
 """
 WHOLE = ["whole"]
 
+ATOMIC = "std.sync.Atomic"
+
 NOT_PLAIN = %w[u128 i128 f32 f16]
 
 @doc """
@@ -218,10 +220,7 @@ def plan_of(look, count, ns, t, vars, path)
     found = if t[:slice] != true
       declaration(look, ns, t)
     end
-    if found.nil? or
-        get(HANDLES, found[0]) != nil or
-        member?(found[0], path) or
-        written(found[1], "interior_mut") != nil
+    if found.nil? or get(HANDLES, found[0]) != nil or member?(found[0], path)
       WHOLE
     else
       d = found[1]
@@ -229,7 +228,18 @@ def plan_of(look, count, ns, t, vars, path)
       fields = value_or(d[:fields], [])
       under = cons(found[0], path)
       each = (x) -> plan(look, count, d.ns, x, inner, under)
-      if d.k == :type
+      if found[0] == ATOMIC or written(d, "interior_mut") != nil
+        one = if length(fields) == 1
+          each(first(fields).type)
+        else
+          WHOLE
+        end
+        if one[0] == "number"
+          ["cell", one[1], found[0], first(fields).name]
+        else
+          WHOLE
+        end
+      elsif d.k == :type
         each(d.type)
       elsif d.k == :struct
         set_out(
@@ -242,6 +252,21 @@ def plan_of(look, count, ns, t, vars, path)
         WHOLE
       end
     end
+  end
+end
+
+@doc """
+seen: the plan of a value looked at where it lies and not taken out: a word on an atomic in it is done there.
+
+    seen(["tuple", [[0, ["cell", "u64", "Seat", "at"]]]]) #=> ["tuple", [[0, ["place", "u64", "Seat", "at"]]]]
+"""
+def seen(p)
+  if not list?(p) or p == []
+    p
+  elsif p[0] == "cell"
+    cons("place", drop(1, p))
+  else
+    map(seen, p)
   end
 end
 

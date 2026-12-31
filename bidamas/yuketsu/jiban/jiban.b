@@ -16,6 +16,7 @@ use(
     fresh
     given
     lent
+    lent_at
     moved
     order
     peek
@@ -342,12 +343,17 @@ KEPT_WHOLE: the values stored at an address that are not all plain numbers, by t
 KEPT_WHOLE = cell({})
 
 @doc """
-value_put: a value stored at an address by the plan of its type, `yuketsu::sunpou::plan`: each number at its own bytes, or the value kept whole. `value_at` reads it back; an address with no such value is read as the number `t`.
+value_put: a value stored at an address by the plan of its type, `yuketsu::sunpou::plan`: each number at its own bytes, or the value kept whole. The address of a cell of blue's own holds the whole value. `value_at` reads it back; an address with no such value is read as the number `t`.
 """
 def value_put(plan, at, x)
   kind = plan[0]
-  if kind == "number"
+  own = lent_at(ground, at)
+  if own != nil and kind != "cell"
+    cell_put(own, x)
+  elsif kind == "number"
     write_at(plan[1], at, x)
+  elsif kind == "cell"
+    write_at(plan[1], at, now_in(x))
   elsif kind == "text"
     map((i) -> write_at("u64", at + 8 * i, text_words(x)[i]), range(3))
   elsif kind == "list"
@@ -362,6 +368,21 @@ def value_put(plan, at, x)
   nil
 end
 
+@doc """
+now_in: the number an atomic holds, whichever way blue has it: a cell, a struct around one, or a place in memory.
+"""
+def now_in(x)
+  if cell?(x)
+    now_in(cell_get(x))
+  elsif map?(x) and x[:lies] != nil
+    read_at(x.as, x.lies)
+  elsif map?(x) and x[:p] != nil
+    now_in(x.p[0])
+  else
+    x
+  end
+end
+
 def parts_put(parts, at, xs)
   map(
     (i) -> value_put(parts[i][1], at + parts[i][0], xs[i]),
@@ -372,8 +393,15 @@ end
 def value_at(plan, at, t)
   kind = plan[0]
   parts = (ps) -> map((p) -> value_at(p[1], at + p[0], t), ps)
-  if kind == "number"
+  own = lent_at(ground, at)
+  if own != nil and kind != "cell"
+    cell_get(own)
+  elsif kind == "number"
     read_at(plan[1], at)
+  elsif kind == "place"
+    made(plan[2], nil, IN_PLACE, [plan[3]], [{lies: at, as: plan[1]}])
+  elsif kind == "cell"
+    made(plan[2], nil, IN_PLACE, [plan[3]], [cell(read_at(plan[1], at))])
   elsif kind == "text"
     text_of(map((i) -> read_at("u64", at + 8 * i), range(3)))
   elsif kind == "list"
@@ -886,16 +914,58 @@ def text_parts(s)
 end
 
 @doc """
+place_in: where in memory an atomic lies that was looked at there, or nil.
+"""
+def place_in(x)
+  if map?(x) and x[:o] == IN_PLACE and map?(x.p[0]) and x.p[0][:lies] != nil
+    x.p[0]
+  end
+end
+
+@doc """
+on_place: a word on an atomic that lies in memory, which `value_at` tells by its address and its type: the word is done there.
+"""
+def on_place(name, place, xs)
+  at = place.lies
+  t = place.as
+  if name == "atomic_addr"
+    at
+  elsif name == "atomic_load" or name == "atomic_into_inner"
+    looked
+    read_at(t, at)
+  else
+    cell_put(LOOKS, 0)
+    if name == "atomic_compare_exchange"
+      old = read_at(t, at)
+      if old == xs[1]
+        write_at(t, at, xs[2])
+      end
+      [old, old == xs[1]]
+    else
+      old = stepped(name, t, at, xs[1])
+      if name != "atomic_store"
+        old
+      end
+    end
+  end
+end
+
+@doc """
 grounded: a table of machine words with memory in front of it: a word on addresses is answered there, and any other as before.
 """
 def grounded(f, only)
   fn(name, ts, xs)
-    r = if cell_get(GIVEN_OUT) == [] and cell_get(SHARED_MAPS) == []
+    place = place_in(first(xs))
+    r = if place != nil
+      nil
+    elsif cell_get(GIVEN_OUT) == [] and cell_get(SHARED_MAPS) == []
       ground_word(name, ts, xs, only)
     else
       through_lent(xs, () -> ground_word(name, ts, xs, only))
     end
-    if name == "atomic_into_inner" and map?(first(xs))
+    if place != nil
+      on_place(name, place, xs)
+    elsif name == "atomic_into_inner" and map?(first(xs))
       worn(only, first(ts), inside(first(xs), 0))
     elsif r.nil?
       f(name, ts, xs)
@@ -1101,6 +1171,38 @@ test "a value lies at its own bytes when it is all numbers, and is kept whole wh
   assert value_at(["whole"], at + 32, "str") == "text"
   assert value_at(["whole"], at, "u64") == 500
   assert value_at(["tuple", []], at, "()").nil?
+end
+
+test "a value stored at the address of a cell is the cell's"
+  c = cell(nil)
+  at = lent(ground, c)
+  pair = ["tuple", [[0, %w[number u64]], [8, %w[number u64]]]]
+  value_put(pair, at, [1, 2])
+  assert cell_get(c) == [1, 2]
+  cell_put(c, [3, 4])
+  assert value_at(pair, at, "u64") == [3, 4]
+  value_put(%w[number i32], at, -5)
+  assert cell_get(c) == -5
+end
+
+test "an atomic read from memory is the one that lies there"
+  at = given(ground, 8)
+  value_put(%w[cell u32 Seat at], at + 4, cell(5))
+  out = value_at(%w[cell u32 Seat at], at + 4, "u32")
+  assert inside(out, 0) == 5
+  assert place_in(out).nil?
+  a = place_in(value_at(%w[place u32 Seat at], at + 4, "u32"))
+  assert on_place("atomic_load", a, [a, nil]) == 5
+  assert on_place("atomic_fetch_add", a, [a, 2, nil]) == 5
+  assert on_place("atomic_store", a, [a, 9, nil]).nil?
+  assert peek(ground, at + 4, 4) == 9
+  assert on_place("atomic_compare_exchange", a, [a, 9, 1, nil, nil]) ==
+    [9, true]
+  assert on_place("atomic_compare_exchange", a, [a, 9, 2, nil, nil]) ==
+    [1, false]
+  assert on_place("atomic_addr", a, [a]) == at + 4
+  value_put(%w[cell u32 Seat at], at, a)
+  assert peek(ground, at, 4) == 1
 end
 
 test "a text keeps its place, and a short one lies in its own three words"

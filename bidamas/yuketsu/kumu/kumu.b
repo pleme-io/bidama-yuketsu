@@ -328,7 +328,9 @@ def fn_item(p)
   tparams = type_params(p)
   want(p, "(")
   params = until_close(p, ")", param)
-  ret = if eat(p, "->")
+  arrow = eat(p, "->")
+  lent = arrow and sees?(p, "view")
+  ret = if arrow
     read_type(p)
   else
     {n: "()", a: []}
@@ -347,7 +349,7 @@ def fn_item(p)
   elsif op?(peek(p), "{")
     block(p)
   end
-  {k: :fn, name:, tparams:, params:, ret:, checks:, body:}
+  {k: :fn, name:, tparams:, params:, ret:, lent:, checks:, body:}
 end
 
 def derived_body(a)
@@ -1706,6 +1708,7 @@ NAMES = reduce(
     label
     layer
     layers
+    lent
     let
     list
     loop

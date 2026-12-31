@@ -11,7 +11,7 @@ use("tsugiki/nagare", [:missing])
 use("yuketsu/hon", [:full])
 use("yuketsu/kumu", %i[capital? items whole])
 use("yuketsu/miyaku", %i[IN_PLACE code_of_bytes knows? seat])
-use("yuketsu/sunpou", %i[WHOLE plan room shape written])
+use("yuketsu/sunpou", %i[WHOLE plan room seen shape written])
 
 PRELUDE = unlines(
   [
@@ -2973,14 +2973,19 @@ def worked_out(c, d, vars)
 end
 
 @doc """
-planned: how a value of a type lies in memory, as a form.
+planned: how a value of a type lies in memory, as a form; `lent` when it is looked at there and not taken out.
 """
-def planned(c, t)
+def planned(c, t, lent)
+  p = if known?(t)
+    of_settled(c, t, plan) rescue WHOLE
+  else
+    WHOLE
+  end
   as_form(
-    if known?(t)
-      of_settled(c, t, plan) rescue WHOLE
+    if lent
+      seen(p)
     else
-      WHOLE
+      p
     end
   )
 end
@@ -3185,9 +3190,9 @@ def user_call(c, env, f0, args, targs, want)
             d.body.name,
             ts,
             if d.body.name == "cell_load_at"
-              append(xs, [planned(c, ret)])
+              append(xs, [planned(c, ret, d[:lent] == true)])
             elsif d.body.name == "cell_store_at"
-              append(xs, [planned(c, last(wants))])
+              append(xs, [planned(c, last(wants), false)])
             else
               xs
             end
