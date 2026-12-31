@@ -766,6 +766,12 @@ def path_word(name)
       status_or(at, true)
       told_by(1, "chmod", octal(bit_and(mode, 4095)), at)
     end
+  elsif name == "fchmodat"
+    fn(fd, path, mode, how)
+      at = beside(fd, path)
+      status_or(at, bit_and(how, 32) == 0)
+      told_by(1, "chmod", octal(bit_and(mode, 4095)), at)
+    end
   elsif name == "mkfifo"
     fn(path, mode)
       at = text_path(path)
@@ -1210,6 +1216,8 @@ def stream_word(name)
   end
 end
 
+PEER_PROCESS = [0, 2]
+
 @doc """
 socket_word: the C words for sockets. A `sockaddr` is the parts of the guest's own struct.
 """
@@ -1282,11 +1290,24 @@ def socket_word(name)
     end
   elsif name == "getsockopt"
     fn(fd, level, option, value, size)
-      word = answered(yuketsu::sanbashi::option_at(fd, level, option))
+      word = if [level, option] == PEER_PROCESS
+        me = cell_get(SELF_HERE)
+        pid = answered(yuketsu::sanbashi::other_process(fd, me))
+        yuketsu::sanbashi::word_bytes(pid, 4)
+      else
+        answered(yuketsu::sanbashi::option_at(fd, level, option))
+      end
       n = length(word)
       v = cell_get(value)
       cell_put(value, assoc(v, :p, [append(word, drop(n, v.p[0]))]))
       cell_put(size, assoc(cell_get(size), :p, [n]))
+      0
+    end
+  elsif name == "getpeereid"
+    fn(fd, owner, group)
+      answered(yuketsu::sanbashi::other_process(fd, cell_get(SELF_HERE)))
+      cell_put(owner, number_said("id", "-u"))
+      cell_put(group, number_said("id", "-g"))
       0
     end
   elsif name == "send"

@@ -20,6 +20,7 @@ use(
     held
     in_sight
     keep
+    line_of
     numbered
     taken
     there_now
@@ -79,7 +80,7 @@ KEPT = [
 opened_as: a new socket of a family and a kind, with nothing behind it.
 """
 def opened_as(family, kind)
-  if not member?(family, [V4, V6])
+  if not member?(family, [V4, V6, LOCAL]) or [family, kind] == [LOCAL, POST]
     [NO_FAMILY, 0]
   elsif not member?(kind, [STREAM, POST])
     [UNSUPPORTED, 0]
@@ -132,9 +133,9 @@ def joined_pair(family, kind)
 end
 
 @doc """
-UNNAMED: the address of a socket that has no name, as its place in a program's own family.
+UNNAMED: the address of a socket on this machine that has no path.
 """
-UNNAMED = "local:0"
+UNNAMED = "unix:"
 
 @doc """
 swapped: a 16-bit number with its two bytes changed over, which is a port on its way to or from the network.
@@ -162,12 +163,52 @@ def anywhere(family)
 end
 
 @doc """
-address_text: the `host:port` in the parts of C's `sockaddr`.
+raw_address: every byte of C's `sockaddr`, from its parts or from the bytes a guest wrote itself.
+
+    take(8, raw_address([16, 2, 20480, 16777343, []])) #=> [16, 2, 0, 80, 127, 0, 0, 1]
+"""
+def raw_address(parts)
+  if list?(parts[0])
+    parts[0]
+  else
+    append(
+      take(2, parts),
+      append(word_bytes(parts[2], 2), append(word_bytes(parts[3], 4), parts[4]))
+    )
+  end
+end
+
+def family_of(parts)
+  raw_address(parts)[1]
+end
+
+def path_in(parts)
+  bytes = drop(2, raw_address(parts))
+  ends = position(0, bytes)
+  bytes_text(
+    if ends.nil?
+      bytes
+    else
+      take(ends, bytes)
+    end
+  )
+end
+
+@doc """
+address_text: the `host:port` in the parts of C's `sockaddr`, or `unix:/path` for a socket at a path.
 
     address_text([28, 30, 20480, 0, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]]) #=> "[0:0:0:0:0:0:0:1]:80"
+    address_text([[7, 1, 47, 116, 109, 0, 0, 0]]) #=> "unix:/tm"
 """
 def address_text(parts)
-  port = swapped(parts[2])
+  if family_of(parts) == LOCAL
+    "unix:#{path_in(parts)}"
+  else
+    numbered_text(parts, swapped(parts[2]))
+  end
+end
+
+def numbered_text(parts, port)
   if parts[1] == V6
     groups = map(
       (i) -> to_hex(parts[4][i * 2] * 256 + parts[4][i * 2 + 1]),
@@ -183,13 +224,26 @@ end
 address_parts: C's `sockaddr` for a `host:port`, with room for `room` bytes after the first eight.
 
     take(4, address_parts("127.0.0.1:80", 120)) #=> [16, 2, 20480, 16777343]
+    path_in(address_parts("unix:/tmp/door", 120)) #=> "/tmp/door"
 """
 def address_parts(text, room)
-  host = before_last(text, ":")
-  if text == UNNAMED
-    [16, LOCAL, 0, 0, map((_) -> 0, range(room))]
+  if starts_with?(text, UNNAMED)
+    path = drop(length(UNNAMED), text_bytes(text))
+    bytes = append(path, zeros(max(0, room + 6 - length(path))))
+    size = if path == []
+      16
+    else
+      length(path) + 3
+    end
+    [
+      size,
+      LOCAL,
+      bytes_sum(take(2, bytes)),
+      bytes_sum(take(4, drop(2, bytes))),
+      take(room, drop(6, bytes))
+    ]
   else
-    numbered_parts(host, text, room)
+    numbered_parts(before_last(text, ":"), text, room)
   end
 end
 
@@ -278,11 +332,11 @@ def bound(fd, parts)
   s = socket_at(fd)
   if s.nil?
     missing_socket(fd)
-  elsif parts[1] != s.family
+  elsif family_of(parts) != s.family
     NO_FAMILY
   elsif s.state != :new
     INVALID
-  elsif parts[1] == V6 and
+  elsif s.family == V6 and
       bytes_sum(option_at(fd, ONLY_SIX[0], ONLY_SIX[1])[1]) != 0 and
       sum(parts[4]) == 0
     missing("a socket at every IPv6 address that must not hear IPv4")
@@ -300,7 +354,9 @@ def listening_at(fd)
   elsif s.state == :connected
     INVALID
   else
-    code = if s.state == :new
+    code = if s.state == :new and s.family == LOCAL
+      INVALID
+    elsif s.state == :new
       placed_at(fd, anywhere(s.family))
     else
       0
@@ -338,7 +394,7 @@ def reached(fd, parts)
   s = socket_at(fd)
   if s.nil?
     missing_socket(fd)
-  elsif parts[1] != s.family
+  elsif family_of(parts) != s.family
     NO_FAMILY
   elsif s.kind == POST
     code = if s.state == :new
@@ -375,6 +431,33 @@ def reached(fd, parts)
 end
 
 @doc """
+joined?: whether a socket's other side is in this program, with no wire between them.
+"""
+def joined?(fd)
+  held(fd)[:lines] != nil
+end
+
+@doc """
+other_process: which process is at the other side of a socket on this machine, where that is known: `me` for a joined pair, 0 once the other side has closed.
+"""
+def other_process(fd, me)
+  s = socket_at(fd)
+  if s.nil?
+    [missing_socket(fd), 0]
+  elsif s.family != LOCAL
+    [INVALID, 0]
+  elsif s.state != :connected
+    [UNCONNECTED, 0]
+  elsif not joined?(fd)
+    missing("which process is at the other side of a socket with a path")
+  elsif cell_get(line_of(held(fd), true)).reads == 0
+    [UNCONNECTED, 0]
+  else
+    [0, me]
+  end
+end
+
+@doc """
 end_named: the address of this side of a socket, or of the other side when `far`.
 """
 def end_named(fd, far)
@@ -383,8 +466,10 @@ def end_named(fd, far)
     [missing_socket(fd), nil]
   elsif far and s.peer.nil?
     [UNCONNECTED, nil]
-  elsif far or s.family == LOCAL
+  elsif far
     [0, s.peer]
+  elsif s.family == LOCAL and (s.state == :new or joined?(fd))
+    [0, UNNAMED]
   elsif s.state == :new
     [0, anywhere(s.family)]
   else
@@ -407,7 +492,7 @@ def half_shut(fd, how)
     if how != 1
       noted(fd, [:deaf, true])
     end
-    if s.family == LOCAL
+    if joined?(fd)
       if how != 1
         cut_off(fd, false)
       end
@@ -659,7 +744,8 @@ end
 test "a number that is no socket, and an option that does not hold here, are refused"
   assert bound(999, address_parts(HERE, 120)) == BAD_FILE
   assert bound(1, address_parts(HERE, 120)) == NO_SOCKET
-  assert opened_as(1, STREAM) == [NO_FAMILY, 0]
+  assert opened_as(9, STREAM) == [NO_FAMILY, 0]
+  assert opened_as(LOCAL, POST) == [NO_FAMILY, 0]
   s = opened_as(V6, STREAM)[1]
   assert bound(s, address_parts(HERE, 120)) == NO_FAMILY
   assert option_put(s, SOCKETS, 4, word_bytes(1, 4)) == 0
@@ -689,12 +775,47 @@ test "a joined pair talks both ways, is looked at without loss, and ends one way
   assert heard_by(b, 8, false) == [0, [1, 2, 3], UNNAMED]
   assert end_named(a, true) == [0, UNNAMED]
   assert take(2, address_parts(UNNAMED, 16)) == [16, LOCAL]
+  assert other_process(a, 7) == [0, 7]
   assert half_shut(a, 1) == 0
   assert told(a, [1], nil)[0] == PIPE
   assert heard_by(b, 8, false) == [0, [], UNNAMED]
   assert told(b, [9], nil) == [0, 1]
   assert heard_by(a, 8, false) == [0, [9], UNNAMED]
   assert map(tsugiki::yado::shut, r[1]) == [0, 0]
+end
+
+test "a socket at a path is bound, met and named as C names it", {
+  kind: :integration,
+  allow: %i[filesystem network]
+}
+  path = path_join(temp_dir("sanbashi"), "door")
+  at = address_parts("unix:#{path}", 120)
+  assert at[0] == length(path) + 3 and at[1] == LOCAL
+  l = opened_as(LOCAL, STREAM)[1]
+  assert end_named(l, false) == [0, UNNAMED]
+  assert listening_at(l) == INVALID
+  assert other_process(l, 7) == [UNCONNECTED, 0]
+  assert bound(l, at) == 0
+  assert listening_at(l) == 0
+  assert end_named(l, false) == [0, "unix:#{path}"]
+  again = opened_as(LOCAL, STREAM)[1]
+  assert bound(again, at) == 48
+  c = opened_as(LOCAL, STREAM)[1]
+  assert reached(c, [raw_address(at)]) == 0
+  assert end_named(c, true) == [0, "unix:#{path}"]
+  soon(l, false)
+  m = met(l)
+  assert take(1, m) == [0] and m[2] == UNNAMED
+  assert told(c, [4, 5], nil) == [0, 2]
+  soon(m[1], false)
+  assert heard_by(m[1], 9, false)[1] == [4, 5]
+  assert (other_process(c, 7) rescue :unknown) == :unknown
+  assert half_shut(c, 1) == 0
+  soon(m[1], false)
+  assert take(2, heard_by(m[1], 9, false)) == [0, []]
+  gone = opened_as(LOCAL, STREAM)[1]
+  assert reached(gone, address_parts("unix:#{path}-not", 120)) == 2
+  map(tsugiki::yado::shut, [l, again, c, m[1], gone])
 end
 
 test "an address goes to C's form and back"
