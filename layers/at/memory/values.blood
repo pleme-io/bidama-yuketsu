@@ -220,6 +220,10 @@ pub fn Receiver.is_closed<T>(r: Receiver<T>) -> bool { Atomic.load<bool>(r.at.sh
 pub fn Receiver.share<T>(r: Receiver<T>) -> Receiver<T> { r }
 pub fn Receiver.release<T>(move r: Receiver<T>) {}
 
+pub struct SinkRaw { chan_a: Sink<u8> }
+pub fn std.rt.sink_into_raw<T>(move s: Sink<T>) -> SinkRaw { SinkRaw { chan_a: s } }
+pub fn std.rt.sink_from_raw<T>(raw: SinkRaw) -> Sink<T> { raw.chan_a }
+
 namespace std.tasks
 
 pub struct CancelToken { scope: Scope }

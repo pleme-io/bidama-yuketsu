@@ -60,31 +60,40 @@ end
 room: the size and alignment of a type, with how many values it never holds and where they sit. `look(ns, name)` answers `[full name, declaration]`, and `count(ns, e)` the number an array length is.
 """
 def room(look, count, ns, t, vars, path)
-  [at, own, open] = meant(ns, t, vars)
-  room_of(look, count, at, own, open, path)
+  [at, own, open, under] = meant(ns, t, vars, path)
+  room_of(look, count, at, own, open, under)
 end
 
 @doc """
-meant: a written type with the variable it may be replaced by what the variable stands for, as the namespace it is read in, the type, and the variables open there.
+meant: a written type with the variable it may be replaced by what the variable stands for, as the namespace it is read in, the type, the variables open there, and the types it lies in there: what a type is given is not inside that type.
 """
-def meant(ns, t, vars)
+def meant(ns, t, vars, path)
   bound = get(vars, t.n)
   if bound.nil?
-    [ns, t, vars]
+    [ns, t, vars, path]
   elsif bound[:vars] != nil
-    meant(bound.ns, bound.t, bound.vars)
+    meant(bound.ns, bound.t, bound.vars, hidden(path, bound.path))
   else
-    ["", bound, {}]
+    ["", bound, {}, hidden(path, [])]
   end
+end
+
+@doc """
+hidden: `path` with each type opened since `outer` left without its name.
+
+    hidden(%w[Option Tree], ["Tree"]) #=> [nil, "Tree"]
+"""
+def hidden(path, outer)
+  append(map((_) -> nil, range(length(path) - length(outer))), outer)
 end
 
 @doc """
 opened: what each type variable of a declaration stands for where `t` names it.
 """
-def opened(d, ns, t, vars)
+def opened(d, ns, t, vars, path)
   args = value_or(t[:a], [])
   reduce(
-    (m, i) -> assoc(m, d.params[i], {ns:, t: args[i], vars:}),
+    (m, i) -> assoc(m, d.params[i], {ns:, t: args[i], vars:, path:}),
     {},
     range(min(length(d.params), length(args)))
   )
@@ -138,7 +147,7 @@ def named(look, count, ns, t, vars, path)
   elsif member?(full, path)
     assoc(flat(0, 1), :loop, true)
   else
-    inner = opened(d, ns, t, vars)
+    inner = opened(d, ns, t, vars, path)
     declared((x) -> room(look, count, d.ns, x, inner, cons(full, path)), d)
   end
 end
@@ -149,8 +158,8 @@ shape: what a type is made of, as a text two types share when a value of one may
     shape(none_named, none_counted, "", {n: "()", a: [{n: "u8", a: []}]}, {}, []) #=> "()(u8())"
 """
 def shape(look, count, ns, t, vars, path)
-  [at, own, open] = meant(ns, t, vars)
-  shape_of(look, count, at, own, open, path)
+  [at, own, open, under] = meant(ns, t, vars, path)
+  shape_of(look, count, at, own, open, under)
 end
 
 def declaration(look, ns, t)
@@ -175,7 +184,7 @@ def shape_of(look, count, ns, t, vars, path)
     "up #{position(found[0], path)}"
   else
     d = found[1]
-    inner = opened(d, ns, t, vars)
+    inner = opened(d, ns, t, vars, path)
     of = (x) -> shape(look, count, d.ns, x, inner, cons(found[0], path))
     made_of(of, d)
   end
@@ -196,8 +205,8 @@ plan: where each number and each text of a value lies from its first byte on, or
     plan(none_named, none_counted, "", {n: "()", a: [{n: "u8", a: []}, {n: "u32", a: []}]}, {}, []) #=> ["tuple", [[4, ["number", "u8"]], [0, ["number", "u32"]]]]
 """
 def plan(look, count, ns, t, vars, path)
-  [at, own, open] = meant(ns, t, vars)
-  plan_of(look, count, at, own, open, path)
+  [at, own, open, under] = meant(ns, t, vars, path)
+  plan_of(look, count, at, own, open, under)
 end
 
 def plan_of(look, count, ns, t, vars, path)
@@ -224,7 +233,7 @@ def plan_of(look, count, ns, t, vars, path)
       WHOLE
     else
       d = found[1]
-      inner = opened(d, ns, t, vars)
+      inner = opened(d, ns, t, vars, path)
       fields = value_or(d[:fields], [])
       under = cons(found[0], path)
       each = (x) -> plan(look, count, d.ns, x, inner, under)
@@ -538,6 +547,39 @@ test "a plain struct lays its widest fields first, and one with a layout of C's 
   assert record(measure, d).size == 16
   assert record(measure, assoc(d, :attrs, [{name: "repr", args: []}])).size ==
     24
+end
+
+test "a type given to itself is not inside itself, and one that holds itself is"
+  option = {
+    k: :enum,
+    name: "Option",
+    params: ["T"],
+    attrs: [],
+    ns: "",
+    variants: [
+      {name: "None", fields: []},
+      {name: "Some", fields: [{name: "0", type: {n: "T", a: []}}]}
+    ]
+  }
+  tree = {
+    k: :struct,
+    name: "Tree",
+    params: [],
+    attrs: [],
+    ns: "",
+    fields: [{name: "up", type: {n: "Option", a: [{n: "Tree", a: []}]}}]
+  }
+  named = {"Option" => option, "Tree" => tree}
+  look = fn(_, n)
+    if get(named, n) != nil
+      [n, get(named, n)]
+    end
+  end
+  maybe = (t) -> {n: "Option", a: [t]}
+  size = (t) -> room(look, none_counted, "", t, {}, []).size
+  assert size(maybe({n: "u64", a: []})) == 16
+  assert size(maybe(maybe({n: "u64", a: []}))) >= 16
+  assert size({n: "Tree", a: []}) == 8
 end
 
 test "an enum hides in the values its payload never holds"
