@@ -962,8 +962,15 @@ def write_over(fd, at, bytes)
   elsif at - file_size(h.path) > WIDEST_GAP
     TOO_BIG
   else
-    wired(() -> write_bytes(h.path, bytes, at))[0]
+    put_at(h.path, bytes, at)
   end
+end
+
+@doc """
+put_at: bytes put over a part of a file by its path; 0, or the machine's error.
+"""
+def put_at(path, bytes, at)
+  wired(() -> write_bytes(path, bytes, at))[0]
 end
 
 def max_of(a, b)

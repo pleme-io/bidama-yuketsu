@@ -17,7 +17,7 @@ use(
 use("tsugiki/nagare", %i[after missing trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
 
-use("tsugiki/yado", %i[allowed held read_from variables])
+use("tsugiki/yado", %i[allowed held put_at read_from variables])
 use("yuketsu/junban", %i[LOOKS looked pump waited])
 use("yuketsu/miyaku", %i[IN_PLACE inside made merged])
 
@@ -78,6 +78,7 @@ cleared: the memory of this run given back, so that the next read of it starts f
 def cleared()
   cell_put(GROUND, nil)
   cell_put(GIVEN_OUT, [])
+  cell_put(SHARED_MAPS, [])
   cell_put(SCOPES, {})
 end
 
@@ -214,7 +215,7 @@ def address_of(a, items)
 end
 
 @doc """
-GIVEN_OUT: the lists a guest gave the address of to have them changed: where the copy lies, the type of its items, and the place the list is in.
+GIVEN_OUT: the lists a guest gave the address of to have them changed: where the copy lies, how it is filled from the place the list is in, and how that place gets what memory holds.
 """
 GIVEN_OUT = cell([])
 
@@ -230,38 +231,82 @@ def given_out(t, a)
   xs = (a.read)()
   at = laid(t, xs)
   size = width_of(t) * length(xs)
-  all = cons({at:, size:, t:, list: a}, cell_get(GIVEN_OUT))
+  load = () -> all_put(t, at, (a.read)())
+  save = (_was) -> (a.write)(all_read(t, at, size))
+  all = cons({at:, size:, load:, save:}, cell_get(GIVEN_OUT))
   map((g) -> freed(ground, g.at), drop(STILL_GOOD, all))
   cell_put(GIVEN_OUT, take(STILL_GOOD, all))
   at
 end
 
 @doc """
-through_lent: what a word answers when one of its arguments is an address in a list that was given out: memory gets the list as it is now, and the list gets what the word wrote.
+SHARED_MAPS: the parts of files mapped to be shared, held as `GIVEN_OUT` holds lists.
+"""
+SHARED_MAPS = cell([])
+
+@doc """
+shared: a part of a file in memory, seen by every reader of the file. It is read again before a word is told an address in it, and what that word changed goes to the file.
+"""
+def shared(size, prot, fd, off)
+  at = tsugiki::kiokuiki::given_on(ground, size, PAGE)
+  path = held(fd).path
+  load = fn()
+    bytes = read_bytes(path, off, size) rescue []
+    poked(ground, at, bytes)
+    bytes
+  end
+  save = fn(was)
+    now = peeked(ground, at, length(was))
+    if now != was
+      put_at(path, now, off)
+    end
+  end
+  load()
+  cell_put(
+    SHARED_MAPS,
+    cons(
+      {
+        at:,
+        size:,
+        load:,
+        save: if bit_and(prot, TO_WRITE) != 0
+          save
+        else
+          (_was) -> nil
+        end
+      },
+      cell_get(SHARED_MAPS)
+    )
+  )
+  at
+end
+
+@doc """
+through_lent: what a word answers when one of its arguments is an address in a list that was given out or in a file mapped to be shared: memory gets the list as it is now, and the list gets what the word wrote.
 
     through_lent([1], () -> 2) #=> 2
 """
 def through_lent(args, f)
   told = filter(
     (g) -> any?((x) -> integer?(x) and x >= g.at and x < g.at + g.size, args),
-    cell_get(GIVEN_OUT)
+    append(cell_get(GIVEN_OUT), cell_get(SHARED_MAPS))
   )
   if told == []
     f()
   else
-    map((g) -> all_put(g, (g.list.read)()), told)
-    after(f, () -> map((g) -> (g.list.write)(all_read(g)), told))
+    was = map((g) -> (g.load)(), told)
+    after(f, () -> map((i) -> (told[i].save)(was[i]), range(length(told))))
   end
 end
 
-def all_put(g, xs)
-  n = width_of(g.t)
-  map((i) -> write_at(g.t, g.at + n * i, xs[i]), range(length(xs)))
+def all_put(t, at, xs)
+  n = width_of(t)
+  map((i) -> write_at(t, at + n * i, xs[i]), range(length(xs)))
 end
 
-def all_read(g)
-  n = width_of(g.t)
-  map((i) -> read_at(g.t, g.at + n * i), range(g.size / n))
+def all_read(t, at, size)
+  n = width_of(t)
+  map((i) -> read_at(t, at + n * i), range(size / n))
 end
 
 def header(xs)
@@ -340,7 +385,7 @@ def trap_name(kind)
 end
 
 @doc """
-mapped: new pages, empty or with the bytes of an open file from a place on. A guest gets a copy of the file, which is what a private map may be; a shared one, whose changes others would see, is refused by name.
+mapped: new pages, empty or with the bytes of an open file from a place on. A private map is a copy of the file.
 """
 def mapped(size, prot, flags, fd, off)
   if fd < 0
@@ -348,7 +393,7 @@ def mapped(size, prot, flags, fd, off)
   else
     code = unmappable(size, prot, flags, fd, off)
     if code == 0 and bit_and(flags, SHARED) != 0
-      missing("a file mapped to be shared")
+      shared(size, prot, fd, off)
     elsif code == 0
       at = tsugiki::kiokuiki::given_on(ground, size, PAGE)
       poked(ground, at, read_from(fd, off, size)[1])
@@ -425,6 +470,7 @@ def system_word(service, op)
     fn(at, size)
       if get(cell_get(ground).sizes, at) == size
         freed(ground, at)
+        cell_put(SHARED_MAPS, filter((m) -> m.at != at, cell_get(SHARED_MAPS)))
       end
       0
     end
@@ -673,7 +719,7 @@ grounded: a table of machine words with memory in front of it: a word on address
 """
 def grounded(f, only)
   fn(name, ts, xs)
-    r = if cell_get(GIVEN_OUT) == []
+    r = if cell_get(GIVEN_OUT) == [] and cell_get(SHARED_MAPS) == []
       ground_word(name, ts, xs, only)
     else
       through_lent(xs, () -> ground_word(name, ts, xs, only))
@@ -813,7 +859,20 @@ test "a file is mapped as a copy of its bytes, and what cannot be mapped says wh
   assert refused(4, 1, 2, 9999, 0) == BAD_FILE
   assert refused(4, 1, 2, opened(["writes"]), 0) == DENIED
   assert refused(4, 3, 1, fd, 0) == DENIED
-  assert (mapped(4, 1, 1, fd, 0) rescue :no) == :no
+  both = opened(%w[reads writes])
+  see = mapped(8, 1, 1, fd, 0)
+  change = mapped(8, 3, 1, both, 0)
+  peeks = (a) -> through_lent([a], () -> peek(ground, a, 1))
+  assert peeks(see) == 1
+  through_lent([change + 2], () -> poke(ground, change + 2, 1, 5))
+  assert peeks(see + 2) == 5
+  assert read_bytes(path, 0, 4) == [1, 1, 5, 1]
+  write_bytes(path, [9, 9])
+  assert peeks(change + 1) == 9
+  assert file_size(path) == 2
+  system_word("std.rt.RtSys", "munmap")(change, 8)
+  system_word("std.rt.RtSys", "munmap")(see, 8)
+  assert cell_get(SHARED_MAPS) == []
   rm_rf(dir)
 end
 
