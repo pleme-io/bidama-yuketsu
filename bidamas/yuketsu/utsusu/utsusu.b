@@ -2854,6 +2854,20 @@ def asserted(c, env, e)
 end
 
 @doc """
+started: the value a type starts from by the rule written for it, or part by part where none is.
+"""
+def started(c, env, t)
+  own = if t[:size].nil? and t.n != "()"
+    trait_fn(c, t, "default")
+  end
+  if own.nil?
+    first(default_of(c, env, t))
+  else
+    [wanted(c, own)]
+  end
+end
+
+@doc """
 default_of: the value a type starts from: zero, empty, or each field's own.
 """
 def default_of(c, env, t)
@@ -2866,7 +2880,7 @@ def default_of(c, env, t)
   elsif t.n == "str"
     ["", t]
   elsif t.n == "Vec" and t[:size] != nil
-    one = first(default_of(c, env, first(t.a)))
+    one = started(c, env, first(t.a))
     [call_rt("filled", [one, value_or(number_of(c, ns_of(env), t.size), 0)]), t]
   elsif member?(t.n, %w[Vec Map Set])
     [list_of([]), t]
@@ -2875,7 +2889,7 @@ def default_of(c, env, t)
       if length(t.a) == 0
         nil
       else
-        list_of(map((x) -> first(default_of(c, env, x)), t.a))
+        list_of(map((x) -> started(c, env, x), t.a))
       end,
       t
     ]
@@ -2901,14 +2915,7 @@ def default_of(c, env, t)
         if f.default != nil
           first(low(c, assoc(env, "#ns", d.ns), f.default, ft))
         elsif known?(ft)
-          own = if ft[:size].nil?
-            trait_fn(c, ft, "default")
-          end
-          if own.nil?
-            first(default_of(c, env, ft))
-          else
-            [wanted(c, own)]
-          end
+          started(c, env, ft)
         else
           refuse("the default of `#{t.n}.#{f.name}`")
         end

@@ -1392,3 +1392,18 @@ test "a test is given a value drawn from its tape for each parameter that is no 
   )
   assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
 end
+
+test "a default is made part by part, and a part with its own rule keeps it"
+  text = unlines(
+    [
+      "namespace std",
+      "pub trait std.Default { fn default() -> Self }",
+      "struct Own { n: u64 }",
+      "impl std.Default for Own { fn default() -> Self { Own { n: 3 } } }",
+      "@derive(std.Default)",
+      "struct Whole { pair: (u64, Own), few: [Own; 2] }",
+      "test \"held\" { let w: Whole = std.Default.default(); assert w.pair.1.n == 3 && w.few.len() == 2 && w.few[1].n == 3 }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
+end
