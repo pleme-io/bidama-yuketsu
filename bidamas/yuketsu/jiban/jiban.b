@@ -17,6 +17,7 @@ use(
     given
     lent
     lent_at
+    lent_items
     moved
     order
     peek
@@ -422,6 +423,17 @@ def value_at(plan, at, t)
   end
 end
 
+@doc """
+held_by: the cell an atomic is, or that lies in it.
+"""
+def held_by(x)
+  if cell?(x)
+    x
+  else
+    x.p[0]
+  end
+end
+
 def header(xs)
   [laid("u8", xs), length(xs), length(xs)]
 end
@@ -758,7 +770,13 @@ def ground_word(name, ts, xs, only)
   elsif name == "atomic_scope_of"
     [get(cell_get(SCOPES), a)]
   elsif name == "atomic_addr"
-    [address_of(a, array_in(only, ts[1]))]
+    [
+      if starts_with?(after_first(ts[1], "<"), "[u64;")
+        lent_items(ground, held_by(a))
+      else
+        address_of(a, array_in(only, before_first(ts[1], "<")))
+      end
+    ]
   elsif name == "turn_room"
     [tsugiki::kiokuiki::given_on(ground, PAGE, PAGE)]
   elsif name == "turn_store"

@@ -210,6 +210,8 @@ def word_at(m, w)
     0
   elsif map?(x) and x[:lent] != nil
     cell_get(x.lent)
+  elsif map?(x) and x[:part] != nil
+    cell_get(x.part)[x.at]
   else
     x
   end
@@ -225,6 +227,22 @@ def with_word(m, w, x)
       else
         x
       end
+    )
+    m
+  elsif map?(held) and held[:part] != nil
+    xs = cell_get(held.part)
+    cell_put(
+      held.part,
+      map(
+        fn(i)
+          if i == held.at
+            x
+          else
+            xs[i]
+          end
+        end,
+        range(length(xs))
+      )
     )
     m
   else
@@ -479,6 +497,37 @@ def lent(mem, held)
 end
 
 @doc """
+lent_items: the address of a cell that holds an array of 64-bit numbers: each item is one word there, and a write to the word is a write to the item.
+"""
+def lent_items(mem, held)
+  m = cell_get(mem)
+  known = find(m.lent, (p) -> same_cell?(p[0], held))
+  if known != nil
+    known[1]
+  else
+    n = length(cell_get(held))
+    at = given(mem, 8 * n)
+    now = cell_get(mem)
+    w = floor(at / 8)
+    cell_put(
+      mem,
+      merged(
+        now,
+        {
+          words: reduce(
+            (words, i) -> assoc(words, w + i, {part: held, at: i}),
+            now.words,
+            range(n)
+          ),
+          lent: append(now.lent, [[held, at]])
+        }
+      )
+    )
+    at
+  end
+end
+
+@doc """
 lent_at: the guest's own cell an address was given for, or nil.
 """
 def lent_at(mem, addr)
@@ -630,6 +679,19 @@ test "bytes move over themselves, and compare"
   moved(mem, 4112, 4104, 8)
   assert peek(mem, 4112, 8) == {guest: true}
   assert stopped(() -> peek(mem, 4113, 1)) == :guest_trap
+end
+
+test "a cell that holds an array has an address for each item"
+  mem = fresh([])
+  c = cell([1, 2, 3])
+  at = lent_items(mem, c)
+  assert lent_items(mem, c) == at
+  assert peek(mem, at + 8, 8) == 2
+  poke(mem, at + 16, 8, 9)
+  assert cell_get(c) == [1, 2, 9]
+  cell_put(c, [4, 5, 6])
+  assert peek(mem, at, 8) == 4
+  assert lent_at(mem, at).nil?
 end
 
 test "a cell has one address, and both ways see a write"

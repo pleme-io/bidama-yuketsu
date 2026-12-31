@@ -1707,7 +1707,18 @@ def machine(name, xs)
     cell_put(a, "")
     nil
   elsif name == "rt.str_cap"
-    length_of(a)
+    held = length_of(
+      if cell?(a)
+        cell_get(a)
+      else
+        a
+      end
+    )
+    if held > 23
+      held
+    else
+      0
+    end
   elsif name == "rt.mem_replace" or name == "mem.replace"
     old = cell_get(a)
     cell_put(a, xs[1])
@@ -2276,4 +2287,10 @@ end
 
 test "inside"
   assert inside(made("Slot", nil, IN_PLACE, ["value"], [cell(7)]), 0) == 7
+end
+
+test "the room of a text is read through the variable that holds it"
+  assert machine("rt.str_cap", [cell("abc")]) == 0
+  assert machine("rt.str_cap", ["abcdefghijklmnopqrstuvwxyz"]) == 26
+  assert machine("rt.str_cap", [cell("")]) == 0
 end
