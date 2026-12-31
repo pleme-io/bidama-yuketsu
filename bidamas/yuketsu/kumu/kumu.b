@@ -4,10 +4,34 @@ kumu: Blood tokens as a tree. Every node is a map whose `k` names its kind. Patt
     first(items("fn f() -> u64 { 1 }")).name #=> "f"
 """
 
-use("kazu", [:min])
 use("retsu", %i[first last])
 use("tsugiki/kura", %i[alive kept_in_part])
+
+use(
+  "tsugiki/shiori",
+  %i[
+    advance
+    ahead
+    back_to
+    eat
+    ident
+    in_head?
+    op?
+    peek
+    place
+    reader
+    refuse
+    sees?
+    tried
+    until_close
+    want
+    with_head
+  ]
+)
+
 use("yuketsu/yomu", [:tokens])
+
+BLOOD = {fault: :blood_syntax, between: [",", ";"]}
 
 POWER = {
   "=" => 2,
@@ -55,7 +79,7 @@ items: the items of a Blood file, each with the namespace it stands in.
     items("") #=> []
 """
 def items(text)
-  p = reader(tokens(text))
+  p = reader(tokens(text), BLOOD)
   read_items(p, "", [])
 end
 
@@ -65,73 +89,12 @@ expression: one Blood expression, on its own.
     expression("1 + 2 * 3").r.k #=> :bin
 """
 def expression(text)
-  p = reader(tokens(text))
+  p = reader(tokens(text), BLOOD)
   e = expr(p, 0)
   if peek(p).t != :eof
     refuse(p, "the end")
   end
   e
-end
-
-def reader(toks)
-  {toks:, n: length(toks), at: cell(0), head: cell(false)}
-end
-
-def ahead(p, k)
-  p.toks[min(cell_get(p.at) + k, p.n - 1)]
-end
-
-def peek(p)
-  p.toks[cell_get(p.at)]
-end
-
-def advance(p)
-  t = peek(p)
-  if t.t != :eof
-    cell_put(p.at, cell_get(p.at) + 1)
-  end
-  t
-end
-
-def sees?(p, s)
-  t = peek(p)
-  t.s == s and (t.t == :op or t.t == :id)
-end
-
-def op?(t, s)
-  t.t == :op and t.s == s
-end
-
-def eat(p, s)
-  if sees?(p, s)
-    advance(p)
-    true
-  else
-    false
-  end
-end
-
-def refuse(p, wanted)
-  t = peek(p)
-  near = join(map((k) -> ahead(p, k).s, range(5)), " ")
-  raise(
-    :blood_syntax,
-    "token #{cell_get(p.at)}: wanted #{wanted}, found #{t.t} `#{near}`"
-  )
-end
-
-def want(p, s)
-  if not eat(p, s)
-    refuse(p, "`#{s}`")
-  end
-end
-
-def ident(p)
-  if peek(p).t == :id
-    advance(p).s
-  else
-    refuse(p, "a name")
-  end
 end
 
 def dotted(p)
@@ -144,51 +107,6 @@ def more(p, so_far)
     more(p, "#{so_far}.#{ident(p)}")
   else
     so_far
-  end
-end
-
-@doc """
-until_close: what `one` reads, again and again, up to `close`, with a comma or nothing between.
-"""
-def until_close(p, close, one)
-  held = cell_get(p.head)
-  cell_put(p.head, false)
-  out = gather(p, close, one, [])
-  cell_put(p.head, held)
-  reverse(out)
-end
-
-def gather(p, close, one, acc)
-  if eat(p, close)
-    acc
-  elsif peek(p).t == :eof
-    refuse(p, "`#{close}`")
-  else
-    x = one(p)
-    if not eat(p, ",")
-      eat(p, ";")
-    end
-    gather(p, close, one, cons(x, acc))
-  end
-end
-
-def with_head(p, on, f)
-  held = cell_get(p.head)
-  cell_put(p.head, on)
-  out = f()
-  cell_put(p.head, held)
-  out
-end
-
-def tried(p, f)
-  back = cell_get(p.at)
-  held = cell_get(p.head)
-  begin
-    f()
-  rescue :blood_syntax
-    cell_put(p.at, back)
-    cell_put(p.head, held)
-    nil
   end
 end
 
@@ -669,15 +587,19 @@ end
 
 def type_atom(p)
   if eat(p, "[")
-    held = cell_get(p.head)
-    cell_put(p.head, false)
-    t = read_type(p)
-    size = if eat(p, ";")
-      expr(p, 0)
-    end
-    want(p, "]")
-    cell_put(p.head, held)
-    {n: "Vec", a: [t], size:, slice: size.nil?}
+    held = with_head(
+      p,
+      false,
+      fn()
+        t = read_type(p)
+        size = if eat(p, ";")
+          expr(p, 0)
+        end
+        want(p, "]")
+        {t:, size:}
+      end
+    )
+    {n: "Vec", a: [held.t], size: held.size, slice: held.size.nil?}
   elsif eat(p, "(")
     {n: "()", a: until_close(p, ")", read_type)}
   elsif sees?(p, "|") or sees?(p, "||")
@@ -1095,14 +1017,13 @@ def postfix(p, e)
   elsif (op?(t, "<") or op?(t, "::")) and (path_like?(e) or e.k == :field)
     generic(p, e)
   elsif op?(t, "{") and not t.nl and path_like?(e)
-    if construct_ahead?(p, e) and
-        not (cell_get(p.head) and not head_construct?(p))
+    if construct_ahead?(p, e) and not (in_head?(p) and not head_construct?(p))
       advance(p)
       postfix(
         p,
         {k: :make, of: e, targs: [], fields: until_close(p, "}", initializer)}
       )
-    elsif not cell_get(p.head) and closure_ahead?(p)
+    elsif not in_head?(p) and closure_ahead?(p)
       postfix(p, {k: :call, f: e, targs: [], args: [any_closure(p)]})
     else
       e
@@ -1161,7 +1082,7 @@ def index(p)
 end
 
 def trailing(p, call)
-  if op?(peek(p), "{") and not peek(p).nl and not cell_get(p.head)
+  if op?(peek(p), "{") and not peek(p).nl and not in_head?(p)
     trailing(p, assoc(call, :args, append(call.args, [any_closure(p)])))
   elsif op?(peek(p), "|") and ahead(p, 1).t == :id and op?(ahead(p, 2), ":")
     assoc(call, :args, append(call.args, [primary(p)]))
@@ -1171,7 +1092,7 @@ def trailing(p, call)
 end
 
 def generic(p, e)
-  back = cell_get(p.at)
+  back = place(p)
   targs = tried(
     p,
     fn()
@@ -1196,7 +1117,7 @@ def generic(p, e)
       end
       joined = any?(
         (k) -> op?(ahead(p, -k), "||") or op?(ahead(p, -k), "&&"),
-        range(1, cell_get(p.at) - back)
+        range(1, place(p) - back)
       )
       if joined
         refuse(p, "type arguments")
@@ -1205,7 +1126,7 @@ def generic(p, e)
     end
   )
   if targs.nil?
-    cell_put(p.at, back)
+    back_to(p, back)
     e
   elsif op?(peek(p), "(") and not peek(p).nl
     advance(p)
@@ -1216,13 +1137,13 @@ def generic(p, e)
   elsif op?(peek(p), "{") and
       not peek(p).nl and
       construct_ahead?(p, e) and
-      not cell_get(p.head)
+      not in_head?(p)
     advance(p)
     postfix(
       p,
       {k: :make, of: e, targs:, fields: until_close(p, "}", initializer)}
     )
-  elsif op?(peek(p), "{") and not peek(p).nl and not cell_get(p.head)
+  elsif op?(peek(p), "{") and not peek(p).nl and not in_head?(p)
     postfix(p, {k: :call, f: e, targs:, args: [any_closure(p)]})
   else
     postfix(p, assoc(e, :targs, targs))
@@ -1299,7 +1220,7 @@ def part(x)
   elsif integer?(x)
     {k: :byte, b: x}
   else
-    q = reader(x)
+    q = reader(x, BLOOD)
     e = expr(q, 0)
     if peek(q).t != :eof
       refuse(q, "the end of a hole")
@@ -1405,7 +1326,7 @@ def symbol(p, t)
   elsif t.s == "["
     with_head(p, false, () -> list_literal(p))
   elsif t.s == "{"
-    cell_put(p.at, cell_get(p.at) - 1)
+    back_to(p, place(p) - 1)
     if closure_ahead?(p)
       any_closure(p)
     else
@@ -1433,7 +1354,7 @@ def symbol(p, t)
   elsif t.s == ".."
     {k: :rest}
   else
-    cell_put(p.at, cell_get(p.at) - 1)
+    back_to(p, place(p) - 1)
     refuse(p, "a value")
   end
 end
@@ -1479,7 +1400,7 @@ def word(p, t)
   w = t.s
   n = peek(p)
   brace = op?(n, "{")
-  loose = brace and not cell_get(p.head)
+  loose = brace and not in_head?(p)
   if w == "true" or w == "false"
     {k: :bool, v: w == "true"}
   elsif w == "if"
@@ -1585,7 +1506,7 @@ end
 
 def skip_block(p)
   k = closing(p, 1, 1)
-  cell_put(p.at, cell_get(p.at) + k)
+  back_to(p, place(p) + k)
 end
 
 def provided(p)
