@@ -1609,6 +1609,10 @@ def intrinsic(name, ts, xs)
     type_mark(name, last(ts))
   elsif name == "current_tid"
     1
+  elsif name == "cpu_has"
+    false
+  elsif name == "site_here"
+    0
   elsif member?(name, %w[volatile_zero_bytes volatile_zero volatile_zero_slice])
     cell_put(a, map((_) -> 0, cell_get(a)))
     nil

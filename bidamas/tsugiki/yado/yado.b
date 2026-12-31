@@ -1026,8 +1026,7 @@ def gone(path)
   elsif is_dir?(path) and length(ls(path)) > 0
     NOT_EMPTY
   else
-    rm_rf(path)
-    0
+    wired(() -> rm_rf(path))[0]
   end
 end
 
@@ -1254,10 +1253,7 @@ WORDS = {
   "host_truncate" => cut_to,
   "host_close" => shut,
   "host_remove" => gone,
-  "host_remove_tree" => fn(p)
-    rm_rf(p)
-    0
-  end,
+  "host_remove_tree" => (p) -> wired(() -> rm_rf(p))[0],
   "host_make_dir" => folder_made,
   "host_make_dirs" => folders_made,
   "host_rename" => moved,
