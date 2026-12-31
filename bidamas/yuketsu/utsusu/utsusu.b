@@ -294,11 +294,22 @@ def settle_name(c, ns, t, vars)
       if full == "std.text.Char"
         CHAR
       elsif d.k == :type
-        settle(c, d.ns, d.type, {})
+        named_as(settle(c, d.ns, d.type, {}), full, d)
       else
         ty(full, a)
       end
     end
+  end
+end
+
+@doc """
+named_as: a type under the name a program gives it with a condition, so that a trait written for that name is found; the condition does not change how blue holds it.
+"""
+def named_as(t, full, d)
+  if t.nil? or d[:holds].nil?
+    t
+  else
+    assoc(t, :named, full)
   end
 end
 
@@ -506,6 +517,8 @@ end
 def type_text(t)
   if t.nil?
     "_"
+  elsif t[:named] != nil
+    t.named
   elsif t[:bytes] == true
     "bytes"
   elsif t.a.nil? or length(t.a) == 0
@@ -3535,6 +3548,8 @@ def own_name(t)
     "std.bytes.Bytes"
   elsif t[:char] == true
     "std.text.Char"
+  elsif t[:named] != nil
+    t.named
   elsif t.n == "()" and length(t.a) > 0
     "tuple#{length(t.a)}"
   elsif t.n == "Vec" and t[:size] != nil and t.size.k == :num

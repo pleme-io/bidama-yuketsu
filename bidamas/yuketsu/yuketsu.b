@@ -1334,3 +1334,20 @@ test "a store through a value of writable slices is a store to the columns it sh
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
 end
+
+test "a trait written for a type with a condition is the one its values answer to"
+  text = unlines(
+    [
+      "pub type Low = u8 where self < 10u8",
+      "trait Say { fn say(x: Self) -> str }",
+      "impl Say for Low { fn say(x: Self) -> str { \"low\" } }",
+      "impl Say for u8 { fn say(x: Self) -> str { \"any\" } }",
+      "struct Pair { l: Low, a: u8 }",
+      "fn of(x: Low) -> str { x.say() }",
+      "test \"named\" { let p = Pair { l: 3u8, a: 3u8 }; let v: Vec<Low> = [1u8]",
+      "  assert p.l.say() == \"low\" && p.a.say() == \"any\" && of(4u8) == \"low\" && v[0].say() == \"low\"",
+      "  assert p.l == p.a && p.l + 1u8 == 4u8 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
