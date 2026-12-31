@@ -11,6 +11,7 @@ use("retsu", %i[first take_while])
 use("tsugiki/haken")
 use("tsugiki/kiokuiki", %i[given poked run_to_zero])
 use("tsugiki/mihari")
+use("tsugiki/mochimono", %i[setting variable_put])
 use("tsugiki/nagare", %i[exit_with fail_with missing trap])
 
 use(
@@ -39,12 +40,10 @@ use(
     renumbered
     rested
     sent
-    setting
     shut
     sought
     there_now
     told_to
-    variable_put
     wired
     write_next
     write_over
@@ -1812,9 +1811,15 @@ end
 LOADS = "/proc/loadavg"
 
 def vars_put(name, value)
-  code = variable_put(name, value)
+  done = variable_put(name, value)
   yuketsu::jiban::environ_stale
-  sure(code)
+  sure(
+    if done
+      0
+    else
+      tsugiki::yado::INVALID
+    end
+  )
 end
 
 @doc """
@@ -1951,7 +1956,7 @@ def copied(value, rest, kept)
             UMASK,
             WAITING,
             mem,
-            tsugiki::yado::VARS,
+            tsugiki::mochimono::VARS,
             yuketsu::jiban::SCOPES
           ],
           yuketsu::junban::held_cells

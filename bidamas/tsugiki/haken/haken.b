@@ -5,23 +5,12 @@ haken (派遣, sending workers out): the programs a guest starts and does not wa
 """
 
 use("moji", [:after_first])
+use("tsugiki/mochimono", [:setting])
 use("tsugiki/nagare", %i[exit_with missing trap])
 
 use(
   "tsugiki/yado",
-  %i[
-    carried
-    carry
-    doubled
-    heard_from
-    held
-    piped
-    sent
-    setting
-    shut
-    told_to
-    why_of
-  ]
+  %i[carried carry doubled heard_from held piped sent shut told_to why_of]
 )
 
 COPIES = 10_000_000

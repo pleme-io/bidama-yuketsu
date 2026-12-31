@@ -4,11 +4,24 @@ nagare: how a guest language's control flow runs on blue: a trap, a refusal by n
     returning(() -> leave(3)) #=> 3
 """
 
+use("moji", %i[after_first before_first includes])
+
 @doc """
 trap: stop the program on a fault; no handler of the guest language sees it.
 """
 def trap(why)
   raise(:guest_trap, why)
+end
+
+@doc """
+fault_number: the system error number a refused word of the machine names, or nil when it names none.
+
+    fault_number("Broken pipe (os error 32)") #=> 32
+"""
+def fault_number(said)
+  if includes(said, "(os error ")
+    to_int(before_first(after_first(said, "(os error "), ")"))
+  end
 end
 
 def missing(what)
@@ -228,6 +241,11 @@ end
 
 def defer_step(steps, always, f)
   cell_put(steps, cons([always, f], cell_get(steps)))
+end
+
+test "a refused word of the machine names its number, or none"
+  assert fault_number("Broken pipe (os error 32)") == 32
+  assert fault_number("no number").nil?
 end
 
 test "a return, a break and a failure each stop at their own word"

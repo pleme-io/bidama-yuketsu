@@ -5,8 +5,9 @@ yado: the machine under a guest program. The guest's own library holds its servi
 """
 
 use("junjo", [:sort_by])
-use("moji", %i[after_first before_first includes])
+use("moji", [:includes])
 use("retsu", [:first])
+use("tsugiki/mochimono", [:setting])
 use("tsugiki/nagare")
 
 OPEN = cell({held: {}})
@@ -194,8 +195,8 @@ why_of: the system error number that a refused network word names; `TOO_LATE` wh
     why_of("Broken pipe (os error 32)") #=> 32
 """
 def why_of(said)
-  if includes(said, "(os error ")
-    n = to_int(before_first(after_first(said, "(os error "), ")"))
+  n = tsugiki::nagare::fault_number(said)
+  if n != nil
     if LINUX
       get(DARWIN, n) or n
     else
@@ -1087,65 +1088,6 @@ def heard()
   end
 end
 
-VARS = cell(nil)
-
-@doc """
-variables: every variable the guest's program was given, as `NAME=value`, in the machine's order, with what the guest itself has changed.
-"""
-def variables()
-  if cell_get(VARS).nil?
-    cell_put(VARS, given_variables)
-  end
-  cell_get(VARS)
-end
-
-def given_variables()
-  filter(
-    (v) -> contains?(v, "="),
-    split(exec_capture("env", "-0").stdout, "\u{0}")
-  ) rescue
-    []
-end
-
-@doc """
-variable_put: a variable the guest sets for itself and for the programs it starts, or takes away with nil. This program's own stay as they are.
-
-    variable_put("", "x") #=> INVALID
-"""
-def variable_put(name, value)
-  if name == "" or contains?(name, "=")
-    INVALID
-  else
-    others = filter((v) -> not starts_with?(v, "#{name}="), variables)
-    cell_put(
-      VARS,
-      if value.nil?
-        others
-      else
-        append(others, ["#{name}=#{value}"])
-      end
-    )
-    0
-  end
-end
-
-def setting(name)
-  if cell_get(VARS).nil?
-    v = getenv(name)
-    [v != nil, to_s(v)]
-  else
-    v = find(cell_get(VARS), (v) -> starts_with?(v, "#{name}="))
-    [
-      v != nil,
-      if v.nil?
-        ""
-      else
-        after_first(v, "=")
-      end
-    ]
-  end
-end
-
 def sent(fd, bytes)
   text = bytes_text(bytes) rescue nil
   if text.nil?
@@ -1512,21 +1454,4 @@ end
 
 test "given"
   assert given(["a"]) == ["a"]
-end
-
-test "a variable the guest sets is seen by the guest, and this program's own stay", {
-  kind: :integration,
-  allow: %i[environment process]
-}
-  cell_put(VARS, nil)
-  assert setting("YADO_NONE") == [false, ""]
-  assert not empty?(variables)
-  assert variable_put("YADO_NONE", "a=b") == 0
-  assert setting("YADO_NONE") == [true, "a=b"]
-  assert getenv("YADO_NONE").nil?
-  assert member?("YADO_NONE=a=b", variables)
-  assert variable_put("YADO_NONE", nil) == 0
-  assert setting("YADO_NONE") == [false, ""]
-  assert variable_put("A=B", "x") == INVALID
-  cell_put(VARS, nil)
 end

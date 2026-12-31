@@ -31,10 +31,11 @@ use(
   ]
 )
 
+use("tsugiki/mochimono", [:variables])
 use("tsugiki/nagare", %i[after missing trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
 
-use("tsugiki/yado", %i[allowed held put_at read_from variables])
+use("tsugiki/yado", %i[allowed held put_at read_from])
 use("yuketsu/junban", %i[LOOKS looked pump waited])
 use("yuketsu/miyaku", %i[IN_PLACE inside made merged])
 
