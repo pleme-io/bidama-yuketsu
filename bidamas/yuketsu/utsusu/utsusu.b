@@ -7,6 +7,12 @@ utsusu: a Blood tree lowered to tatara-lisp forms, the tree blue itself runs. A 
 use("moji", [:after_first])
 use("retsu", %i[first last rest])
 use("tsugiki/haba", %i[INTS limits narrowed number_bits wrap_neg])
+
+use(
+  "tsugiki/kumiki",
+  %i[begin_of call_rt fun_of if_of let_in list_of sym thunk]
+)
+
 use("tsugiki/nagare", [:missing])
 use("yuketsu/hon", [:full])
 use("yuketsu/kumu", %i[capital? items whole])
@@ -29,42 +35,6 @@ PRELUDE = unlines(
     "pub struct Pair { before: str, after: str }"
   ]
 )
-
-def sym(name)
-  first(read_forms(name))
-end
-
-def call_rt(name, args)
-  cons(sym("rt-#{name}"), args)
-end
-
-def fun_of(params, body)
-  [sym("lambda"), params, body]
-end
-
-def thunk(body)
-  fun_of([], body)
-end
-
-def let_in(s, value, body)
-  [sym("let"), [[s, value]], body]
-end
-
-def begin_of(forms)
-  if length(forms) == 1
-    first(forms)
-  else
-    cons(sym("begin"), forms)
-  end
-end
-
-def if_of(c, yes, no)
-  [sym("if"), c, yes, no]
-end
-
-def list_of(forms)
-  cons(sym("list"), forms)
-end
 
 def fresh(c, base)
   n = cell_get(c.count) + 1
@@ -6482,4 +6452,11 @@ end
 
 test "at_home"
   assert at_home({ns: "std", name: "std.sys.SystemFs"}).ns == "std.sys"
+end
+
+test "self_in"
+  assert self_in(
+    {n: "buf", a: [{n: "Self", a: []}]},
+    {n: "buf", a: [{n: "u8", a: []}]}
+  ).n == "u8"
 end

@@ -10,6 +10,7 @@ use("retsu", %i[first flat_map rest])
 use("settei")
 use("tsugiki/kura")
 use("tsugiki/kurai")
+use("tsugiki/kumiki")
 use("tsugiki/namamoji")
 use("tsugiki/tanzou", [:runs_here?])
 use("tsugiki/touketsu", %i[reached tried valued written])
@@ -36,46 +37,26 @@ use(
 )
 
 @doc """
-symbols: the names a form reads, each once.
+named_in: the runtime's words and the definitions a form names.
 """
-def symbols(form)
-  map(first, map_entries(noted({}, form)))
-end
-
-def noted(acc, form)
-  if symbol?(form)
-    n = to_s(form)
-    if starts_with?(n, "rt-") or starts_with?(n, "g_")
-      assoc(acc, n, true)
-    else
-      acc
-    end
-  elsif list?(form)
-    reduce(noted, acc, form)
-  else
-    acc
-  end
+def named_in(form)
+  tsugiki::kumiki::symbols(form, %w[rt- g_])
 end
 
 @doc """
 live: a form of a program as a value blue calls, given the runtime and the definitions it names.
 """
 def live(p, form)
-  names = symbols(form)
-  f = eval(
-    [first(read_forms("lambda")), map((n) -> first(read_forms(n)), names), form]
-  )
-  f(
-    *map(
-      fn(n)
-        if starts_with?(n, "rt-")
-          word_of(p, after_first(n, "rt-"))
-        else
-          known(p, n)
-        end
-      end,
-      names
-    )
+  tsugiki::kumiki::bound(
+    form,
+    tsugiki::kumiki::symbols(form, %w[rt- g_]),
+    fn(n)
+      if starts_with?(n, "rt-")
+        word_of(p, after_first(n, "rt-"))
+      else
+        known(p, n)
+      end
+    end
   )
 end
 
@@ -512,7 +493,7 @@ frozen: a file of Blood tests as the text of one form: its definitions, then the
 def frozen(p, shown)
   bodies = map((t) -> tried((_n) -> (t.form)(), t.name), shown)
   own = cell({})
-  named = (form) -> append(symbols(form), methods(p, own, form))
+  named = (form) -> append(named_in(form), methods(p, own, form))
   asked = reached(
     flat_map(bodies, named),
     named,
