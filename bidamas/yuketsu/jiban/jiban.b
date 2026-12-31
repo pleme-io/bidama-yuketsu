@@ -12,6 +12,7 @@ use("tsugiki/haba", %i[INTS bits_of fit of_bits wrapping])
 use(
   "tsugiki/kiokuiki",
   %i[
+    blank
     freed
     fresh
     given
@@ -24,6 +25,7 @@ use(
     peeked
     poke
     poked
+    protect
     run_to_zero
     there?
   ]
@@ -514,7 +516,11 @@ mapped: new pages, empty or with the bytes of an open file from a place on. A pr
 """
 def mapped(size, prot, flags, fd, off)
   if fd < 0
-    tsugiki::kiokuiki::given_on(ground, size, PAGE)
+    at = tsugiki::kiokuiki::given_on(ground, size, PAGE)
+    if how_of(prot) != :open
+      protect(ground, at, size, how_of(prot))
+    end
+    at
   else
     code = unmappable(size, prot, flags, fd, off)
     if code == 0 and bit_and(flags, SHARED) != 0
@@ -527,6 +533,28 @@ def mapped(size, prot, flags, fd, off)
       cell_put(LAST_ERROR, code)
       FAILED
     end
+  end
+end
+
+@doc """
+FIXED: the flag of a map that takes the place of the pages at its address.
+"""
+FIXED = 16
+
+NO_MEMORY = 12
+
+@doc """
+how_of: what the protection bits of the system allow.
+
+    how_of(1) #=> :read
+"""
+def how_of(prot)
+  if bit_and(prot, TO_WRITE) != 0
+    :open
+  elsif bit_and(prot, 1) != 0
+    :read
+  else
+    :none
   end
 end
 
@@ -590,7 +618,15 @@ def system_word(service, op)
       end
     end
   elsif op == "mmap"
-    (_hint, size, prot, flags, fd, off) -> mapped(size, prot, flags, fd, off)
+    fn(hint, size, prot, flags, fd, off)
+      if fd < 0 and bit_and(flags, FIXED) != 0 and there?(ground, hint, size)
+        blank(ground, hint, size)
+        protect(ground, hint, size, how_of(prot))
+        hint
+      else
+        mapped(size, prot, flags, fd, off)
+      end
+    end
   elsif op == "munmap"
     fn(at, size)
       if get(cell_get(ground).sizes, at) == size
@@ -599,7 +635,17 @@ def system_word(service, op)
       end
       0
     end
-  elsif op == "mprotect" or op == "madvise"
+  elsif op == "mprotect"
+    fn(at, size, prot)
+      if there?(ground, at, size)
+        protect(ground, at, size, how_of(prot))
+        0
+      else
+        cell_put(LAST_ERROR, NO_MEMORY)
+        -1
+      end
+    end
+  elsif op == "madvise"
     (_at, _size, _how) -> 0
   elsif op == "dlsym"
     (_handle, _name) -> 0

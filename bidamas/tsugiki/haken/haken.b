@@ -27,6 +27,10 @@ use(
 COPIES = 10_000_000
 ABORTED = 6
 
+NOT_THERE = 11
+
+NOT_ALLOWED = 10
+
 SENT = cell([])
 KNOWN = cell([])
 MADE = cell(COPIES)
@@ -160,9 +164,19 @@ rescue :guest_trap, :guest_assert as e
   {status: -1, signal: signal_in(e.message)}
 end
 
+@doc """
+signal_in: the signal a trap ends a program with: the one it names, a page fault for a place in no block or one that is shut, else an abort.
+
+    signal_in("8 bytes at 0 are in no block") #=> 11
+"""
 def signal_in(message)
   if contains?(message, "ended on signal ")
     to_int!(after_first(message, "ended on signal "))
+  elsif ends_with?(message, "are in no block")
+    NOT_THERE
+  elsif ends_with?(message, "are shut") or
+      ends_with?(message, "may not be written")
+    NOT_ALLOWED
   else
     ABORTED
   end
@@ -300,4 +314,12 @@ def until_ended(pid, left)
     exec_ok?("sleep", "0.02")
     until_ended(pid, left - 1)
   end
+end
+
+test "a trap on memory ends a program as a page fault does"
+  assert signal_in("8 bytes at 0 are in no block") == NOT_THERE
+  assert signal_in("1 bytes at 4096 are shut") == NOT_ALLOWED
+  assert signal_in("1 bytes at 4096 may not be written") == NOT_ALLOWED
+  assert signal_in("the program ended on signal 9") == 9
+  assert signal_in("assert") == ABORTED
 end

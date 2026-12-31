@@ -27,6 +27,7 @@ def fresh(areas)
         wide: [],
         sizes: {},
         lent: [],
+        shut: [],
         next: HEAP,
         live: 0,
         given: 0
@@ -136,7 +137,14 @@ def freed(mem, at)
     end
     cell_put(
       mem,
-      merged(left, {sizes: dissoc(m.sizes, at), live: m.live - size})
+      merged(
+        left,
+        {
+          sizes: dissoc(m.sizes, at),
+          live: m.live - size,
+          shut: uncovered(m.shut, at, at + size)
+        }
+      )
     )
     nil
   end
@@ -165,13 +173,12 @@ def without_pages(m, at, size)
 end
 
 def without_wide(m, at, size)
-  written = filter(
-    (w) -> 8 * w >= at and 8 * w < at + size,
-    map((kv) -> kv[0], map_entries(m.words))
-  )
   merged(
     m,
-    {wide: filter((b) -> b[0] != at, m.wide), words: without(m.words, written)}
+    {
+      wide: filter((b) -> b[0] != at, m.wide),
+      words: without(m.words, written_in(m, at, size))
+    }
   )
 end
 
@@ -180,12 +187,82 @@ def without(words, gone)
 end
 
 @doc """
-inside: traps when `n` bytes at an address are not all in one block.
+inside: traps when `n` bytes at an address are not all in one block, or lie where nothing may be read.
 """
 def inside(m, addr, n)
   if n > 0 and not in_one?(m, addr, n)
     trap("#{n} bytes at #{addr} are in no block")
+  elsif m.shut != [] and n > 0 and barred?(m, addr, n, [:none])
+    trap("#{n} bytes at #{addr} are shut")
   end
+end
+
+@doc """
+kept: traps when `n` bytes at an address may not be written.
+"""
+def kept(m, addr, n)
+  if m.shut != [] and n > 0 and barred?(m, addr, n, %i[none read])
+    trap("#{n} bytes at #{addr} may not be written")
+  end
+end
+
+def barred?(m, addr, n, hows)
+  member?(how_at(m, addr), hows) or member?(how_at(m, addr + n - 1), hows)
+end
+
+def how_at(m, addr)
+  held = find(m.shut, (s) -> s[0] <= addr and addr < s[1])
+  if held.nil?
+    :open
+  else
+    held[2]
+  end
+end
+
+def uncovered(shut, from, to)
+  filter((s) -> s[0] < from or s[1] > to, shut)
+end
+
+@doc """
+protect: says what may be done with a run of bytes from now on: `:none`, `:read`, or `:open` for both. The last word on a byte holds.
+"""
+def protect(mem, at, size, how)
+  m = cell_get(mem)
+  left = uncovered(m.shut, at, at + size)
+  cell_put(
+    mem,
+    assoc(
+      m,
+      :shut,
+      if how == :open and not any?((s) -> s[0] < at + size and s[1] > at, left)
+        left
+      else
+        cons([at, at + size, how], left)
+      end
+    )
+  )
+  nil
+end
+
+@doc """
+blank: a run of bytes made 0 again, its words forgotten.
+"""
+def blank(mem, at, size)
+  m = cell_get(mem)
+  words = if size < WIDE
+    range(floor(at / 8), floor((at + size + 7) / 8))
+  else
+    written_in(m, at, size)
+  end
+  cell_put(mem, assoc(m, :words, without(m.words, words)))
+  nil
+end
+
+def written_in(m, at, size)
+  filter(
+    (w) -> 8 * w >= at and 8 * w < at + size,
+    map((kv) -> kv[0], map_entries(m.words))
+  )
 end
 
 @doc """
@@ -296,6 +373,7 @@ poke: writes `n` bytes of a number at an address, or a whole guest value where a
 def poke(mem, addr, n, x)
   m = cell_get(mem)
   inside(m, addr, n)
+  kept(m, addr, n)
   w = shift_right_logical(addr, 3)
   o = bit_and(addr, 7)
   cell_put(
@@ -336,7 +414,7 @@ peeked: `n` bytes from an address on, as a list.
 """
 def peeked(mem, addr, n)
   m = cell_get(mem)
-  if n < WORTH_IT or not in_one?(m, addr, n)
+  if n < WORTH_IT or m.shut != [] or not in_one?(m, addr, n)
     map((i) -> peek(mem, addr + i, 1), range(n))
   else
     words = range(
@@ -397,7 +475,8 @@ poked: a list of bytes written from an address on.
 """
 def poked(mem, addr, bytes)
   n = length(bytes)
-  if n < WORTH_IT or not in_one?(cell_get(mem), addr, n)
+  m0 = cell_get(mem)
+  if n < WORTH_IT or m0.shut != [] or not in_one?(m0, addr, n)
     each_at(mem, addr, bytes, 1)
   else
     head = bit_and(8 - bit_and(addr, 7), 7)
@@ -679,6 +758,26 @@ test "bytes move over themselves, and compare"
   moved(mem, 4112, 4104, 8)
   assert peek(mem, 4112, 8) == {guest: true}
   assert stopped(() -> peek(mem, 4113, 1)) == :guest_trap
+end
+
+test "a run that is shut traps, one that is read-only takes no write, and what is opened again is back"
+  mem = fresh([])
+  at = given_on(mem, 3 * 4096, 4096)
+  poke(mem, at + 4096, 8, 7)
+  protect(mem, at, 3 * 4096, :none)
+  assert (peek(mem, at + 4096, 8) rescue "trap") == "trap"
+  protect(mem, at + 4096, 4096, :read)
+  assert peek(mem, at + 4096, 8) == 7
+  assert (poke(mem, at + 4096, 8, 1) rescue "trap") == "trap"
+  assert (peek(mem, at + 8190, 4) rescue "trap") == "trap"
+  protect(mem, at + 4096, 4096, :open)
+  poke(mem, at + 4096, 8, 1)
+  assert peek(mem, at + 4096, 8) == 1
+  assert (peek(mem, at, 1) rescue "trap") == "trap"
+  protect(mem, at, 3 * 4096, :open)
+  assert cell_get(mem).shut == []
+  blank(mem, at, 3 * 4096)
+  assert peek(mem, at + 4096, 8) == 0
 end
 
 test "a cell that holds an array has an address for each item"
