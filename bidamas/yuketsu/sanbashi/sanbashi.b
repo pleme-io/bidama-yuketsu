@@ -533,6 +533,8 @@ def option_at(fd, level, name)
     [0, word_bytes(0, 4)]
   elsif level == SOCKETS and name == 4104
     [0, word_bytes(s.kind, 4)]
+  elsif [level, name] == TOLD_OF_TCP
+    tcp_state(s)
   elsif member?([level, name], KEPT)
     [
       0,
@@ -547,6 +549,23 @@ def option_at(fd, level, name)
     ]
   else
     [NO_OPTION, []]
+  end
+end
+
+@doc """
+TOLD_OF_TCP: Darwin's `TCP_CONNECTION_INFO`, whose first byte is the state of the connection. It is how a guest there learns that a socket listens.
+"""
+TOLD_OF_TCP = [6, 262]
+
+NOT_OF_THIS_KIND = 102
+
+def tcp_state(s)
+  if s.family == LOCAL
+    [NOT_OF_THIS_KIND, []]
+  elsif s.kind != STREAM
+    [INVALID, []]
+  else
+    [0, word_bytes(get({listening: 1, connected: 4}, s.state) or 0, 4)]
   end
 end
 
@@ -824,6 +843,20 @@ test "a path ends at its zero, or where its field ends when it fills the field"
   assert path_in([append([106, 1], path)]) == bytes_text(path)
   assert path_in([append([106, 1], take(3, path), [0, 98, 98])]) == "/aa"
   assert path_in([[2, 1]]) == ""
+end
+
+test "a socket says whether it listens in the words Darwin has for each kind"
+  state = (fd) -> option_at(fd, TOLD_OF_TCP[0], TOLD_OF_TCP[1])
+  made_as = (family, kind) -> opened_as(family, kind)[1]
+  tcp = made_as(V4, STREAM)
+  assert state(tcp) == [0, [0, 0, 0, 0]]
+  noted(tcp, %i[state listening])
+  assert state(tcp) == [0, [1, 0, 0, 0]]
+  noted(tcp, %i[state connected])
+  assert state(tcp) == [0, [4, 0, 0, 0]]
+  assert state(made_as(V4, POST)) == [INVALID, []]
+  assert state(made_as(LOCAL, STREAM)) == [NOT_OF_THIS_KIND, []]
+  assert state(-1) == [missing_socket(-1), []]
 end
 
 test "an address goes to C's form and back"
