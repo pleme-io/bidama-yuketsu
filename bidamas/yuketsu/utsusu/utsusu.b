@@ -1684,6 +1684,85 @@ def sameness(c, t)
 end
 
 @doc """
+ranking: how two values of a type are ordered when it is not number by number and part by part as blue holds them, as a form that is a function; nil when it is. An unsigned number of 64 bits is one, and a type whose `cmp` a program wrote.
+"""
+def ranking(c, t)
+  ranked(c, t, [])
+end
+
+@doc """
+in_order: the `std.Ordering` of two lowered values of a type.
+"""
+def in_order(c, t, xs)
+  f = ranking(c, t)
+  if f.nil?
+    call_rt("ordered", xs)
+  else
+    call_rt("ordering", [cons(f, xs)])
+  end
+end
+
+def ranked(c, t, seen)
+  if t.nil? or member?(type_text(t), seen)
+    nil
+  elsif t.n == "u64"
+    sym("rt-order-u64")
+  elsif own_word(c, t, "cmp") != nil
+    a = fresh(c, "a")
+    b = fresh(c, "b")
+    fun_of([a, b], call_rt("rank", [[wanted(c, "#{t.n}.cmp"), a, b]]))
+  elsif t.n == "Vec" and length(value_or(t.a, [])) > 0
+    inner = ranked(c, first(t.a), seen)
+    if inner != nil
+      ranked_by(c, "order-each", inner)
+    end
+  elsif t.n == "()"
+    ranked_parts(c, [value_or(t.a, [])], seen)
+  elsif t.n == "std.Option"
+    ranked_parts(c, [t.a, t.a], seen)
+  elsif user_type?(t) and
+      derived?(c, t.n, "std.Ord") and
+      get(tables(c, :types), t.n) != nil
+    d = get(tables(c, :types), t.n)
+    vars = zip_vars(d.params, t.a)
+    ranked_parts(
+      c,
+      map(
+        (fields) -> map((f) -> settle(c, d.ns, f.type, vars), fields),
+        if d.k == :enum
+          map((v) -> v.fields, d.variants)
+        else
+          [d.fields]
+        end
+      ),
+      cons(type_text(t), seen)
+    )
+  end
+end
+
+def ranked_parts(c, variants, seen)
+  fs = map((ts) -> map((t) -> ranked(c, t, seen), ts), variants)
+  if any?((row) -> any?((f) -> f != nil, row), fs)
+    ranked_by(
+      c,
+      "order-in",
+      list_of(
+        map(
+          (row) -> list_of(map((f) -> value_or(f, sym("rt-order-of")), row)),
+          fs
+        )
+      )
+    )
+  end
+end
+
+def ranked_by(c, word, rule)
+  a = fresh(c, "a")
+  b = fresh(c, "b")
+  fun_of([a, b], call_rt(word, [rule, a, b]))
+end
+
+@doc """
 says_itself?: whether a type, or a type inside it, has a `Show` a program wrote.
 """
 def says_itself?(c, t, seen)
@@ -1783,7 +1862,12 @@ def kept_word(c, t, kind, name, x, args)
       length(t.a) > 0
     sameness(c, first(t.a))
   end
-  if f.nil?
+  order = if kind == "list-edit" and name == "sort" and length(t.a) > 0
+    ranking(c, first(t.a))
+  end
+  if order != nil
+    call_rt(kind, [name, x, list_of([order])])
+  elsif f.nil?
     call_rt(kind, [name, x, args])
   else
     call_rt("kept-by", [f, sym("rt-#{kind}"), name, x, args])
@@ -2050,12 +2134,7 @@ def compared(c, op, a, b, t)
   elsif int?(t) or fraction?(t) or t != nil and t.n == "lit"
     [sym(op), a, b]
   else
-    f = own_word(c, t, "cmp")
-    if f.nil?
-      [sym(op), call_rt("order-of", [a, b]), 0]
-    else
-      [sym(op), call_rt("rank", [[wanted(c, "#{t.n}.cmp"), a, b]]), 0]
-    end
+    [sym(op), [value_or(ranking(c, t), sym("rt-order-of")), a, b], 0]
   end
 end
 
@@ -3035,7 +3114,7 @@ def user_call(c, env, f0, args, targs, want)
     unify(d.tparams, d.ret, want, {"#open" => d.tparams})
   end
   open = self_bound(d, start, c)
-  settled = reduce(
+  read = reduce(
     fn(acc, i)
       v = acc[0]
       a = bare(all[i])
@@ -3067,6 +3146,7 @@ def user_call(c, env, f0, args, targs, want)
     [open, []],
     range(n)
   )
+  settled = told_by_closures(c, env, d, read[0], read[1])
   vars = settled[0]
   wants = map((q) -> settle(c, d.ns, q.type, vars), d.params)
   ret = settle(c, d.ns, d.ret, vars)
@@ -3646,7 +3726,8 @@ HARD = {
   "set" => "buf_set",
   "pop" => "buf_pop",
   "copy_from_slice" => "buf_copy",
-  "copy_from_str" => "buf_copy"
+  "copy_from_str" => "buf_copy",
+  "copy_within" => "buf_within"
 }
 
 def built_method(c, env, e, r, name, want)
@@ -3722,7 +3803,11 @@ def built_method_plain(c, env, e, r, name, _want)
               else
                 []
               end,
-              [[sym("second"), s]]
+              if kind == "list-edit" and name == "retain"
+                [call_rt("let-go", [[sym("second"), s]])]
+              else
+                [[sym("second"), s]]
+              end
             )
           )
         )
@@ -3784,7 +3869,7 @@ def built_method_plain(c, env, e, r, name, _want)
           forms
         )
       elsif kind == "order"
-        call_rt("ordered", cons(r[0], forms))
+        in_order(c, t, cons(r[0], forms))
       elsif kind == "eq"
         operate(c, "==", r[0], first(forms), t)[0]
       elsif kind == "any"
@@ -4100,7 +4185,8 @@ def known_call_plain(c, env, e, p, want)
       ]
     end
   elsif w == "Ord.cmp"
-    [call_rt("ordered", lower_all([])), ORDERING]
+    both = passed_types(c, env, e.args, [])
+    [in_order(c, first_or_nil(filter(known?, both[1])), both[0]), ORDERING]
   elsif w == "Eq.eq"
     [cons(sym("equal?"), lower_all([])), BOOL]
   elsif w == "text.show"
@@ -4286,6 +4372,56 @@ def label_value(c, env, args, name, default)
   else
     low(c, env, x.e, U64)[0]
   end
+end
+
+@doc """
+told_by_closures: the type variables of a call and its arguments, once each closure whose answer is the only one to say what a variable is has been read.
+"""
+def told_by_closures(c, env, d, vars, args)
+  reduce(
+    fn(acc, i)
+      v = acc[0]
+      a = bare(args[i])
+      written = d.params[i].type
+      if a.k == :closure and
+          a[:gives].nil? and
+          written != nil and
+          written.n == "fn" and
+          names_open?(d.tparams, v, written.r)
+        want = settle(c, d.ns, written, v)
+        r = closure(c, env, a, assoc(want, :r, nil))
+        got = r[1].r
+        [
+          unify(d.tparams, written.r, got, v),
+          append(
+            acc[1],
+            [
+              if known?(got) and not any?((t) -> not known?(t), r[1].a)
+                {k: :low, r:}
+              else
+                args[i]
+              end
+            ]
+          )
+        ]
+      else
+        [v, append(acc[1], [args[i]])]
+      end
+    end,
+    [vars, []],
+    range(length(args))
+  )
+end
+
+@doc """
+names_open?: whether a written type names a type variable no argument has told yet.
+"""
+def names_open?(open, vars, t)
+  t != nil and
+    (
+      member?(t.n, open) and get(vars, t.n).nil? or
+      any?((x) -> names_open?(open, vars, x), value_or(t[:a], []))
+    )
 end
 
 @doc """

@@ -212,7 +212,7 @@ def div_in(low, high, a, b)
 end
 
 def neg_in(low, high, a)
-  if a == low
+  if a == low and low != 0
     trap("neg overflow")
   end
   held(low, high, -a, "neg")
@@ -808,4 +808,11 @@ test "a number of 32 bits turns within its bits"
   assert turned(32, false, 1, 1) == 2_147_483_648
   assert turned(32, false, 7, 0) == 7
   assert turned(32, true, 7, 32) == 7
+end
+
+test "nothing negated is nothing, unsigned too"
+  assert neg_in(0, 255, 0) == 0
+  assert neg_in(-128, 127, 5) == -5
+  assert (neg_in(0, 255, 1) rescue :guest_trap) == :guest_trap
+  assert (neg_in(-128, 127, -128) rescue :guest_trap) == :guest_trap
 end

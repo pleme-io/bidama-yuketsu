@@ -501,8 +501,79 @@ def order_of(a, b)
     end
   elsif boolean?(a)
     compare(converted("bool", "u8", a), converted("bool", "u8", b))
+  elsif a.nil?
+    0
+  elsif a != a or b != b
+    compare(nan_place(a), nan_place(b))
   else
     compare(a, b)
+  end
+end
+
+def nan_place(x)
+  if x != x
+    1
+  else
+    0
+  end
+end
+
+@doc """
+order_u64: the order of two unsigned numbers of 64 bits, which blue holds as signed ones.
+
+    order_u64(-1, 5) #=> 1
+"""
+def order_u64(a, b)
+  if below(a, b)
+    -1
+  elsif a == b
+    0
+  else
+    1
+  end
+end
+
+@doc """
+order_in: the order of two values by one rule for each part, `fs`, a list of rules for each variant.
+
+    order_in([[order_u64]], made("Id", nil, 0, ["n"], [-1]), made("Id", nil, 0, ["n"], [5])) #=> 1
+"""
+def order_in(fs, a, b)
+  if list?(a)
+    order_parts(fs[0], a, b, 0)
+  elsif a.o == b.o
+    order_parts(fs[max(a.o, 0)], a.p, b.p, 0)
+  else
+    compare(a.o, b.o)
+  end
+end
+
+def order_parts(fs, a, b, i)
+  if i >= length(fs)
+    0
+  else
+    f = fs[i]
+    o = f(a[i], b[i])
+    if o == 0
+      order_parts(fs, a, b, i + 1)
+    else
+      o
+    end
+  end
+end
+
+@doc """
+order_each: the order of two lists by the rule of their items.
+
+    order_each(order_u64, [1, -1], [1, 5]) #=> 1
+"""
+def order_each(f, a, b)
+  n = min(length(a), length(b))
+  i = find(range(n), (j) -> f(a[j], b[j]) != 0)
+  if i.nil?
+    compare(length(a), length(b))
+  else
+    f(a[i], b[i])
   end
 end
 
@@ -864,6 +935,49 @@ def list_word(name, xs, args)
   end
 end
 
+@doc """
+at_most: an unsigned count, no more than `n`.
+
+    at_most(-1, 5) #=> 5
+"""
+def at_most(count, n)
+  if count < 0 or count > n
+    n
+  else
+    count
+  end
+end
+
+@doc """
+retained: the items `keep` says yes to, and the failure that stopped it, or nil. What it was not asked about stays, the item it failed on first.
+"""
+def retained(keep, xs)
+  asked = cell(0)
+  kept = cell([])
+  each_of(
+    xs,
+    fn(x)
+      yes = keep(x)
+      cell_put(asked, cell_get(asked) + 1)
+      if yes
+        cell_put(kept, cons(x, cell_get(kept)))
+      end
+    end
+  )
+  [reverse(cell_get(kept)), nil]
+rescue :guest_fail as e
+  [append(reverse(cell_get(kept)), drop(cell_get(asked), xs)), {fault: e}]
+end
+
+@doc """
+let_go: goes on, or fails now with the failure a word kept until its list was put back.
+"""
+def let_go(kept)
+  if kept != nil
+    raise(kept.fault)
+  end
+end
+
 def removed(xs, i)
   append(take(i, xs), drop(i + 1, xs))
 end
@@ -902,13 +1016,18 @@ def list_edit(name, xs, args)
   elsif name == "clear"
     [[], nil]
   elsif name == "truncate"
-    [take(min(a, n), xs), nil]
+    [take(at_most(a, n), xs), nil]
   elsif name == "reverse"
     [reverse(xs), nil]
   elsif name == "retain"
-    [filter(a, xs), nil]
+    retained(a, xs)
   elsif name == "sort"
-    [sort_with(order_of, xs), nil]
+    f = if a.nil?
+      order_of
+    else
+      a
+    end
+    [sort_with(f, xs), nil]
   elsif name == "sort_by"
     [sort_with((x, y) -> a(x, y).o - 1, xs), nil]
   elsif name == "reserve"
@@ -921,8 +1040,10 @@ def list_edit(name, xs, args)
   elsif name == "set"
     got(xs, a)
     [with_index(xs, a, args[1]), nil]
-  elsif name == "consume" or name == "drop_front"
+  elsif name == "consume"
     [cut(xs, a, nil), nil]
+  elsif name == "drop_front"
+    [drop(at_most(a, n), xs), nil]
   elsif name == "resize"
     [append(take(min(a, n), xs), filled(args[1], max(0, a - n))), nil]
   elsif name == "try_pop"
@@ -945,6 +1066,13 @@ def list_edit(name, xs, args)
       [removed(xs, a), some_of(xs[a])]
     end
   elsif name == "copy_within"
+    if at_most(a, n) != a or
+        at_most(args[1], n) != args[1] or
+        at_most(args[2], n - max(a, args[1])) != args[2]
+      trap("requires_violation in std.Vec.copy_within")
+    end
+    [copied(xs, a, xs, args[1], args[2]), nil]
+  elsif name == "buf_within"
     [copied(xs, a, xs, args[1], args[2]), nil]
   elsif name == "buf_copy"
     [copied(xs, a, args[1], args[2], args[3]), nil]
@@ -1990,6 +2118,11 @@ def words()
     "option-word" => option_word,
     "ordered" => ordered,
     "order-of" => order_of,
+    "order-u64" => order_u64,
+    "order-in" => order_in,
+    "order-each" => order_each,
+    "let-go" => let_go,
+    "ordering" => ordering,
     "text-of" => text_of,
     "shown-by" => shown_by,
     "shown-in" => shown_in,
@@ -2026,4 +2159,121 @@ def words()
     "intrinsic" => intrinsic,
     "some-of" => some_of
   }
+end
+
+test "an order follows the type: unsigned numbers, a program's own rule, and not-a-number last"
+  nan = INFINITE - INFINITE
+  assert order_of(nan, 1.0) == 1
+  assert order_of(1.0, nan) == -1
+  assert order_of(nan, nan) == 0
+  assert order_of(nil, nil) == 0
+  assert order_each(order_u64, [-1], []) == 1
+  assert order_each(order_u64, [], []) == 0
+  assert list_edit("sort", [-1, 5], [order_u64]) == [[5, -1], nil]
+  assert list_edit("sort", [5, -1], []) == [[-1, 5], nil]
+end
+
+test "a filter that fails keeps what it has, and what it did not ask about"
+  picky = fn(x)
+    if x == 3
+      fail_with(failure("Boom"))
+    end
+    x > 1
+  end
+  [kept, fault] = list_edit("retain", [1, 2, 3, 0], [picky])
+  assert kept == [2, 3, 0]
+  assert (let_go(fault) rescue :guest_fail) == :guest_fail
+  assert let_go(nil).nil?
+  assert list_edit("retain", [], [picky]) == [[], nil]
+end
+
+test "a count over the signed half is a large one"
+  assert list_edit("drop_front", [1, 2], [-1]) == [[], nil]
+  assert list_edit("truncate", [1, 2], [-1]) == [[1, 2], nil]
+  assert (list_edit("copy_within", [1, 2], [1, 0, 2]) rescue :guest_trap) ==
+    :guest_trap
+end
+
+test "code_of_bytes"
+  assert code_of_bytes([195, 169]) == 233
+end
+
+test "mul_high"
+  assert mul_high(64, -1, -1) == -2
+end
+
+test "of_small_bits"
+  assert of_small_bits("f32", 1_065_353_216) == 1.0
+end
+
+test "small_bits"
+  assert small_bits("f32", 1.0) == 1_065_353_216
+end
+
+test "float_div"
+  assert float_div(1.0, 2.0) == 0.5
+end
+
+test "merged"
+  assert merged("&", 6, 3) == 2
+end
+
+test "intrinsic"
+  assert intrinsic("rotate_left", %w[u8 u8 u64], [129, 1]) == 3
+end
+
+test "word"
+  assert word("len", [1, 2], []) == 2
+end
+
+test "same_lists?"
+  assert same_lists?((x, y) -> x == y, [1, 2], [1, 2]) == true
+end
+
+test "place_of"
+  assert place_of([["a", 1]], "a") == 0
+end
+
+test "at_most"
+  assert at_most(-1, 5) == 5
+end
+
+test "as_text"
+  assert as_text([104, 105]) == "hi"
+end
+
+test "shown_by"
+  assert shown_by((x, s) -> cell_put(s, "<#{x}>"), 1) == "<1>"
+end
+
+test "shown_in"
+  assert shown_in("Vec", [(x) -> "<#{x}>"], [1, 2]) == "[<1>, <2>]"
+end
+
+test "show"
+  assert show(made("a.Door", "Open", 0, [], [])) == "Door.Open"
+end
+
+test "filled_hole"
+  assert filled_hole([1, 2, 3], 0) == [3, 2]
+end
+
+test "rank"
+  assert rank(ordering(5)) == 1
+end
+
+test "order_in"
+  assert order_in(
+    [[order_u64]],
+    made("Id", nil, 0, ["n"], [-1]),
+    made("Id", nil, 0, ["n"], [5])
+  ) == 1
+end
+
+test "number_word"
+  assert number_word("i64", "abs", -4, []) == 4
+end
+
+test "inside"
+  assert inside(made("Slot", nil, IN_PLACE, ["value"], [cell(7)]), 0) == 7
 end
