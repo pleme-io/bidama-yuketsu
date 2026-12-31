@@ -4157,21 +4157,12 @@ end
 known_call: a call of a word Blood's own library holds, answered by the runtime; an integer's method may be called on its type.
 """
 def known_call(c, env, e, p, want)
-  r_out = known_call_plain(c, env, e, p, want)
-  cell_put(c.fallible, false)
-  r_out
-end
-
-def known_call_plain(c, env, e, p, want)
   w = if starts_with?(p, "std.")
     after_first(p, ".")
   else
     p
   end
   parts = split(w, ".")
-  ts = given_types(c, env, e)
-  owner = resolve(c, :types, ns_of(env), butlast_name(p))
-  lower_all = (wants) -> passed_types(c, env, e.args, wants)[0]
   if length(parts) == 2 and
       get(FAMILIES, parts[0]) != nil and
       knows?(get(FAMILIES, parts[0]), parts[1]) and
@@ -4185,7 +4176,19 @@ def known_call_plain(c, env, e, p, want)
       args: rest(e.args)
     }
     built_method(c, env, m, low(c, env, o, nil), parts[1], want)
-  elsif length(parts) == 2 and
+  else
+    r_out = known_call_plain(c, env, e, p, w, want)
+    cell_put(c.fallible, false)
+    r_out
+  end
+end
+
+def known_call_plain(c, env, e, p, w, want)
+  parts = split(w, ".")
+  ts = given_types(c, env, e)
+  owner = resolve(c, :types, ns_of(env), butlast_name(p))
+  lower_all = (wants) -> passed_types(c, env, e.args, wants)[0]
+  if length(parts) == 2 and
       get(INTS, parts[0]) != nil and
       knows?("int", parts[1])
     t = ty(parts[0], [])

@@ -1308,3 +1308,15 @@ test "a map inside a value is equal in any order, is written through its values,
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
     [[:pass, ""], [:pass, ""], [:pass, ""]]
 end
+
+test "a `?` on a word that may fail leaves an option it answers as it is, called by name too"
+  text = unlines(
+    [
+      "fn one(mut xs: Vec<Option<i32>>) -> Option<i32> fails { std.NotFound } { let x = xs.pop()?; x }",
+      "fn two(mut xs: Vec<Option<i32>>) -> Option<i32> fails { std.NotFound } { let x = std.Vec.pop<Option<i32>>(mut xs)?; x }",
+      "test \"kept\" { let xs: Vec<Option<i32>> = [Option.Some { value: 3i32 }, Option.None]",
+      "  assert two(mut xs)? is Option.None; assert one(mut xs)? is Option.Some { value: q } && q == 3i32 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
