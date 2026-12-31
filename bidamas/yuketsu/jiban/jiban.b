@@ -11,7 +11,20 @@ use("tsugiki/haba", %i[INTS bits_of fit of_bits wrapping])
 
 use(
   "tsugiki/kiokuiki",
-  %i[freed fresh given lent moved order peek peeked poke poked run_to_zero]
+  %i[
+    freed
+    fresh
+    given
+    lent
+    moved
+    order
+    peek
+    peeked
+    poke
+    poked
+    run_to_zero
+    there?
+  ]
 )
 
 use("tsugiki/nagare", %i[after missing trap])
@@ -92,6 +105,7 @@ def cleared()
   cell_put(GIVEN_OUT, [])
   cell_put(SHARED_MAPS, [])
   cell_put(KEPT_WHOLE, {})
+  cell_put(TEXTS, [0, {}])
   cell_put(SCOPES, {})
 end
 
@@ -334,6 +348,8 @@ def value_put(plan, at, x)
   kind = plan[0]
   if kind == "number"
     write_at(plan[1], at, x)
+  elsif kind == "text"
+    map((i) -> write_at("u64", at + 8 * i, text_words(x)[i]), range(3))
   elsif kind == "list"
     parts_put(map((i) -> [plan[2] * i, plan[3]], range(plan[1])), at, x)
   elsif kind == "tuple"
@@ -358,6 +374,8 @@ def value_at(plan, at, t)
   parts = (ps) -> map((p) -> value_at(p[1], at + p[0], t), ps)
   if kind == "number"
     read_at(plan[1], at)
+  elsif kind == "text"
+    text_of(map((i) -> read_at("u64", at + 8 * i), range(3)))
   elsif kind == "list"
     map((i) -> value_at(plan[3], at + plan[2] * i, t), range(plan[1]))
   elsif kind == "tuple" and plan[1] == []
@@ -754,10 +772,9 @@ def ground_word(name, ts, xs, only)
   elsif starts_with?(name, "atomic_") and ends_with?(name, "_at")
     [stepped(name, ts[2], a, xs[1])]
   elsif name == "rt_str_parts"
-    bytes = raw_bytes(a)
-    [[laid("u8", append(bytes, [0])), length(bytes), 0]]
+    [text_parts(a)]
   elsif name == "rt_str_from_parts"
-    [raw_text(peeked(ground, a, xs[1]))]
+    [text_of(xs)]
   elsif name == "rt_slice_ptr"
     if map?(a) and a[:write] != nil
       [given_out(element_of(ts[1]), a)]
@@ -782,6 +799,89 @@ def ground_word(name, ts, xs, only)
       last(xs)
     end
     [map((i) -> read_at(own, base + n * i), range(count))]
+  end
+end
+
+INLINE = -6_917_529_027_641_081_856
+
+HOLDS_TEXTS = 4096
+
+@doc """
+TEXTS: how many places are held, and where the texts of this run lie, by the text: the three words Blood knows one by, an address, a length and a room, or 23 bytes and fewer in the words themselves when the last is below `INLINE`.
+"""
+TEXTS = cell([0, {}])
+
+@doc """
+text_of: the text three words stand for, which is known by them from then on.
+"""
+def text_of(words)
+  s = raw_text(
+    if words[2] < INLINE
+      take(inline_length(words[2]), flat_map(words, spelled_word))
+    else
+      peeked(ground, words[0], words[1])
+    end
+  )
+  if s != nil and s != ""
+    known_by(s, words)
+  end
+  s
+end
+
+def inline_length(word)
+  bit_and(shift_right_logical(word, 56), 31)
+end
+
+@doc """
+spelled_word: the 8 bytes of a word, the low one first.
+
+    spelled_word(258) #=> [2, 1, 0, 0, 0, 0, 0, 0]
+"""
+def spelled_word(w)
+  map((i) -> bit_and(shift_right_logical(w, 8 * i), 255), range(8))
+end
+
+def known_by(s, words)
+  [n, held] = cell_get(TEXTS)
+  cell_put(
+    TEXTS,
+    if n < HOLDS_TEXTS
+      [n + 1, assoc(held, s, words)]
+    else
+      [1, assoc({}, s, words)]
+    end
+  )
+end
+
+@doc """
+text_words: the three words a text is known by. A text keeps its place while its bytes are there, and one that has none yet is laid out with a zero after it.
+"""
+def text_words(s)
+  bytes = raw_bytes(s)
+  n = length(bytes)
+  known = get(cell_get(TEXTS)[1], s)
+  if known != nil and
+      (
+        known[2] < INLINE or
+        there?(ground, known[0], n) and peeked(ground, known[0], n) == bytes
+      )
+    known
+  else
+    fresh_words = [laid("u8", append(bytes, [0])), n, 0]
+    known_by(s, fresh_words)
+    fresh_words
+  end
+end
+
+@doc """
+text_parts: where the bytes of a text lie, how many they are and their room; the bytes of an inline one are laid out for the asker.
+"""
+def text_parts(s)
+  words = text_words(s)
+  if words[2] < INLINE
+    [laid("u64", words), inline_length(words[2]), words[2]]
+  else
+    words
   end
 end
 
@@ -1001,6 +1101,30 @@ test "a value lies at its own bytes when it is all numbers, and is kept whole wh
   assert value_at(["whole"], at + 32, "str") == "text"
   assert value_at(["whole"], at, "u64") == 500
   assert value_at(["tuple", []], at, "()").nil?
+end
+
+test "a text keeps its place, and a short one lies in its own three words"
+  cleared
+  long = "a text of more than twenty-three bytes"
+  p = text_parts(long)
+  assert p[1] == 38
+  assert text_parts(long) == p
+  assert text_of([p[0] + 2, 4, 0]) == "text"
+  assert text_parts("text") == [p[0] + 2, 4, 0]
+  tag = shift_left(128 + 2, 56)
+  assert text_of([26984, 0, tag]) == "hi"
+  assert text_parts("hi")[1] == 2
+  assert peeked(ground, text_parts("hi")[0], 2) == [104, 105]
+  at = given(ground, 24)
+  value_put(["text"], at, "hi")
+  assert peek(ground, at, 8) == 26984
+  assert value_at(["text"], at, "str") == "hi"
+  value_put(["text"], at, long)
+  assert peek(ground, at, 8) == p[0]
+  assert value_at(["text"], at, "str") == long
+  freed(ground, p[0])
+  assert text_parts(long)[0] != p[0]
+  assert text_parts("")[1] == 0
 end
 
 test "environ is a list of texts in memory that ends in a zero, written again after a change", {

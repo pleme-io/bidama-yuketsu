@@ -189,7 +189,7 @@ WHOLE = ["whole"]
 NOT_PLAIN = %w[u128 i128 f32 f16]
 
 @doc """
-plan: where each number of a value lies from its first byte on, or `WHOLE`.
+plan: where each number and each text of a value lies from its first byte on, or `WHOLE`.
 
     plan(none_named, none_counted, "", {n: "()", a: [{n: "u8", a: []}, {n: "u32", a: []}]}, {}, []) #=> ["tuple", [[4, ["number", "u8"]], [0, ["number", "u32"]]]]
 """
@@ -212,6 +212,8 @@ def plan_of(look, count, ns, t, vars, path)
     end
   elsif get(SCALARS, t.n) != nil and not member?(t.n, NOT_PLAIN)
     ["number", t.n]
+  elsif t.n == "str"
+    ["text"]
   else
     found = if t[:slice] != true
       declaration(look, ns, t)
@@ -592,10 +594,10 @@ test "a value of plain numbers is laid at its bytes, and any other is kept whole
       %w[a b c],
       [[8, %w[number u8]], [0, %w[number u64]], [9, %w[number bool]]]
     ]
-  assert of({n: "Name", a: []}) == WHOLE
+  assert of({n: "Name", a: []}) == ["struct", "Name", ["a"], [[0, ["text"]]]]
+  assert of({n: "Vec", a: [{n: "u8", a: []}]}) == WHOLE
   assert of({n: "Vec", a: [{n: "u16", a: []}], size: {k: :num, s: "3"}}) ==
     ["list", 3, 2, %w[number u16]]
-  assert of({n: "str", a: []}) == WHOLE
   assert of({n: "()", a: []}) == ["tuple", []]
 end
 

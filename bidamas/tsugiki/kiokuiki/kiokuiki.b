@@ -188,6 +188,15 @@ def inside(m, addr, n)
   end
 end
 
+@doc """
+there?: whether `n` bytes at an address are all in one block.
+
+    there?(fresh([[4096, 64]]), 4096, 65) #=> false
+"""
+def there?(mem, addr, n)
+  in_one?(cell_get(mem), addr, n)
+end
+
 def in_one?(m, addr, n)
   holds = (b) -> addr >= b[0] and addr + n <= b[0] + b[1]
   any?(holds, get(m.pages, corner(addr)) or []) or
