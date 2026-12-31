@@ -4,6 +4,7 @@ How many bytes a type takes in Blood's machine: sizes, alignments, and the spare
     fitted(5, 4) #=> 8
 """
 
+use("junjo", [:sort_stable_by])
 use("kazu", %i[max min])
 use("retsu", %i[first last])
 use("tsugiki/nagare", [:missing])
@@ -158,9 +159,19 @@ def raised(d)
   end
 end
 
+@doc """
+record: a struct's size. Blood lays the fields with the widest alignment first, unless `@repr` keeps them as C has them.
+"""
 def record(measure, d)
   parts = parts_of(measure, d.fields)
-  r = joined(parts, raised(d))
+  r = joined(
+    if written(d, "repr").nil?
+      sort_stable_by((p) -> -p.align, parts)
+    else
+      parts
+    end,
+    raised(d)
+  )
   plain = written(d, "repr").nil? and
     written(d, "align").nil? and
     written(d, "interior_mut").nil?
@@ -296,6 +307,21 @@ test "a type takes the bytes its parts take, each at its own alignment"
     {n: "Vec", a: [{n: "u16", a: []}], size: {k: :num, s: "3"}}
   ).size == 6
   assert sized({n: "Vec", a: [{n: "u8", a: []}], slice: true}).size == 16
+end
+
+test "a plain struct lays its widest fields first, and one with a layout of C's keeps its order"
+  field = (n) -> {name: n, type: {n:, a: []}, attrs: []}
+  d = {
+    k: :struct,
+    name: "S",
+    params: [],
+    attrs: [],
+    fields: map(field, %w[i32 u64 u8 u8])
+  }
+  measure = (t) -> room((_ns, _n) -> nil, (_ns, _e) -> 0, "", t, {}, [])
+  assert record(measure, d).size == 16
+  assert record(measure, assoc(d, :attrs, [{name: "repr", args: []}])).size ==
+    24
 end
 
 test "an enum hides in the values its payload never holds"
