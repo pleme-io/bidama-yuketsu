@@ -852,6 +852,7 @@ def text_edit(name, s, args)
   if name == "clear"
     ["", nil]
   elsif name == "reserve"
+    room_for(length(raw_bytes(s)), a)
     [s, nil]
   elsif name == "push_byte"
     [raw_joined(s, raw_text([a])), nil]
@@ -1031,6 +1032,7 @@ def list_edit(name, xs, args)
   elsif name == "sort_by"
     [sort_with((x, y) -> a(x, y).o - 1, xs), nil]
   elsif name == "reserve"
+    room_for(n, a)
     [xs, nil]
   elsif name == "buf_set"
     [with_index(xs, a, args[1]), nil]
@@ -1660,6 +1662,24 @@ def intrinsic(name, ts, xs)
   end
 end
 
+@doc """
+CAP_LIMIT: no list and no text of Blood has room for this many items: a capacity word this big says that there is no value.
+"""
+CAP_LIMIT = 281_474_976_710_656
+
+@doc """
+room_for: traps where Blood has no room for `more` items after `used`. A number past the signed half is held below 0.
+
+    room_for(3, 5) #=> nil
+"""
+def room_for(used, more)
+  if more < 0 and used + more >= 0
+    trap("integer_overflow")
+  elsif more < 0 or used + more >= CAP_LIMIT
+    trap("arena_out_of_memory")
+  end
+end
+
 def length_of(x)
   if string?(x)
     length(raw_bytes(x))
@@ -2097,6 +2117,7 @@ def words()
     "cut" => cut,
     "span" => span,
     "filled" => filled,
+    "room-for" => room_for,
     "below" => below,
     "add-u64" => add_u64,
     "sub-u64" => sub_u64,
@@ -2293,4 +2314,17 @@ test "the room of a text is read through the variable that holds it"
   assert machine("rt.str_cap", [cell("abc")]) == 0
   assert machine("rt.str_cap", ["abcdefghijklmnopqrstuvwxyz"]) == 26
   assert machine("rt.str_cap", [cell("")]) == 0
+end
+
+def why_no_room(used, more)
+  room_for(used, more)
+rescue e
+  e.message
+end
+
+test "no list has room for what Blood cannot count"
+  assert why_no_room(0, 1000).nil?
+  assert why_no_room(0, CAP_LIMIT) == "arena_out_of_memory"
+  assert why_no_room(0, -1) == "arena_out_of_memory"
+  assert why_no_room(3, -1) == "integer_overflow"
 end

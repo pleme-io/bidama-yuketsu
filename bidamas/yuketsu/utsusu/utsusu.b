@@ -4156,7 +4156,9 @@ def known_call_plain(c, env, e, p, want)
     [list_of([]), new_type(parts, ts, want)]
   elsif w == "Vec.with_capacity" or w == "bytes.Bytes.with_capacity"
     [
-      begin_of(append(lower_all([U64]), [list_of([])])),
+      begin_of(
+        [call_rt("room-for", append([0], lower_all([U64]))), list_of([])]
+      ),
       new_type(parts, ts, want)
     ]
   elsif w == "slice.new"
