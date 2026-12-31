@@ -1607,8 +1607,6 @@ def intrinsic(name, ts, xs)
     size_bits(last(ts)) / 8
   elsif name == "type_id_lo" or name == "type_id_hi"
     type_mark(name, last(ts))
-  elsif name == "current_tid"
-    1
   elsif name == "cpu_has"
     false
   elsif name == "site_here"

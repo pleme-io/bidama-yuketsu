@@ -33,12 +33,14 @@ STEP_MS = 20
 NO_END = 1_000_000_000
 FOREVER = 4_611_686_018_427_387_904
 NAMED = cell(0)
+WHO = cell(1)
+FORKS = cell(1)
 
 @doc """
 held_cells: the cells that hold where the tasks of a run are.
 """
 def held_cells()
-  [HERE, WATCHES, QUEUE, BENEATH, SLOTS, ROOMS, LOOKS]
+  [HERE, WHO, FORKS, WATCHES, QUEUE, BENEATH, SLOTS, ROOMS, LOOKS]
 end
 
 @doc """
@@ -169,7 +171,14 @@ fork: a task put in the queue of the scope it is written in.
 """
 def fork(body)
   scope = cell_get(HERE)
-  t = {body:, out: cell(nil), scope:, state: cell(:waiting)}
+  cell_put(FORKS, cell_get(FORKS) + 1)
+  t = {
+    body:,
+    out: cell(nil),
+    scope:,
+    state: cell(:waiting),
+    who: cell_get(FORKS)
+  }
   cell_put(scope.tasks, append(cell_get(scope.tasks), [t]))
   cell_put(QUEUE, append(cell_get(QUEUE), [t]))
   t
@@ -179,11 +188,14 @@ def take_turn(t)
   cell_put(t.state, :running)
   cell_put(QUEUE, filter((q) -> cell_get(q.state) == :waiting, cell_get(QUEUE)))
   held = cell_get(HERE)
+  caller = cell_get(WHO)
   cell_put(HERE, t.scope)
+  cell_put(WHO, t.who)
   after(
     () -> cell_put(t.out, as_result(t.body)),
     fn()
       cell_put(HERE, held)
+      cell_put(WHO, caller)
       cell_put(t.state, :done)
     end
   )
@@ -211,6 +223,8 @@ def idle()
   cell_put(QUEUE, [])
   cell_put(BENEATH, [])
   cell_put(HERE, ROOT)
+  cell_put(WHO, 1)
+  cell_put(FORKS, 1)
   cell_put(WATCHES, [])
   cell_put(LOOKS, 0)
   clock_set
@@ -493,7 +507,7 @@ def turn_word(name, xs)
     pump
     nil
   elsif name == "turn_id"
-    0
+    cell_get(WHO)
   elsif name == "turn_name"
     cell_put(NAMED, cell_get(NAMED) + 1)
     cell_get(NAMED)
@@ -783,4 +797,15 @@ test "a program that starts again has no task left from before"
   idle
   assert not pump
   assert cell_get(cell_get(HERE).cancelled) == false
+end
+
+test "each task has a number of its own, and its caller's is back after it"
+  idle
+  one = fork(() -> turn_word("turn_id", []))
+  two = fork(() -> turn_word("turn_id", []))
+  mine = turn_word("turn_id", [])
+  pump_all
+  seen = [mine, cell_get(one.out).p[0], cell_get(two.out).p[0]]
+  assert length(distinct(seen)) == 3
+  assert turn_word("turn_id", []) == mine
 end

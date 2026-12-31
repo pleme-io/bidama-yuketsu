@@ -3176,6 +3176,8 @@ def intrinsic_call(name, ts, xs)
   end
   if bits != nil and member?(name, %w[rotate_left rotate_right])
     call_rt("turned", [bits, name == "rotate_left", xs[0], xs[1]])
+  elsif name == "current_tid"
+    call_rt("turn-word", ["turn_id", list_of([])])
   elsif starts_with?(name, "turn_")
     call_rt("turn-word", [name, list_of(xs)])
   else
