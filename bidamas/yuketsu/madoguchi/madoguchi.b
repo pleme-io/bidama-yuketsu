@@ -2512,7 +2512,7 @@ end
 
 test "a file by the C library's names", {
   kind: :integration,
-  allow: %i[filesystem network process]
+  allow: %i[clock filesystem network process]
 }
   at = temp_dir("madoguchi")
   path = "#{at}/a"
@@ -2555,7 +2555,7 @@ end
 
 test "names in a folder by the C library's names", {
   kind: :integration,
-  allow: %i[filesystem network process]
+  allow: %i[clock filesystem network process]
 }
   at = temp_dir("madoguchi")
   c_word("mkdir")("#{at}/d", 448)
@@ -2610,7 +2610,7 @@ end
 
 test "joined sockets take two buffers from memory and a file's bytes, and the last failure stays to be read", {
   kind: :integration,
-  allow: %i[filesystem network]
+  allow: %i[clock filesystem network]
 }
   pair = cell(made("UnixFdPair", nil, 0, %w[first second], [0, 0]))
   assert c_word("socketpair")(1, 1, 0, pair) == 0
@@ -2653,7 +2653,7 @@ end
 
 test "a copy of the program answers its own number, and leaves this one as it was", {
   kind: :integration,
-  allow: %i[network process]
+  allow: %i[clock network process]
 }
   me = c_word("getpid")()
   told = cell([])
