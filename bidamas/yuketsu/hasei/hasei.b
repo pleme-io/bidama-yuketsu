@@ -587,7 +587,13 @@ def type_node(w, id)
       n: def_name(w, field_of(node, "def").p[0]),
       a: types_at(w, field_of(node, "args"))
     }
-  elsif v == "Slice" or v == "Buf" or v == "Array"
+  elsif v == "Array"
+    {
+      n: "Vec",
+      a: [type_at(w, field_of(node, "elem"))],
+      size: {k: :num, s: to_s(field_of(node, "len"))}
+    }
+  elsif v == "Slice" or v == "Buf"
     {n: "Vec", a: [type_at(w, field_of(node, "elem"))]}
   elsif v == "Tuple"
     {n: "()", a: types_at(w, node.p[0])}
@@ -1183,6 +1189,22 @@ end
 
 HELD = {"std.Vec" => "Vec", "std.Map" => "Map", "std.Set" => "Set"}
 
+@doc """
+by_length?: whether a trait is written for arrays of a given length, so that an array of another length does not have it.
+"""
+def by_length?(c, trait)
+  names = map(
+    (m) -> ".#{m.name}",
+    filter((m) -> m.k == :fn, get(tables(c, :traits), trait).members)
+  )
+  any?(
+    fn(kv)
+      starts_with?(kv[0], "array") and any?((n) -> ends_with?(kv[0], n), names)
+    end,
+    map_entries(tables(c, :fns))
+  )
+end
+
 def has_it?(w, _ns, trait, row)
   if row.v == "Named"
     name = field_of(cell_get(w.defs).rows[field_of(row, "def").p[0]], "path")
@@ -1192,7 +1214,11 @@ def has_it?(w, _ns, trait, row)
     holds_trait?(w.c, ty(downcase(row.p[0].v), []), trait)
   elsif row.v == "Bool" or row.v == "Str"
     holds_trait?(w.c, ty(downcase(row.v), []), trait)
-  elsif member?(row.v, %w[Slice Buf Array])
+  elsif row.v == "Array"
+    size = {k: :num, s: to_s(field_of(row, "len"))}
+    holds_trait?(w.c, assoc(ty("Vec", []), :size, size), trait) or
+      holds_trait?(w.c, ty("Vec", []), trait) and not by_length?(w.c, trait)
+  elsif member?(row.v, %w[Slice Buf])
     holds_trait?(w.c, ty("Vec", []), trait)
   elsif row.v == "Tuple"
     holds_trait?(w.c, ty("()", row.p[0]), trait)
@@ -1507,4 +1533,19 @@ test "one letter in two declarations is the parameter of each, and a plain type 
   assert map((i) -> cell_get(w.types).rows[i].p, [one, two]) == [[0], [1]]
   assert type_id(w, "app", ["T"], {n: "u8", a: []}) ==
     type_id(w, "app", [], {n: "u8", a: []})
+end
+
+test "an array a derive names keeps its length"
+  w = {
+    types: [
+      case_of("std.meta.TyNode", "Str", []),
+      case_of(
+        "std.meta.TyNode",
+        "Array",
+        [["len", 4], ["elem", handle("Ty", 0)]]
+      )
+    ]
+  }
+  assert type_node(w, 1) ==
+    {n: "Vec", a: [{n: "str", a: []}], size: {k: :num, s: "4"}}
 end
