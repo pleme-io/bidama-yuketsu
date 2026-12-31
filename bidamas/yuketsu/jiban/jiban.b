@@ -156,7 +156,11 @@ laid: a list copied into memory, and where it lies.
 def laid(t, xs)
   n = width_of(t)
   at = given(ground, n * length(xs))
-  map((i) -> write_at(t, at + n * i, xs[i]), range(length(xs)))
+  if n == 1
+    poked(ground, at, map((x) -> stored_as(t, x), xs))
+  else
+    map((i) -> write_at(t, at + n * i, xs[i]), range(length(xs)))
+  end
   at
 end
 

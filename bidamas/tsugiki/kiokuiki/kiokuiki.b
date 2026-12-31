@@ -43,7 +43,7 @@ def pages_of(at, size)
 end
 
 @doc """
-with_block: a memory with one block more. A block is found by its pages; one of `WIDE` bytes or more is found in a short list instead, so its size costs nothing.
+with_block: a memory with one block more. A block is found by its pages; one of `WIDE` bytes or more is found in a short list instead, so its size costs nothing. The newest block comes first, since a guest mostly writes to what it was just given.
 """
 def with_block(m, at, size)
   found = if size >= WIDE
@@ -53,7 +53,7 @@ def with_block(m, at, size)
       m,
       :pages,
       reduce(
-        (ps, p) -> assoc(ps, p, append(get(ps, p) or [], [[at, size]])),
+        (ps, p) -> assoc(ps, p, cons([at, size], get(ps, p) or [])),
         m.pages,
         pages_of(at, size)
       )
