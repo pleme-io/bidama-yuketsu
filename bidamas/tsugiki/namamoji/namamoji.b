@@ -183,6 +183,26 @@ def mended(s)
   end
 end
 
+@doc """
+code_text: the text of one code point.
+
+    code_text(233) #=> "é"
+"""
+def code_text(cp)
+  low = (k) -> 128 + bit_and(shift_right(cp, k), 63)
+  bytes_text(
+    if cp < 128
+      [cp]
+    elsif cp < 2048
+      [192 + shift_right(cp, 6), low(0)]
+    elsif cp < 65536
+      [224 + shift_right(cp, 12), low(6), low(0)]
+    else
+      [240 + shift_right(cp, 18), low(12), low(6), low(0)]
+    end
+  )
+end
+
 test "a mended text has one mark for each broken character"
   assert mended_from([97, 226, 130, 98], 0, []) == "a#{MARK}b"
   assert mended_from([128, 128], 0, []) == "#{MARK}#{MARK}"
@@ -223,4 +243,12 @@ end
 test "nothing is carried until it is asked for"
   assert raw_text([255]).nil?
   assert raw_text([]) == ""
+end
+
+test "code_text"
+  assert code_text(233) == "é"
+end
+
+test "carried"
+  assert carried(false).nil?
 end

@@ -82,9 +82,10 @@ use(
   ]
 )
 
-use("tsugiki/namamoji", %i[broken_at mended raw_bytes raw_joined raw_text])
-
-use("yuketsu/yomu", [:code_text])
+use(
+  "tsugiki/namamoji",
+  %i[broken_at code_text mended raw_bytes raw_joined raw_text]
+)
 
 def assert_true(ok, what)
   if not ok

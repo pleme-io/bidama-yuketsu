@@ -6,6 +6,7 @@ yomu: Blood source text as tokens. A token is a map: `t` its kind, `s` its text,
 
 use("moji", %i[is_alpha is_digit trim])
 use("retsu", %i[first last rest])
+use("tsugiki/namamoji", [:code_text])
 
 OPS3 = %w[..= <<=]
 
@@ -398,26 +399,6 @@ def hex(text)
   )
 end
 
-@doc """
-code_text: the text of one code point.
-
-    code_text(233) #=> "é"
-"""
-def code_text(cp)
-  low = (k) -> 128 + bit_and(shift_right(cp, k), 63)
-  bytes_text(
-    if cp < 128
-      [cp]
-    elsif cp < 2048
-      [192 + shift_right(cp, 6), low(0)]
-    elsif cp < 65536
-      [224 + shift_right(cp, 12), low(6), low(0)]
-    else
-      [240 + shift_right(cp, 18), low(12), low(6), low(0)]
-    end
-  )
-end
-
 test "a string holds its text, its holes and its escapes"
   t = first(tokens(join_lines(["\"a$b ${c + 1}", "$$\""])))
   assert map(
@@ -452,4 +433,8 @@ end
 
 test "a text of bytes has no holes"
   assert length(tokens("b\"${\" x")) == length(tokens("b\"$\" x"))
+end
+
+test "hex"
+  assert hex("fF") == 255
 end
