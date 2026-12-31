@@ -563,6 +563,27 @@ def order_parts(fs, a, b, i)
 end
 
 @doc """
+same_in?: whether two values are equal by one rule for each part, `fs`, a list of rules for each variant.
+
+    same_in?([[same_members?]], [[1, 2]], [[2, 1]]) #=> true
+"""
+def same_in?(fs, a, b)
+  if list?(a)
+    not any?((i) -> not call_rule(fs[0][i], a[i], b[i]), range(length(a)))
+  else
+    a.o == b.o and
+      not any?(
+        (i) -> not call_rule(fs[max(a.o, 0)][i], a.p[i], b.p[i]),
+        range(length(a.p))
+      )
+  end
+end
+
+def call_rule(f, a, b)
+  f(a, b)
+end
+
+@doc """
 order_each: the order of two lists by the rule of their items.
 
     order_each(order_u64, [1, -1], [1, 5]) #=> 1
@@ -1125,7 +1146,24 @@ def same_members?(a, b)
   a == b or length(a) == length(b) and not any?((x) -> seat(x, b).nil?, a)
 end
 
+@doc """
+with_values: a map whose values are the ones given, in the order of its keys.
+
+    with_values([["a", 1], ["b", 2]], [3, 4]) #=> [["a", 3], ["b", 4]]
+"""
+def with_values(m, vs)
+  map((i) -> [m[i][0], vs[i]], range(length(m)))
+end
+
 def map_word(name, m, args)
+  if ends_with?(name, "_bytes")
+    map_known(strip_suffix(name, "_bytes"), m, [as_text(args[0]) rescue nil])
+  else
+    map_known(name, m, args)
+  end
+end
+
+def map_known(name, m, args)
   a = first(args)
   i = if length(args) > 0
     place_of(m, a)
@@ -1423,6 +1461,8 @@ KNOWN = {
     len
     is_empty
     lookup
+    lookup_bytes
+    contains_bytes
     get_cloned
     get
     contains
@@ -2144,6 +2184,8 @@ def words()
     "map-word" => map_word,
     "kept-by" => kept_by,
     "same-lists" => same_lists?,
+    "same-in" => same_in?,
+    "with-values" => with_values,
     "same-sets" => same_sets,
     "map-edit" => map_edit,
     "word" => word,

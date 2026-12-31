@@ -1291,3 +1291,20 @@ test "a write through the slice of a box is a write to what it holds, and a pop 
   )
   assert map((o) -> o.state, ran(quiet, text, {})) == %i[pass fail]
 end
+
+test "a map inside a value is equal in any order, is written through its values, and is sought by bytes"
+  text = unlines(
+    [
+      "struct Held { m: Map<str, u64> }",
+      "fn two(f: bool) -> Held { let m: Map<str, u64> = Map.new();",
+      "  if f { m.insert(\"a\", 1u64); m.insert(\"b\", 2u64) } else { m.insert(\"b\", 2u64); m.insert(\"a\", 1u64) }; Held { m: m } }",
+      "fn all(mut m: Map<str, u64>) { let v: [u64] = m.values_view_mut(); v[1] = 9u64 }",
+      "test \"equal\" { assert two(true) == two(false); assert (two(true), 1u8) == (two(false), 1u8) }",
+      "test \"written\" { let h = two(true); all(mut h.m); assert h.m.get(\"b\") == 9u64; assert h != two(true) }",
+      "test \"bytes\" { let k: Vec<u8> = [97u8]; let z: Vec<u8> = [255u8]; let m = two(true).m",
+      "  assert m.contains_bytes(k) && !m.contains_bytes(z) }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""], [:pass, ""]]
+end

@@ -575,6 +575,9 @@ def low_plain(c, env, e, want)
     e.r
   elsif k == :within
     low(c, assoc(env, "#ns", e.ns), e.e, want)
+  elsif k == :values
+    o = low(c, env, e.o, nil)
+    [call_rt("map-word", ["values", o[0], list_of([])]), vec(o[1].a[1])]
   elsif k == :window
     o = low(c, e.env, e.o, nil)
     [call_rt("cut", [o[0], e.from, e.to]), o[1]]
@@ -1670,16 +1673,56 @@ end
 sameness: the rule a program gives for when two values of a type are equal, as a form that is a function, or nil when they are equal field by field.
 """
 def sameness(c, t)
-  f = own_word(c, t, "eq")
-  if f != nil
+  same_as(c, t, [])
+end
+
+def same_as(c, t, seen)
+  if t.nil? or member?(type_text(t), seen)
+    nil
+  elsif own_word(c, t, "eq") != nil
     wanted(c, "#{t.n}.eq")
-  elsif t != nil and t.n == "Vec" and length(t.a) > 0
-    inner = sameness(c, first(t.a))
-    if inner != nil
-      a = fresh(c, "a")
-      b = fresh(c, "b")
-      fun_of([a, b], call_rt("same-lists", [inner, a, b]))
+  elsif t.n == "Map" or t.n == "Set"
+    if length(seen) > 0
+      sym("rt-same-members")
     end
+  elsif t.n == "Vec" and length(value_or(t.a, [])) > 0
+    inner = same_as(c, first(t.a), cons(type_text(t), seen))
+    if inner != nil
+      ruled_by(c, "same-lists", inner)
+    end
+  else
+    inside = cons(type_text(t), seen)
+    ruled_parts(
+      c,
+      parts_of(c, t),
+      (x) -> same_as(c, x, inside),
+      "same-in",
+      sym("equal?")
+    )
+  end
+end
+
+@doc """
+parts_of: the types of the parts of a type, one list for each of its variants, when it is compared part by part: a tuple, an option, or a type a program declares.
+"""
+def parts_of(c, t)
+  if t.n == "()"
+    [value_or(t.a, [])]
+  elsif t.n == "std.Option"
+    [t.a, t.a]
+  elsif user_type?(t) and get(tables(c, :types), t.n) != nil
+    d = get(tables(c, :types), t.n)
+    vars = zip_vars(d.params, t.a)
+    map(
+      (fields) -> map((f) -> settle(c, d.ns, f.type, vars), fields),
+      if d.k == :enum
+        map((v) -> v.fields, d.variants)
+      else
+        [d.fields]
+      end
+    )
+  else
+    []
   end
 end
 
@@ -1714,49 +1757,43 @@ def ranked(c, t, seen)
   elsif t.n == "Vec" and length(value_or(t.a, [])) > 0
     inner = ranked(c, first(t.a), seen)
     if inner != nil
-      ranked_by(c, "order-each", inner)
+      ruled_by(c, "order-each", inner)
     end
-  elsif t.n == "()"
-    ranked_parts(c, [value_or(t.a, [])], seen)
-  elsif t.n == "std.Option"
-    ranked_parts(c, [t.a, t.a], seen)
-  elsif user_type?(t) and
-      derived?(c, t.n, "std.Ord") and
-      get(tables(c, :types), t.n) != nil
-    d = get(tables(c, :types), t.n)
-    vars = zip_vars(d.params, t.a)
-    ranked_parts(
-      c,
-      map(
-        (fields) -> map((f) -> settle(c, d.ns, f.type, vars), fields),
-        if d.k == :enum
-          map((v) -> v.fields, d.variants)
-        else
-          [d.fields]
-        end
-      ),
+  else
+    inside = if user_type?(t)
       cons(type_text(t), seen)
-    )
-  end
-end
-
-def ranked_parts(c, variants, seen)
-  fs = map((ts) -> map((t) -> ranked(c, t, seen), ts), variants)
-  if any?((row) -> any?((f) -> f != nil, row), fs)
-    ranked_by(
+    else
+      seen
+    end
+    ruled_parts(
       c,
+      if not user_type?(t) or derived?(c, t.n, "std.Ord")
+        parts_of(c, t)
+      else
+        []
+      end,
+      (x) -> ranked(c, x, inside),
       "order-in",
-      list_of(
-        map(
-          (row) -> list_of(map((f) -> value_or(f, sym("rt-order-of")), row)),
-          fs
-        )
-      )
+      sym("rt-order-of")
     )
   end
 end
 
-def ranked_by(c, word, rule)
+@doc """
+ruled_parts: the rule of a type compared part by part, as `word` over one rule for each part, or nil when `plain` serves for all of them.
+"""
+def ruled_parts(c, variants, rule_of, word, plain)
+  fs = map((ts) -> map(rule_of, ts), variants)
+  if any?((row) -> any?((f) -> f != nil, row), fs)
+    ruled_by(
+      c,
+      word,
+      list_of(map((row) -> list_of(map((f) -> value_or(f, plain), row)), fs))
+    )
+  end
+end
+
+def ruled_by(c, word, rule)
   a = fresh(c, "a")
   b = fresh(c, "b")
   fun_of([a, b], call_rt(word, [rule, a, b]))
@@ -2240,6 +2277,13 @@ def put_place(c, env, e, v)
       e.o,
       call_rt("splice", [low(c, e.env, e.o, nil)[0], e.from, e.to, v])
     )
+  elsif e.k == :values
+    put_place(
+      c,
+      env,
+      e.o,
+      call_rt("with-values", [low(c, env, e.o, nil)[0], v])
+    )
   elsif e.k == :call and window_of(c, env, e) != nil
     put_place(c, env, window_of(c, env, e), v)
   elsif e.k == :low
@@ -2304,7 +2348,7 @@ def place?(env, e)
     window_parts(env, e) != nil and place?(env, first(window_parts(env, e)))
   elsif e.k == :id
     get(env, e.n) != nil
-  elsif e.k == :field or e.k == :index
+  elsif member?(e.k, %i[field index values])
     place?(env, e.o)
   else
     false
@@ -3300,13 +3344,11 @@ ALIASES = {
     "insert_str_view" => "insert",
     "insert_str" => "insert",
     "lookup_str" => "lookup",
-    "lookup_bytes" => "lookup",
     "get_str" => "get",
     "get_cloned_str" => "lookup",
     "get_view" => "lookup",
     "get_view_str" => "lookup",
     "contains_str" => "contains",
-    "contains_bytes" => "contains",
     "index_of_opt" => "index_of_slice_opt",
     "index_of_str_opt" => "index_of_slice_opt",
     "remove_str" => "remove",
@@ -4089,7 +4131,7 @@ def word_type(t, name, arg_ts)
   elsif t.n == "Map"
     if name == "get"
       arg(t, 1)
-    elsif name == "lookup" or name == "get_cloned"
+    elsif member?(name, %w[lookup get_cloned lookup_bytes])
       option_type(arg(t, 1))
     elsif name == "index_of_slice_opt"
       option_type(U64)
@@ -4520,7 +4562,7 @@ def statements(c, env, body, want)
   end
 end
 
-WINDOWS = %w[slice_mut slice_u8_mut as_slice_mut view_of_mut]
+WINDOWS = %w[slice_mut slice_u8_mut as_slice_mut view_of_mut values_view_mut]
 
 OWNERS = %w[
   std.buf
@@ -4533,6 +4575,8 @@ OWNERS = %w[
   std.bytes.Bytes
   Box
   std.Box
+  Map
+  std.Map
 ]
 
 @doc """
@@ -4584,6 +4628,8 @@ def window_of(c, env, e)
   said = window_parts(env, e)
   parts = if said != nil and box_window?(c, env, e, first(said))
     [{k: :field, o: bare(first(said)), n: "slot"}]
+  elsif said != nil and e.f.n == "values_view_mut"
+    [{k: :values, o: bare(first(said))}]
   else
     said
   end
