@@ -108,6 +108,19 @@ pub fn Set.retain<T>(mut s: Set<T>, keep: |T| -> bool fails E) fails E {
 namespace std.bytes
 
 pub fn Bytes.into_buf(move b: Bytes) -> buf<u8> { b.view_of() }
+priv fn hex_width(x: u64, width: u64) -> u64 { std.num.max<u64>(width, if x == 0u64 { 1u64 } else { (67u64 - x.leading_zeros()) / 4u64 }) }
+priv fn hex_at(x: u64, place: u64, case: std.enc.Case) -> u8 { if place >= 16u64 { 48u8 } else { std.enc.hex_digit_in(x >> (place * 4u64), case) } }
+pub fn Bytes.push_hex(mut b: Bytes, x: u64, width: u64, case: std.enc.Case) {
+    let n = hex_width(x, width)
+    for i in 0u64..n { b.push(hex_at(x, n - 1u64 - i, case)) }
+}
+pub fn Bytes.push_hex_decoded(mut b: Bytes, s: str) -> u64 fails { std.Malformed } {
+    let half = s.len / 2u64
+    let out: Vec<u8> = Vec.filled(half, 0u8)
+    let n = std.enc.hex_decode(s, mut out)?
+    for x in out { b.push(x) }
+    n
+}
 pub fn Bytes.into_vec(move b: Bytes) -> Vec<u8> { b.view_of() }
 pub fn Bytes.from_vec(move v: Vec<u8>) -> Bytes { v }
 pub fn Bytes.with_vec<R>(mut b: Bytes, f: (mut Vec<u8>) -> R fails E) -> R fails E { f(mut b)? }
