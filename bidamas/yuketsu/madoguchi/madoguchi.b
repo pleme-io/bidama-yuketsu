@@ -2433,7 +2433,7 @@ end
 
 test "the machine says what it is", {
   kind: :integration,
-  allow: %i[entropy filesystem process]
+  allow: %i[clock entropy filesystem process]
 }
   out = cell(made("U", nil, 0, ["bytes"], [zeros(1536)]))
   assert c_word("uname")(out) == 0
