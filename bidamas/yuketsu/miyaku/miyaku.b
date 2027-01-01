@@ -2010,12 +2010,6 @@ def byte_rows(xs, at, acc)
   end
 end
 
-def filter_text(text, f)
-  out = cell([])
-  f(raw_bytes(text), out)
-  loose_text(cell_get(out))
-end
-
 def each_line(xs, out, f)
   each_of(byte_rows(as_bytes(xs), 0, []), (l) -> f(l, out))
 end
@@ -2223,7 +2217,6 @@ def words()
     "as-text" => as_text,
     "parsed-int" => parsed_int,
     "find-byte" => find_byte,
-    "filter-text" => filter_text,
     "each-line" => each_line,
     "cell-of" => cell_of,
     "provided" => provided,

@@ -298,11 +298,15 @@ pub fn std.bytes.Bytes.write_spare(mut b: std.bytes.Bytes, max_add: u64, f: |mut
     let raw: Vec<u8> = b.view_of().to_vec()
     raw.resize(end, 0u8)
     let w: std.bytes.SpareWriter = std.bytes.SpareWriter { data: raw, start: start, pos: start, cap: end }
+    let whole: bool = false
+    defer {
+        let done: Vec<u8> = w.data
+        done.truncate(if whole { w.pos } else { w.start })
+        b = done
+    }
     f(mut w)?
-    let done: Vec<u8> = w.data
-    done.truncate(w.pos)
-    b = done
-    w.pos - start
+    whole = true
+    w.pos - w.start
 }
 
 pub fn std.Vec.write_spare_u8(mut v: Vec<u8>, max_add: u64, f: |mut std.bytes.SpareWriter| -> () fails E) -> u64 fails E {

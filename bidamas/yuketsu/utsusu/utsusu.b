@@ -3176,7 +3176,6 @@ STATICS = %w[
   text.show
   text.join
   bytes.find_byte
-  bytes.filter_str
   bytes.each_line
   verify.property
   tasks.par_map
@@ -4527,9 +4526,6 @@ def known_call_plain(c, env, e, p, w, want)
       ),
       U64
     ]
-  elsif w == "bytes.filter_str"
-    b = vec(ty("u8", []))
-    [call_rt("filter-text", lower_all([STR, fn_type([b, b], nil)])), STR]
   elsif w == "bytes.each_line"
     b = vec(ty("u8", []))
     [
