@@ -2813,6 +2813,8 @@ def spelled(e)
     "#{spelled(e.l)} #{e.op} #{spelled(e.r)}"
   elsif e.k == :un
     "#{e.op}#{spelled(e.e)}"
+  elsif e.k == :paren
+    "(#{spelled(e.e)})"
   elsif e.k == :call
     "#{spelled(e.f)}(#{join(map((a) -> spelled(bare(a)), e.args), ", ")})"
   else

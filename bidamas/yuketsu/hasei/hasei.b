@@ -13,7 +13,17 @@ use("yuketsu/sunpou")
 
 use(
   "yuketsu/utsusu",
-  %i[derived? holds_trait? kept_at raw_bytes resolve_type routine tables ty]
+  %i[
+    derived?
+    holds_trait?
+    kept_at
+    raw_bytes
+    resolve_type
+    routine
+    spelled
+    tables
+    ty
+  ]
 )
 
 @doc """
@@ -872,7 +882,7 @@ def refined_row(w, full, d)
     [
       ["base", handle("Ty", type_id(w, d.ns, [], d.type))],
       ["name", last(split(full, "."))],
-      ["rule", ""],
+      ["rule", spelled(d.holds)],
       ["holds", handle("Def", def_id(w, "#{full}.holds"))]
     ]
   )
@@ -1535,6 +1545,23 @@ test "a derive leaves a type what its trait writes for all, and not what it wrot
   assert map(first, left) == ["T.some"]
   assert left[0][1].body == {k: :bool, v: false}
   assert left_as_is([], {}, "T", {ns: "n", members: []}) == []
+end
+
+test "a type with a condition tells a deriver the condition as it was written"
+  rule = {
+    k: :bin,
+    op: "<=",
+    l: {k: :id, n: "self"},
+    r: {k: :paren, e: {k: :num, s: "3"}}
+  }
+  type = {n: "u8", a: []}
+  w = {
+    types: cell({at: {"n|#{type_key(type)}" => 0}, rows: [0]}),
+    defs: cell({at: {"n.Level.holds" => 4}, rows: []})
+  }
+  row = refined_row(w, "n.Level", {ns: "n", type:, holds: rule})
+  assert map((f) -> field_of(row, f), %w[name rule]) == ["Level", "self <= (3)"]
+  assert field_of(row, "holds").p == [4]
 end
 
 test "the top bit marks an item of the plan"
