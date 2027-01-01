@@ -11,6 +11,7 @@ use("settei")
 use("tsugiki/kumiki")
 use("tsugiki/kura")
 use("tsugiki/kurai")
+use("tsugiki/nagare")
 use("tsugiki/namamoji")
 use("tsugiki/tanzou", [:runs_here?])
 use("tsugiki/touketsu", %i[reached tried valued written])
@@ -23,15 +24,16 @@ use("yuketsu/jiban", %i[cleared grounded system_word through_lent])
 use(
   "yuketsu/junban",
   %i[
-    PATIENCE
     all_of
     atomic_word
     fork
     idle
+    patient
     performed
     raced
     raced_ok
     scoped
+    shielded
     timed
     turn_word
   ]
@@ -80,6 +82,12 @@ ALL = reduce(
     ["atomic-word", atomic_word],
     ["flipped", flipped],
     ["copied", yuketsu::madoguchi::copied],
+    [
+      "defer-step",
+      fn(steps, always, f)
+        tsugiki::nagare::defer_step(steps, always, () -> shielded(f))
+      end
+    ],
     ["fork", fork],
     ["host-word", (name, _ts, xs) -> host_word(name, xs)],
     ["lanes", lanes],
@@ -321,10 +329,7 @@ def called(p, full, xs)
 end
 
 def outcome(p, t)
-  cell_put(
-    PATIENCE,
-    1_000_000 * value_or(from_nil(p.config.run[:wait_ms]), WAIT_MS)
-  )
+  patient(1_000_000 * value_or(from_nil(p.config.run[:wait_ms]), WAIT_MS))
   o = played(t, () -> live(p, test_form(p.c, t.d)))
   if o.state == :fail or o.state == :missing
     restarted

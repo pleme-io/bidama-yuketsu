@@ -4,11 +4,11 @@ junban: Blood's tasks, scopes, locks and channels run in turn. A fork waits in a
     turn_word("turn_now", []) >= 0 #=> true
 """
 
-use("kazu", %i[max min])
 use("kyohi", [:raised])
 use("moji", %i[after_first before_first])
-use("retsu", %i[first last rest])
+use("retsu", %i[first rest])
 use("tsugiki/haba", [:wrapping])
+use("tsugiki/koutai")
 use("tsugiki/nagare", %i[after fail_with missing trap tried])
 
 use(
@@ -26,36 +26,41 @@ ROOT = {
 
 HERE = cell(ROOT)
 WATCHES = cell([])
-QUEUE = cell([])
-BENEATH = cell([])
-PATIENCE = cell(nil)
-TANGLED = "two tasks that wait for each other in turn on one stack"
-STEP_MS = 20
-SHORT_MS = 2
-NO_END = 1_000_000_000
-MANY_ROUNDS = 100
 FOREVER = 4_611_686_018_427_387_904
 NAMED = cell(0)
 WHO = cell(1)
-NOW = cell(nil)
-ROUNDS = cell(0)
-ASKING = cell(false)
 FORKS = cell(1)
+
+@doc """
+TURNS: the tasks of the running program, by its own clock in nanoseconds.
+"""
+TURNS = {
+  **tsugiki::koutai::turns(() -> now_here, (ns) -> pass_time(ns)),
+  tick: 1_000_000
+}
+
+@doc """
+patient: the real nanoseconds a wait for the outside may last before it is taken to have no end; nil waits as long as it takes.
+"""
+def patient(ns)
+  tsugiki::koutai::patient_for(TURNS, ns)
+end
 
 @doc """
 held_cells: the cells that hold where the tasks of a run are.
 """
 def held_cells()
-  [HERE, WHO, NOW, FORKS, WATCHES, QUEUE, BENEATH, SLOTS, ROOMS, LOOKS]
+  append(
+    [HERE, WHO, FORKS, WATCHES, SLOTS, ROOMS, LOOKS],
+    tsugiki::koutai::cells_of(TURNS)
+  )
 end
 
 @doc """
 alone: the tasks and the waits of a copy of the program, which has only the one that made it.
 """
 def alone()
-  cell_put(NOW, nil)
-  cell_put(QUEUE, [])
-  cell_put(BENEATH, [])
+  tsugiki::koutai::emptied(TURNS)
 end
 
 ABORTS = %i[guest_assert guest_exit guest_missing guest_trap]
@@ -200,6 +205,32 @@ def opened(deadline)
   }
 end
 
+@doc """
+shielded: a body that no end of a scope around it reaches, as Blood runs what `defer` keeps for the end. A scope opened in it is heard as always, and a task of it still belongs to the scope around.
+
+    shielded(() -> 1) #=> 1
+"""
+def shielded(body)
+  here = cell_get(HERE)
+  if here.parent.nil?
+    body()
+  else
+    cell_put(
+      HERE,
+      {**opened(nil), behind: here, parent: nil, tasks: here.tasks}
+    )
+    after(body, () -> cell_put(HERE, here))
+  end
+end
+
+@doc """
+open_scope: the scope the program is in, which a shield leaves as it is.
+"""
+def open_scope()
+  here = cell_get(HERE)
+  here[:behind] or here
+end
+
 def drain(scope)
   t = find(cell_get(scope.tasks), (t) -> cell_get(t.state) == :waiting) or
     parked_in(scope)
@@ -292,208 +323,81 @@ fork: a task put in the queue of the scope it is written in.
 """
 def fork(body)
   scope = cell_get(HERE)
-  cell_put(FORKS, cell_get(FORKS) + 1)
-  t = {
-    body:,
-    here: cell(scope),
-    out: cell(nil),
-    scope:,
-    state: cell(:waiting),
-    wait: cell(nil),
-    who: cell_get(FORKS)
-  }
+  who = cell_get(FORKS) + 1
+  cell_put(FORKS, who)
+  out = cell(nil)
+  state = cell(:waiting)
+  turn = tsugiki::koutai::started(
+    TURNS,
+    who,
+    fn(_signal)
+      cell_put(out, as_result(body))
+      [:ended, nil]
+    end
+  )
+  cell_put(turn.kept, {here: cell(scope), state:})
+  t = {out:, scope:, state:, turn:, who:}
   cell_put(scope.tasks, append(cell_get(scope.tasks), [t]))
-  cell_put(QUEUE, append(cell_get(QUEUE), [t]))
   t
 end
 
 @doc """
-take_turn: a task run until it ends or stops to wait, with the place of the caller kept beside it.
+own_place: a turn of a task, with the place of the caller kept beside it.
 """
-def take_turn(t)
-  cell_put(t.state, :running)
-  cell_put(QUEUE, filter((q) -> q.who != t.who, cell_get(QUEUE)))
+def own_place(turn, go)
+  p = cell_get(turn.kept)
   held = cell_get(HERE)
   caller = cell_get(WHO)
-  before = cell_get(NOW)
-  cell_put(HERE, cell_get(t.here))
-  cell_put(WHO, t.who)
-  cell_put(NOW, t)
-  cell_put(t.wait, nil)
-  after(
-    () -> cell_put(t.out, as_result(t.body)),
+  cell_put(HERE, cell_get(p.here))
+  cell_put(WHO, turn.id)
+  cell_put(p.state, :running)
+  r = after(
+    go,
     fn()
-      cell_put(t.here, cell_get(HERE))
+      cell_put(p.here, cell_get(HERE))
       cell_put(HERE, held)
       cell_put(WHO, caller)
-      cell_put(NOW, before)
-      if cell_get(t.wait).nil?
-        cell_put(t.state, :done)
-      else
-        cell_put(t.state, :parked)
-        cell_put(QUEUE, append(cell_get(QUEUE), [t]))
-      end
+      cell_put(p.state, :done)
     end
   )
+  if r[0] == :gave
+    cell_put(p.state, :parked)
+  end
+  r
 end
 
-@doc """
-stopped?: whether the task that runs was set aside to wait for `w` and has come back. False when it cannot stop here, and then the wait holds the stack.
-"""
-def stopped?(_w)
-  false
-end
+tsugiki::koutai::changing_hands(TURNS, own_place)
 
 @doc """
 waiter: what somebody waits for: `ready` says it came, `rest` waits for the outside, and `ends` is the scope whose end stops the wait.
 """
 def waiter(ready, ns, rest, ends)
-  now = now_here
-  limits = filter(
-    (at) -> at != nil,
-    [
-      if ns != nil and ns < FOREVER
-        now + ns
-      end,
-      if ends != nil
-        ends.deadline
-      end
-    ]
-  )
-  {
-    ends:,
-    ready:,
-    rest:,
-    scope: cell_get(HERE),
-    since: now_ns,
-    spins: false,
-    wake: soonest(limits)
-  }
-end
-
-def soonest(times)
-  reduce(
-    fn(a, b)
-      if a.nil? or b < a
-        b
-      else
-        a
-      end
-    end,
-    nil,
-    times
-  )
+  scope = cell_get(HERE)
+  until = if ns != nil and ns < FOREVER
+    now_here + ns
+  end
+  until = if ends != nil and (until.nil? or ends.deadline < until)
+    ends.deadline
+  else
+    until
+  end
+  w = if rest.nil?
+    tsugiki::koutai::waiting(ready, until, false)
+  else
+    tsugiki::koutai::resting(() -> ready() or cancelled?(scope), until, rest)
+  end
+  {**w, ends:, scope:}
 end
 
 @doc """
-spinner: the wait of somebody who reads a value over and over: it can always go on, after the others.
+settle: a wait brought to its end, while the other tasks run.
 """
-def spinner()
-  {**waiter(() -> true, nil, nil, nil), spins: true}
-end
-
-def asked(ready)
-  held = cell_get(ASKING)
-  cell_put(ASKING, true)
-  after(ready, () -> cell_put(ASKING, held))
-end
-
-def due?(w)
-  asked(w.ready) or
-    w.wake != nil and now_here >= w.wake or
-    w.rest != nil and cancelled?(w.scope)
-end
-
 def settle(w)
-  if not due?(w)
-    if not stopped?(w)
-      push_on(w)
-    end
-    settle(w)
-  end
-end
-
-@doc """
-push_on: one step nearer to the end of a wait that holds the stack: another task runs, or time passes when none can.
-"""
-def push_on(w)
-  t = next_up(w)
-  if t != nil
-    above(w, () -> take_turn(t))
-  elsif (w.wake.nil? or w.rest != nil) and find(cell_get(BENEATH), due?) != nil
-    missing(TANGLED)
-  else
-    time_on(w)
-  end
-end
-
-@doc """
-next_up: the task to run next: the first that can go on, and one that only spins after the others. Spinners alone do not hold the clock for ever.
-"""
-def next_up(w)
-  q = cell_get(QUEUE)
-  t = find(
-    q,
-    fn(t)
-      at = cell_get(t.wait)
-      at.nil? or not at.spins and due?(at)
-    end
-  )
-  if t != nil
-    cell_put(ROUNDS, 0)
-    t
-  else
-    s = find(q, (t) -> cell_get(t.wait).spins)
-    if s != nil and (cell_get(ROUNDS) < MANY_ROUNDS or not timed?(w))
-      cell_put(ROUNDS, cell_get(ROUNDS) + 1)
-      s
-    end
-  end
-end
-
-def waits_of(w)
-  filter(
-    (w) -> w != nil,
-    cons(w, map((t) -> cell_get(t.wait), cell_get(QUEUE)))
-  )
-end
-
-def timed?(w)
-  find(waits_of(w), (w) -> w.wake != nil or w.rest != nil) != nil
-end
-
-@doc """
-time_on: nobody can go on, so time passes: at once up to the next end of a wait, or for real while somebody waits for the outside.
-"""
-def time_on(w)
-  waits = waits_of(w)
-  next_end = soonest(filter((at) -> at != nil, map((w) -> w.wake, waits)))
-  outside = filter((w) -> w.rest != nil, waits)
-  fresh = find(outside, (w) -> not too_long?(w.since))
-  cell_put(ROUNDS, 0)
-  if fresh != nil
-    left = if next_end.nil?
-      NO_END
-    else
-      next_end - now_here
-    end
-    step = if length(outside) == 1
-      STEP_MS
-    else
-      SHORT_MS
-    end
-    (fresh.rest)(min(step, floor(left / 1_000_000) + 1))
-  elsif next_end != nil
-    pass_time(max(0, next_end - now_here))
-  elsif length(outside) > 0
-    trap("deadlock: nothing came from outside")
-  else
-    trap("deadlock: every task waits, and none is left to run")
-  end
-end
-
-def too_long?(since)
-  cell_get(PATIENCE) != nil and now_ns - since > cell_get(PATIENCE)
+  tsugiki::koutai::held_up(TURNS, w)
+rescue :guest_stuck as e
+  trap("deadlock: #{e.message}")
+rescue :guest_tangled as e
+  missing(e.message)
 end
 
 @doc """
@@ -523,7 +427,7 @@ ended_turn: a task brought to its end.
 """
 def ended_turn(t)
   if cell_get(t.state) == :waiting
-    take_turn(t)
+    tsugiki::koutai::given(TURNS, t.turn)
   end
   if cell_get(t.state) != :done
     wait_through(() -> cell_get(t.state) == :done)
@@ -536,33 +440,18 @@ pump: somebody else lets run for a moment, and whether there was anybody.
     pump #=> false
 """
 def pump()
-  if stopped?(spinner)
-    true
-  else
-    t = next_up(nil)
-    if t != nil
-      take_turn(t)
-      true
-    elsif timed?(nil)
-      time_on(nil)
-      true
-    else
-      false
-    end
-  end
+  tsugiki::koutai::give_way(TURNS)
+rescue :guest_stuck as e
+  trap("deadlock: #{e.message}")
 end
 
 @doc """
 idle: no task waits and no scope is open, as when a program starts.
 """
 def idle()
-  cell_put(QUEUE, [])
-  cell_put(BENEATH, [])
+  tsugiki::koutai::emptied(TURNS)
   cell_put(HERE, ROOT)
   cell_put(WHO, 1)
-  cell_put(NOW, nil)
-  cell_put(ROUNDS, 0)
-  cell_put(ASKING, false)
   cell_put(FORKS, 1)
   cell_put(WATCHES, [])
   cell_put(LOOKS, 0)
@@ -582,15 +471,6 @@ def waited(ready, ns)
     overdue(w)
   end
   ready()
-end
-
-@doc """
-above: run something while a wait stays under it.
-"""
-def above(w, f)
-  held = cell_get(BENEATH)
-  cell_put(BENEATH, append(held, [w]))
-  after(f, () -> cell_put(BENEATH, held))
 end
 
 @doc """
@@ -632,7 +512,7 @@ def sleep_here(ns)
   if cancelled?(scope)
     true
   elsif ns <= 0
-    pump_all(length(cell_get(QUEUE)) + 1)
+    pump_all(length(cell_get(TURNS.bodies)) + 1)
     cancelled?(scope)
   else
     waited(() -> cancelled?(scope), ns)
@@ -772,7 +652,7 @@ def turn_word(name, xs)
     cell_get(a.state) == :done
   elsif name == "turn_done"
     if cell_get(a.state) == :waiting
-      take_turn(a)
+      tsugiki::koutai::given(TURNS, a.turn)
     elsif cell_get(a.state) == :parked
       pump
     end
@@ -782,7 +662,7 @@ def turn_word(name, xs)
   elsif name == "turn_cancel_task"
     cancel(a.scope)
   elsif name == "turn_scope"
-    cell_get(HERE)
+    open_scope
   elsif name == "turn_state"
     here = cell_get(HERE)
     if cancelled?(here)
@@ -892,20 +772,12 @@ def looked()
   n = cell_get(LOOKS) + 1
   cell_put(LOOKS, n)
   cell_put(READS, cell_get(READS) + 1)
-  if n > MANY_LOOKS and not cell_get(ASKING)
+  if n > MANY_LOOKS and not tsugiki::koutai::asked?(TURNS)
     pump
-    if cell_get(READS) % MANY_LOOKS == 0 and tangled?
-      missing(TANGLED)
+    if cell_get(READS) % MANY_LOOKS == 0 and tsugiki::koutai::tangled?(TURNS)
+      missing(tsugiki::koutai::TANGLED)
     end
   end
-end
-
-@doc """
-tangled?: whether a task has run on top of another task's wait for longer than a test may wait. A task that spins on a value only the task under it can write never ends.
-"""
-def tangled?()
-  under = cell_get(BENEATH)
-  length(under) > 0 and too_long?(last(under).since)
 end
 
 @doc """
@@ -989,20 +861,23 @@ def performed(service, op, args, spare, base)
   elsif service == "std.tasks.Tasks" and op == "cancel"
     cancel(first(first(args).p))
   elsif service == "std.tasks.Tasks" and op == "scope_context"
-    made("std.tasks.CancelToken", "", 0, ["scope"], [cell_get(HERE)])
+    made("std.tasks.CancelToken", "", 0, ["scope"], [open_scope])
   else
     perform(service, op, args, spare, base)
   end
 end
 
 test "a task that spins on top of the wait it blocks is refused by name"
-  cell_put(PATIENCE, 1_000_000)
+  patient(1_000_000)
   under = waiter(() -> false, nil, nil, nil)
-  said = above(under, () -> map((_i) -> looked, range(2_000_000))) rescue
+  said = tsugiki::koutai::over(
+    TURNS,
+    under,
+    () -> map((_i) -> looked, range(2_000_000))
+  ) rescue
     :refused
-  cell_put(PATIENCE, nil)
+  patient(nil)
   assert said == :refused
-  assert not tangled?
 end
 
 test "a cancelled scope tells who watches it, or a scope inside it, once"
@@ -1058,9 +933,9 @@ test "a wait on the outside runs the other tasks first, ends with its scope, and
     :stuck
   end
   assert lock == :stuck
-  cell_put(PATIENCE, 1)
+  patient(1)
   gone = waited_outside(() -> false, (_ms) -> sleep(1)) rescue :gone
-  cell_put(PATIENCE, nil)
+  patient(nil)
   assert gone == :gone
 end
 
@@ -1161,7 +1036,7 @@ test "a trap report names its kind and the function whose contract broke"
 end
 
 test "a task that only reads lets another task run"
-  cell_put(QUEUE, [])
+  idle
   done = cell(0)
   scoped(
     fn()
@@ -1205,4 +1080,35 @@ test "each task has a number of its own, and its caller's is back after it"
   seen = [mine, cell_get(one.out).p[0], cell_get(two.out).p[0]]
   assert length(distinct(seen)) == 3
   assert turn_word("turn_id", []) == mine
+end
+
+test "what a defer keeps for the end does not hear the scope around it"
+  heard = cell([])
+  hear = fn()
+    cell_put(heard, append(cell_get(heard), [turn_word("turn_state", [])]))
+  end
+  scoped(
+    fn()
+      cancel(open_scope)
+      shielded(
+        fn()
+          hear()
+          assert not sleep_here(5)
+          scoped(
+            fn()
+              hear()
+              cancel(open_scope)
+              assert sleep_here(5)
+              shielded(hear)
+            end
+          )
+          assert cancelled?(open_scope)
+        end
+      )
+      hear()
+    end
+  )
+  assert cell_get(heard) == [0, 1, 0, 2]
+  assert raised(() -> scoped(() -> shielded(() -> fail_with(1)))) == :guest_fail
+  assert cell_get(HERE).parent.nil?
 end
