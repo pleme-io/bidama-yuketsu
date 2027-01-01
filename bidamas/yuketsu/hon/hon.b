@@ -216,6 +216,10 @@ def wants(text)
 end
 
 def sources(dir, text)
+  filter((p) -> not ends_with?(p, "_tests.blood"), written(dir, text))
+end
+
+def written(dir, text)
   src = value_or(from_nil(quoted_after(text, "src: \"")), ".")
   root = if src == "."
     dir
@@ -225,7 +229,6 @@ def sources(dir, text)
   filter(
     fn(p)
       ends_with?(p, ".blood") and
-        not ends_with?(p, "_tests.blood") and
         not ends_with?(p, "/package.blood") and
         home(folder(p)) == dir
     end,
@@ -307,11 +310,29 @@ def packages(dir, roots, seen, store)
 end
 
 @doc """
+beside_tests: the other files of tests in the package of a file of tests, whose helpers it may call.
+"""
+def beside_tests(path, dir)
+  if dir.nil? or not ends_with?(path, "_tests.blood")
+    []
+  else
+    filter(
+      (p) -> ends_with?(p, "_tests.blood") and p != path,
+      written(dir, read_file("#{dir}/package.blood"))
+    )
+  end
+end
+
+@doc """
 packed: a shelf with the files of a program's own package and of the packages it asks for before the rest.
 """
 def packed(books, path, roots, store)
-  dirs = packages(home(folder(path)), roots, [], store)
-  files = flat_map(dirs, (d) -> sources(d, read_file("#{d}/package.blood")))
+  own_home = home(folder(path))
+  dirs = packages(own_home, roots, [], store)
+  files = append(
+    flat_map(dirs, (d) -> sources(d, read_file("#{d}/package.blood"))),
+    beside_tests(path, own_home)
+  )
   own = reduce(
     fn(m, p)
       text = read_file(p)
@@ -374,5 +395,11 @@ test "a program sees its own package and the packages it asks for", {
   assert books["f:nut.shell.crack"] == ["#{dir}/pkg/nut/shell/a.blood"]
   assert books["f:app.main"] == ["#{dir}/app/main.blood"]
   assert seen() == books
+  helper = "app/one_tests.blood"
+  put(helper, join_lines(["namespace app", "priv fn held() -> i64 { 2 }"]))
+  put("app/two_tests.blood", "namespace app")
+  assert seen() == books
+  beside = packed({}, "#{dir}/app/two_tests.blood", ["#{dir}/pkg"], store)
+  assert beside["f:app.held"] == ["#{dir}/#{helper}"]
   rm_rf(dir)
 end
