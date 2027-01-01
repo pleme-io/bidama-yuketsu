@@ -1147,7 +1147,8 @@ test "a thread a library started has a number, is waited for once, and sees the 
   tasks = provider(
     ["std.tasks.Tasks"],
     [["fork", (_f, job) -> cell_put(jobs, job)]],
-    false
+    false,
+    []
   )
   cell_put(LAYERS, [tasks])
   performed_on(

@@ -254,7 +254,7 @@ def settle_name(c, ns, t, vars)
   a = map((x) -> settle(c, ns, x, vars), t.a)
   built = get(BUILT, t.n)
   if t.n == "fn"
-    {n: "fn", a:, r: settle(c, ns, t.r, vars), fails: t[:fails]}
+    {n: "fn", a:, r: settle(c, ns, t.r, vars), fails: t[:fails], lent: t[:lent]}
   elsif t.n == "simd"
     ty("simd", [first(a), ty(t.a[1].n, [])])
   elsif built == "Bytes"
@@ -358,6 +358,25 @@ def told_or(vars, hoped)
     end,
     vars,
     map_entries(value_or_empty(hoped))
+  )
+end
+
+@doc """
+told_in_words: the type variables told by what a closure among the arguments is written to give back.
+"""
+def told_in_words(c, env, d, args)
+  reduce(
+    fn(v, i)
+      a = bare(args[i])
+      written = d.params[i].type
+      if a[:gives] != nil and written != nil and written.n == "fn"
+        unify(d.tparams, written.r, typed(c, env, a.gives), v)
+      else
+        v
+      end
+    end,
+    {},
+    range(length(args))
   )
 end
 
@@ -3544,9 +3563,10 @@ def meant(c, f, n)
   end
 end
 
-def user_call(c, env, f0, args, targs, want)
-  f = meant(c, f0, length(args))
-  d = get(tables(c, :fns), f)
+@doc """
+every_argument: one argument for each parameter of a function or a layer: what the call gives, labels gathered into the record that stands at their place, and the written default for what it leaves out.
+"""
+def every_argument(d, f, args)
   plain = filter((a) -> a.k != :label, args)
   labels = filter((a) -> a.k == :label, args)
   n = length(d.params)
@@ -3578,7 +3598,7 @@ def user_call(c, env, f0, args, targs, want)
   if length(given) > n
     refuse("#{length(given)} arguments for `#{f}`")
   end
-  all = append(
+  append(
     given,
     map(
       fn(i)
@@ -3595,13 +3615,23 @@ def user_call(c, env, f0, args, targs, want)
       range(length(given), n)
     )
   )
+end
+
+def user_call(c, env, f0, args, targs, want)
+  f = meant(c, f0, length(args))
+  d = get(tables(c, :fns), f)
+  all = every_argument(d, f, args)
   hoped = if length(targs) == 0
     unify(d.tparams, d.ret, want, {})
   end
   start = if length(targs) > 0
     zip_vars(d.tparams, targs)
   else
-    assoc(only_whole(hoped), "#open", d.tparams)
+    assoc(
+      told_or(told_in_words(c, env, d, all), only_whole(hoped)),
+      "#open",
+      d.tparams
+    )
   end
   open = self_bound(d, start, c)
   read = reduce(
@@ -3609,15 +3639,7 @@ def user_call(c, env, f0, args, targs, want)
       v = acc[0]
       a = bare(all[i])
       if length(d.tparams) == 0 or a.k == :closure or a.k == :make and a.of.nil?
-        written = d.params[i].type
-        [
-          if a[:gives] != nil and written != nil and written.n == "fn"
-            unify(d.tparams, written.r, typed(c, env, a.gives), v)
-          else
-            v
-          end,
-          append(acc[1], [all[i]])
-        ]
+        [v, append(acc[1], [all[i]])]
       else
         r = low(c, env, a, settle(c, d.ns, d.params[i].type, v))
         kept = if known?(r[1]) and
@@ -3644,7 +3666,7 @@ def user_call(c, env, f0, args, targs, want)
       end
     end,
     [open, []],
-    range(n)
+    range(length(d.params))
   )
   settled = told_by_closures(c, env, d, told_or(read[0], hoped), read[1])
   vars = settled[0]
@@ -3756,7 +3778,11 @@ def quiet_within?(c, d, args)
   length(types) > 0 and
     length(given) > 0 and
     every?((t) -> resolve(c, :types, d.ns, t.n).nil?, types) and
-    every?((i) -> args[i].k == :closure and not asks?(args[i].body), given)
+    every?((i) -> never_fails?(value_or(args[i][:was], args[i])), given)
+end
+
+def never_fails?(a)
+  a.k == :closure and not asks?(a.body)
 end
 
 @doc """
@@ -5020,7 +5046,7 @@ def told_by_closures(c, env, d, vars, args)
             acc[1],
             [
               if known?(got) and not any?((t) -> not known?(t), r[1].a)
-                {k: :low, r:}
+                {k: :low, r:, was: a}
               else
                 args[i]
               end
@@ -5056,6 +5082,11 @@ def closure(c, env, e, want)
   else
     []
   end
+  lent = if want != nil
+    value_or(want[:lent], [])
+  else
+    []
+  end
   given = map(
     fn(i)
       p = e.params[i]
@@ -5064,7 +5095,8 @@ def closure(c, env, e, want)
       elsif i < length(ts)
         ts[i]
       end
-      {s: fresh(c, "a"), name: p.name, t:, box: p.mode == "mut"}
+      box = p.mode == "mut" or i < length(lent) and lent[i]
+      {s: fresh(c, "a"), name: p.name, t:, box:}
     end,
     range(length(e.params))
   )
@@ -6520,7 +6552,7 @@ def layer_form(c, env, l)
     passed(
       c,
       env,
-      l.args,
+      every_argument(d, l.full, l.args),
       wants,
       map((p) -> p.mode, d.params),
       (xs) -> cons(wanted(c, l.full), xs)
@@ -6597,6 +6629,10 @@ def layer_maker(c, d)
     filter((m) -> m.k == :state, d.members)
   )
   env = states[0]
+  undo = map(
+    (m) -> thunk(low(c, env, m.value, nil)[0]),
+    filter((m) -> m.k == :defer, d.members)
+  )
   ops = map(
     fn(m)
       r = lowered(
@@ -6629,7 +6665,8 @@ def layer_maker(c, d)
         [
           list_of(names),
           list_of(ops),
-          find(d.members, (m) -> m.k == :rest) != nil
+          find(d.members, (m) -> m.k == :rest) != nil,
+          list_of(undo)
         ]
       )
     ]

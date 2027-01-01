@@ -1317,7 +1317,7 @@ def left_as_is(made_now, d, target, t)
   )
 end
 
-def planned(_c, d, target, t, sc, plan)
+def planned(c, d, target, t, sc, plan)
   if plan.v == "Refuse"
     raise(
       :unabsorbed,
@@ -1343,7 +1343,8 @@ def planned(_c, d, target, t, sc, plan)
       field_of(plan, "items"),
       fn(i)
         if i.v == "Impl"
-          map((f) -> written_impl(w, d, target, t, i, f), field_of(i, "fns"))
+          of = trait_named(c, w, field_of(i, "trait_def"), t)
+          map((f) -> written_impl(w, d, target, of, i, f), field_of(i, "fns"))
         elsif i.v == "Struct"
           [written_struct(w, d, target, t, i)]
         elsif i.v == "Fn"
@@ -1382,6 +1383,13 @@ def written(w, d, target, t, f)
       braced(body)
     )
   ]
+end
+
+@doc """
+trait_named: the trait an implementation a derive writes is for; `own`, the trait the derive is of, when it names no other.
+"""
+def trait_named(c, w, def_of, own)
+  value_or(get(tables(c, :traits), def_name(w, def_of.p[0])), own)
 end
 
 def written_impl(w, d, target, t, i, f)

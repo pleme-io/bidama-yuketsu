@@ -1794,3 +1794,52 @@ test "a generic call inside another tells its type by its own arguments, not by 
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
     [[:pass, ""], [:pass, ""]]
 end
+
+test "a closure writes what it is lent, whether it says so or only its place does"
+  text = unlines(
+    [
+      "struct S { n: u64 }",
+      "fn lent(mut s: S, body: (mut S) -> () fails E) fails E { body(mut s)? }",
+      "fn S.up(mut s: S, by: u64) { s.n += by }",
+      "test \"field\" { let s = S { n: 1 }; lent(mut s) { x => x.n += 1 }; assert s.n == 2 }",
+      "test \"method\" { let s = S { n: 1 }; lent(mut s) { x => x.up(3) }; assert s.n == 4 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""]]
+end
+
+test "a `?` opens the result a quiet closure with a typed parameter gives back"
+  text = unlines(
+    [
+      "fn held<T, R>(m: T, body: (T) -> R fails E) -> R fails E { body(m)? }",
+      "fn five(m: u64) -> u64 fails { str } { held(m, { (x: u64) -> std.Result<u64, str> => .Ok(x + 1) })? }",
+      "test \"opens\" { assert five(4)? == 5 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
+
+test "what a layer puts off runs when it is left, the last first, under the layers outside it"
+  text = unlines(
+    [
+      "service Log { fn put(x: u64) }",
+      "layer Kept(mut all: Vec<u64>): Log { fn put(x: u64) { all.push(x) } }",
+      "layer Inner(k: u64): Log needs { Log } {",
+      "  defer Log.put(k)",
+      "  defer Log.put(k + 1)",
+      "  fn put(x: u64) { Log.put(x * 10) }",
+      "}",
+      "layer Tell: Log { fn put(x: u64) { assert x == 7 || x == 8 || x == 30 } }",
+      "test \"left\" { provide { Tell } { provide { Inner(7) } { Log.put(3) } } }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+  steps = cell([])
+  note = (x) -> () -> cell_put(steps, append(cell_get(steps), [x]))
+  yuketsu::miyaku::provided(
+    yuketsu::miyaku::provider([], [], false, [note(:first), note(:last)]),
+    note(:body)
+  )
+  assert cell_get(steps) == %i[body last first]
+end

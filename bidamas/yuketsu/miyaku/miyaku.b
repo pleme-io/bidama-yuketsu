@@ -2083,15 +2083,32 @@ provided: run `body` with this provider answering before the ones outside.
 def provided(p, body)
   held = cell_get(LAYERS)
   cell_put(LAYERS, cons(p, held))
-  after(body, () -> cell_put(LAYERS, held))
+  after(
+    body,
+    fn()
+      cell_put(LAYERS, held)
+      if p[:undo] != nil
+        undone(p.undo)
+      end
+    end
+  )
+end
+
+@doc """
+undone: what a layer put off until it is left, the last one first; each one runs though the one before it failed.
+"""
+def undone(steps)
+  if length(steps) > 0
+    after(last(steps), () -> undone(butlast(steps)))
+  end
 end
 
 def quiet(name)
   {name:, services: [], ops: []}
 end
 
-def provider(services, ops, rest)
-  {name: "", services:, ops:, rest:}
+def provider(services, ops, rest, undo)
+  {name: "", services:, ops:, rest:, undo:}
 end
 
 def serves?(p, service)
@@ -2135,8 +2152,8 @@ def perform(service, op, args, spare, base)
 end
 
 test "a layer that ends in `..` passes on what it does not name, and one that does not is asked no further"
-  say = (n, rest) -> provider(["S"], [["who", () -> n]], rest)
-  part = (rest) -> provider(["S"], [["what", () -> "part"]], rest)
+  say = (n, rest) -> provider(["S"], [["who", () -> n]], rest, [])
+  part = (rest) -> provider(["S"], [["what", () -> "part"]], rest, [])
   asked = fn(inner, op)
     provided(
       say("whole", false),

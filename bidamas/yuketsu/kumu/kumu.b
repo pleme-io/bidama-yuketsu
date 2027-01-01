@@ -566,19 +566,24 @@ def read_type(p)
     advance(p)
     r = read_type(p)
     fails = arrow_clauses(p, false)
-    {
-      n: "fn",
-      a: if t.n == "()"
-        t.a
-      else
-        [t]
-      end,
-      r:,
-      fails:
-    }
+    a = if t.n == "()"
+      t.a
+    else
+      [t]
+    end
+    {n: "fn", a:, r:, fails:, lent: lent_of(a)}
   else
     t
   end
+end
+
+@doc """
+lent_of: which parameters of a function type are lent to be written, in order.
+
+    lent_of([{n: "u8", a: [], mode: "mut"}, {n: "str", a: []}]) #=> [true, false]
+"""
+def lent_of(ts)
+  map((t) -> t[:mode] == "mut", ts)
 end
 
 def arrow_clauses(p, seen)
@@ -625,7 +630,7 @@ def type_atom(p)
     else
       {n: "()", a: []}
     end
-    {n: "fn", a: ts, r:, fails: arrow_clauses(p, false)}
+    {n: "fn", a: ts, r:, fails: arrow_clauses(p, false), lent: lent_of(ts)}
   elsif eat(p, "$")
     {n: "$", a: [], hole: hole(p)}
   elsif peek(p).t == :num
@@ -633,8 +638,13 @@ def type_atom(p)
   elsif member?(peek(p).s, %w[view mut move dyn]) and
       peek(p).t == :id and
       (ahead(p, 1).t == :id or member?(ahead(p, 1).s, ["[", "(", "|"]))
-    advance(p)
-    type_atom(p)
+    mode = advance(p).s
+    t = type_atom(p)
+    if mode == "mut"
+      assoc(t, :mode, mode)
+    else
+      t
+    end
   elsif sees?(p, "fn") and op?(ahead(p, 1), "(")
     advance(p)
     advance(p)
@@ -644,7 +654,7 @@ def type_atom(p)
     else
       {n: "()", a: []}
     end
-    {n: "fn", a: ts, r:, fails: arrow_clauses(p, false)}
+    {n: "fn", a: ts, r:, fails: arrow_clauses(p, false), lent: lent_of(ts)}
   else
     n = dotted(p)
     a = if op?(peek(p), "<")
@@ -881,21 +891,17 @@ end
 closure_body: a closure from just after its brace.
 """
 def closure_body(p)
-  params = if op?(peek(p), "(") and closure_paren?(p, 1, 1)
+  head = if op?(peek(p), "(") and closure_paren?(p, 1, 1)
     advance(p)
     ps = until_close(p, ")", closure_param)
     want(p, "->")
-    read_type(p)
+    gives = read_type(p)
     want(p, "=>")
-    ps
+    {k: :closure, params: ps, gives:}
   else
-    until_close(p, "=>", closure_param)
+    {k: :closure, params: until_close(p, "=>", closure_param)}
   end
-  {
-    k: :closure,
-    params:,
-    body: {k: :block, body: until_close(p, "}", statement)}
-  }
+  assoc(head, :body, {k: :block, body: until_close(p, "}", statement)})
 end
 
 def any_closure(p)
