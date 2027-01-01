@@ -1767,7 +1767,46 @@ SAME = cell(nil)
 now_here: the clock a Blood program reads: the machine's, plus the time its sleeps passed at once.
 """
 def now_here()
-  now_ns + cell_get(AHEAD)
+  now_ns + cell_get(AHEAD) - cell_get(RESTED)
+end
+
+@doc """
+RESTED: of the time the program's clock is ahead, what really went by while a task waited for the outside.
+"""
+RESTED = cell(0)
+
+APART = cell(false)
+
+@doc """
+clock_apart: whether tasks tell the time by a clock of their own, which stands still unless one of them waits.
+"""
+def clock_apart(on)
+  cell_put(APART, on)
+end
+
+@doc """
+turn_clock: the clock that tasks tell the time by.
+"""
+def turn_clock()
+  if cell_get(APART)
+    cell_get(AHEAD)
+  else
+    now_here
+  end
+end
+
+@doc """
+rested_for: a wait for the outside, whose real time moves the tasks' own clock too.
+"""
+def rested_for(pause, ms)
+  from = now_ns
+  out = pause(ms)
+  if cell_get(APART)
+    gone = now_ns - from
+    cell_put(AHEAD, cell_get(AHEAD) + gone)
+    cell_put(RESTED, cell_get(RESTED) + gone)
+  end
+  out
 end
 
 @doc """
@@ -1783,6 +1822,21 @@ clock_set: the program's clock back on the real one, as when a program starts.
 """
 def clock_set()
   cell_put(AHEAD, 0)
+  cell_put(RESTED, 0)
+end
+
+test "the tasks' own clock stands still unless one of them waits"
+  clock_apart(true)
+  clock_set
+  assert turn_clock == 0
+  pass_time(7)
+  assert turn_clock == 7
+  rested_for((_ms) -> sleep_ms(2), 2)
+  assert turn_clock >= 2_000_007
+  assert now_here - now_ns <= 7
+  clock_apart(false)
+  clock_set
+  assert turn_clock >= now_here - 1_000_000_000
 end
 
 @doc """
@@ -1814,8 +1868,6 @@ def machine(name, xs)
     old
   elsif name == "rt.monotonic_ns"
     now_here
-  elsif name == "rt.fibers_active"
-    false
   elsif name == "perf.steps"
     1
   elsif starts_with?(name, "perf.")

@@ -25,16 +25,21 @@ use(
   "yuketsu/junban",
   %i[
     all_of
+    all_on
     atomic_word
     fork
     idle
+    on_their_own
     patient
     performed
+    performed_on
     raced
     raced_ok
+    raced_on
     scoped
     shielded
     timed
+    timed_on
     turn_word
   ]
 )
@@ -79,6 +84,7 @@ ALL = reduce(
   words,
   [
     ["all-of", all_of],
+    ["all-on", all_on],
     ["atomic-word", atomic_word],
     ["flipped", flipped],
     ["copied", yuketsu::madoguchi::copied],
@@ -94,8 +100,10 @@ ALL = reduce(
     ["perform", performed],
     ["raced", raced],
     ["raced-ok", raced_ok],
+    ["raced-on", raced_on],
     ["scoped", scoped],
     ["timed", timed],
+    ["timed-on", timed_on],
     ["turn-word", turn_word],
     ["vector-word", vector_word]
   ]
@@ -109,6 +117,13 @@ addressed?: whether a run asked for memory with addresses.
 """
 def addressed?(config)
   config[:at] != nil and config.at.memory == "addressed"
+end
+
+@doc """
+own_tasks?: whether a run asked for Blood's own task library.
+"""
+def own_tasks?(config)
+  config[:at] != nil and config.at.tasks == "coroutines"
 end
 
 def word_of(p, n)
@@ -136,13 +151,20 @@ def word_of(p, n)
     end
   elsif addressed?(p.config) and (n == "intrinsic" or n == "atomic-word")
     grounded(get(ALL, n), (t) -> only_field(p.c, t))
+  elsif n == "defer-step" and own_tasks?(p.config)
+    tsugiki::nagare::defer_step
   elsif n == "perform"
     memory = addressed?(p.config)
+    does = if own_tasks?(p.config)
+      performed_on
+    else
+      performed
+    end
     fn(service, op, args, spare, base)
       own = if memory and (base.nil? or string?(base))
         system_word(service, op)
       end
-      performed(
+      does(
         service,
         op,
         args,
@@ -753,7 +775,7 @@ PROFILES = {
   blood: {
     numbers: "native",
     memory: "addressed",
-    tasks: "processes",
+    tasks: "coroutines",
     text: "bytes"
   }
 }
@@ -782,6 +804,13 @@ def placed(config)
     end,
     out.short
   )
+  if out.at.tasks == "coroutines" and out.at.memory != "addressed"
+    raise(
+      :bad_option,
+      "`tasks: coroutines` runs Blood's own task library, which needs `memory: addressed`"
+    )
+  end
+  on_their_own(out.at.tasks == "coroutines")
   tsugiki::namamoji::carried(out.at.text == "bytes")
   if out.at.numbers == "native" and not runs_here?
     write_stderr(
@@ -1077,6 +1106,37 @@ test "a test that stops while it holds a lock leaves none held for the next"
   )
   config = assoc(quiet, :at, {memory: "addressed"})
   assert map((o) -> o.state, ran(config, text, {})) == %i[fail pass]
+end
+
+test "where a library has its own words for tasks, each form for tasks becomes calls of them"
+  text = join_lines(
+    [
+      "namespace std.time",
+      "pub struct Duration { ns: i64 }",
+      "namespace std.tasks",
+      "pub struct Timeout {}",
+      "pub struct ScopeFrame { room: u64 }",
+      "pub struct Task<T, E> { out: Result<T, E> }",
+      "pub fn co_scope<R>(limit: Option<u64>, body: |ScopeFrame| -> R) -> R { body(ScopeFrame { room: limit ?? 9u64 }) }",
+      "pub fn co_fork<T, E>(f: ScopeFrame, job: || -> Result<T, E>) -> Task<T, E> { assert f.room == 2u64; Task<T, E> { out: job() } }",
+      "pub fn co_arms(arms: [|| -> bool]) { for arm in arms { if arm() { break } } }",
+      "pub fn co_elapsed(ns: u64) -> bool { ns == 7u64 }",
+      "pub fn co_cancelled() -> bool { false }",
+      "struct Gone {}",
+      "fn gone() -> u64 fails { Gone } { fail Gone {} }",
+      "test \"fork\" { let n = scope(max_concurrency = 2u64) { let t = fork { 4u64 }; t.out }; assert n is .Ok(4) }",
+      "test \"all\" { let (a, b) = all { 1u64, 2u64 }; assert a + b == 3u64 }",
+      "test \"all fails\" { assert try { let _ = all { 1u64, gone()? }?; false } catch { Gone {} => true } }",
+      "test \"race\" { assert race { 5u64, 6u64 } == 5u64 }",
+      "test \"late\" { assert try { with_timeout(std.time.Duration { ns: 0 }) { 1u64 }? == 0u64 } catch { Timeout {} => true } }",
+      "test \"in time\" { assert try { with_timeout(std.time.Duration { ns: 7 }) { 1u64 }? == 1u64 } catch { Timeout {} => false } }"
+    ]
+  )
+  assert map((o) -> [o.name, o.state, o.why], ran(quiet, text, {})) ==
+    map(
+      (n) -> [n, :pass, ""],
+      ["fork", "all", "all fails", "race", "late", "in time"]
+    )
 end
 
 test "a program names a C function by a word of its own and talks through a pipe", {

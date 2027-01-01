@@ -1,0 +1,66 @@
+namespace std.tasks
+
+pub service Tasks default PoolTasks {
+    fn scope_enter(parent: CancelToken, max_concurrency: std.Option<u64>) -> ScopeFrame from {}
+    fn scope_exit(frame: ScopeFrame)
+    fn token(frame: ScopeFrame) -> CancelToken from { frame }
+    fn scope_context(next: Option<CancelToken>) -> CancelToken from {}
+    fn fork(frame: ScopeFrame, job: || -> ()) -> Task<(), NoError> from {}
+    fn join(task_id: u64, cell: TaskCell)
+    fn join_raw(move task: Task<(), NoError>)
+    fn cancel(token: CancelToken)
+    fn is_cancelled(token: CancelToken) -> bool
+    fn yield_now(frame: ScopeFrame) -> u64
+    fn width() -> u64
+    fn carrier_limit() -> u64
+}
+
+pub fn fiber_spawn(job: || -> ()) -> u64 = @intrinsic("turn_fiber")
+pub fn fiber_join(id: u64) = @intrinsic("turn_fiber_join")
+pub fn fiber_yield() = @intrinsic("turn_yield")
+pub fn fiber_sleep(ns: u64) = @intrinsic("turn_fiber_sleep")
+pub fn fiber_now() -> u64 = @intrinsic("turn_now")
+pub fn fiber_seed(seed: u64) {}
+pub fn std.rt.fibers_active() -> bool { true }
+
+pub fn par_slot_stride(size: u64) -> u64 { if size < 8u64 { 8u64 } else { size } }
+
+pub fn scope_token() -> CancelToken needs { Tasks } { Tasks.scope_context(.None) }
+
+pub fn co_scope<R>(limit: Option<u64>, body: |ScopeFrame| -> R) -> R needs { Tasks } {
+    let frame = Tasks.scope_enter(Tasks.scope_context(.None), limit)
+    defer { Tasks.scope_exit(frame) }
+    co_within<R>(Tasks.token(frame), || body(frame))
+}
+pub fn co_within<R>(tok: CancelToken, body: || -> R) -> R needs { Tasks } {
+    let outer = Tasks.scope_context(.Some(tok))
+    defer { let _ = Tasks.scope_context(.Some(outer)) }
+    body()
+}
+pub fn co_arms(arms: [|| -> bool]) needs { Tasks } {
+    let frame = Tasks.scope_enter(Tasks.scope_context(.None), .None)
+    defer { Tasks.scope_exit(frame) }
+    let tok = Tasks.token(frame)
+    co_within<()>(tok, || {
+        let mut raws: Vec<Task<(), NoError>> = []
+        for arm in arms { raws.push(Tasks.fork(frame, || { if co_within<bool>(tok, arm) { Tasks.cancel(tok) } })) }
+        for raw in raws { Tasks.join_raw(move raw) }
+    })
+}
+pub fn co_elapsed(ns: u64) -> bool needs { Tasks } { !CancelToken.wait_timeout(Tasks.scope_context(.None), ns) }
+pub fn co_cancelled() -> bool needs { Tasks } { Tasks.is_cancelled(Tasks.scope_context(.None)) }
+pub fn co_fork<T, E>(frame: ScopeFrame, job: || -> std.Result<T, E>) -> Task<T, E> needs { Tasks } {
+    let tok = Tasks.token(frame)
+    let cell = std.rt.cell_alloc(TASK_BOX_PAYLOAD + 16u64)
+    std.rt.atomic_store_at<u64>(cell, 0u64, std.sync.Ordering.Relaxed)
+    std.rt.atomic_store_at<u64>(cell + 8u64, 0u64, std.sync.Ordering.Relaxed)
+    let raw = Tasks.fork(frame, || {
+        let out = co_within<std.Result<T, E>>(tok, job)
+        std.rt.cell_store_at<std.Result<T, E>>(cell + TASK_BOX_PAYLOAD, move out)
+        if std.rt.atomic_fetch_add_at<u64>(cell, TASK_BOX_DONE, std.sync.Ordering.AcqRel) == TASK_BOX_CANCELLED {
+            task_box_drop<T, E>(make_task_cell(cell))
+        }
+    })
+    let TaskInner { cancel_addr, task_id, .. } = task_unwrap<(), NoError>(move raw)
+    Task<T, E> { inner: TaskInner<T, E> { cancel_addr, task_id, cell, outcome: .None } }
+}

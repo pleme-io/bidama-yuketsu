@@ -36,7 +36,7 @@ use("tsugiki/nagare", %i[after missing trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
 
 use("tsugiki/yado", %i[allowed held put_at read_from])
-use("yuketsu/junban", %i[LOOKS looked pump waited])
+use("yuketsu/junban", %i[LOOKS looked pump turn_word waited])
 use("yuketsu/miyaku", %i[IN_PLACE inside made merged])
 
 TLS = 65536
@@ -112,6 +112,89 @@ def cleared()
   cell_put(KEPT_WHOLE, {})
   cell_put(TEXTS, [0, {}])
   cell_put(SCOPES, {})
+  cell_put(PARKED, [])
+  cell_put(PLACES, {})
+  cell_put(BLOCKS, {})
+end
+
+@doc """
+PARKED: who waits for a wake at an address: the address, and whether the wake came.
+"""
+PARKED = cell([])
+
+@doc """
+parked: wait at an address until somebody wakes it or the number there is no longer the one expected.
+"""
+def parked(at, expected)
+  if peek(ground, at, 4) == expected
+    woken = cell(false)
+    row = {at:, who: turn_word("turn_id", []), woken:}
+    cell_put(PARKED, append(cell_get(PARKED), [row]))
+    after(
+      fn()
+        waited(() -> cell_get(woken) or peek(ground, at, 4) != expected, nil)
+      end,
+      () -> cell_put(PARKED, filter((r) -> r.who != row.who, cell_get(PARKED)))
+    )
+  end
+  nil
+end
+
+def woke(at, all)
+  rows = filter((r) -> r.at == at and not cell_get(r.woken), cell_get(PARKED))
+  map(
+    (r) -> cell_put(r.woken, true),
+    if all
+      rows
+    else
+      take(1, rows)
+    end
+  )
+  nil
+end
+
+@doc """
+BLOCKS: where each thread but the first keeps what is its own.
+"""
+BLOCKS = cell({})
+
+def own_block()
+  who = to_s(turn_word("turn_id", []))
+  at = get(cell_get(BLOCKS), who)
+  if who == "1"
+    TLS
+  elsif at.nil?
+    new = given(ground, 512)
+    map((i) -> poke(ground, new + 8 * i, 8, 0), range(64))
+    cell_put(BLOCKS, assoc(cell_get(BLOCKS), who, new))
+    new
+  else
+    at
+  end
+end
+
+@doc """
+PLACES: the structs a guest asked the address of that hold cells: each is known by the place of its first cell and its type, and reading it there gives the struct itself.
+"""
+PLACES = cell({})
+
+def first_cell(x)
+  if cell?(x)
+    x
+  elsif map?(x) and x[:o] == IN_PLACE
+    held = x.p[0]
+    if cell?(held)
+      held
+    end
+  elsif map?(x) and x[:p] != nil
+    reduce((found, y) -> found or first_cell(y), nil, x.p)
+  end
+end
+
+def struct_place(a, c)
+  at = lent(ground, c)
+  cell_put(PLACES, assoc(cell_get(PLACES), "#{at} #{a.s}", a))
+  at
 end
 
 @doc """
@@ -229,6 +312,8 @@ def address_of(a, items)
     lent(ground, a.p[0])
   elsif items != nil
     laid(items, a.p[0])
+  elsif first_cell(a) != nil
+    struct_place(a, first_cell(a))
   else
     laid(
       "u64",
@@ -779,7 +864,7 @@ def ground_word(name, ts, xs, only)
   a = first(xs)
   t = first(ts)
   if name == "rt_tls_addr"
-    [TLS]
+    [own_block]
   elsif name == "rt_root_addr"
     [ROOT]
   elsif name == "rt_state_get" and
@@ -839,15 +924,14 @@ def ground_word(name, ts, xs, only)
     poke(ground, at, 8, a)
     [[at, at, 1]]
   elsif name == "park_u32"
-    waited(() -> peek(ground, a, 4) != xs[1], nil)
-    [nil]
+    [parked(a, xs[1])]
   elsif name == "wake_one_u32" or name == "wake_all_u32"
-    [nil]
+    [woke(a, name == "wake_all_u32")]
   elsif name == "atomic_load_at"
     looked
     [read_at(t, a)]
   elsif name == "cell_load_at"
-    [value_at(xs[1], a, t)]
+    [get(cell_get(PLACES), "#{a} #{t}") or value_at(xs[1], a, t)]
   elsif name == "cell_store_at"
     cell_put(LOOKS, 0)
     value_put(xs[2], a, xs[1])
@@ -1067,6 +1151,33 @@ test "a word that is not on memory goes to the table behind"
   f = grounded((name, _ts, _xs) -> name, (_t) -> nil)
   assert f("rotate_left", [], []) == "rotate_left"
   assert f("rt_tls_addr", ["u64"], []) == TLS
+end
+
+test "who waits at an address goes on when it is woken or the number changed"
+  at = given(ground, 8)
+  poke(ground, at, 4, 5)
+  parked(at, 6)
+  assert cell_get(PARKED) == []
+  woken = cell(false)
+  cell_put(PARKED, [{at:, who: 7, woken:}, {at:, who: 8, woken: cell(false)}])
+  woke(at, false)
+  assert map((r) -> cell_get(r.woken), cell_get(PARKED)) == [true, false]
+  woke(at, true)
+  assert map((r) -> cell_get(r.woken), cell_get(PARKED)) == [true, true]
+  cell_put(PARKED, [])
+end
+
+test "a struct with a cell in it is the same one when it is read back from its address"
+  c = cell(3)
+  inner = made("std.sync.Atomic", nil, IN_PLACE, ["v"], [c])
+  outer = made("Scope", nil, 0, %w[name live], ["x", inner])
+  cell_put(first_cell(outer), 4)
+  assert cell_get(c) == 4
+  assert first_cell(made("Plain", nil, 0, ["n"], [1])).nil?
+  at = struct_place(outer, c)
+  assert struct_place(inner, c) == at
+  assert get(cell_get(PLACES), "#{at} Scope").s == "Scope"
+  assert get(cell_get(PLACES), "#{at} std.sync.Atomic").s == "std.sync.Atomic"
 end
 
 test "a number is read back by its type"

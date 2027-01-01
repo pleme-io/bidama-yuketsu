@@ -1,5 +1,13 @@
 namespace std.sync
 
+pub fn zeroed_atomic_vec<T: std.Copy>(n: u64, zero: T) -> Vec<Atomic<T>> {
+    let out: Vec<Atomic<T>> = Vec.with_capacity(n)
+    for _ in 0u64..n { out.push(Atomic.new<T>(zero)) }
+    out
+}
+pub fn std.Vec.zeroed_atomic_u32(n: u64) -> Vec<std.sync.Atomic<u32>> { zeroed_atomic_vec<u32>(n, 0u32) }
+pub fn std.Vec.zeroed_atomic_u64(n: u64) -> Vec<std.sync.Atomic<u64>> { zeroed_atomic_vec<u64>(n, 0u64) }
+
 pub struct Atomic<T> { cell: T }
 pub fn Atomic.new<T>(move v: T) -> Atomic<T> = @intrinsic("atomic_new")
 pub fn Atomic.load<T>(a: Atomic<T>, order: Ordering) -> T = @intrinsic("atomic_load")
@@ -12,64 +20,6 @@ pub fn Atomic.fetch_and<T>(a: Atomic<T>, val: T, order: Ordering) -> T = @intrin
 pub fn Atomic.fetch_or<T>(a: Atomic<T>, val: T, order: Ordering) -> T = @intrinsic("atomic_fetch_or")
 pub fn Atomic.compare_exchange<T>(a: Atomic<T>, expected: T, desired: T, ok: Ordering, fail_order: Ordering) -> (T, bool) = @intrinsic("atomic_compare_exchange")
 pub fn fence(order: Ordering) = @intrinsic("atomic_fence")
-
-namespace std.tasks
-
-struct Scope {}
-pub struct Cancelled {}
-pub struct Timeout {}
-pub struct CancelSource { scope: Scope }
-pub linear struct Task<T, E> {}
-
-fn turn_scope() -> Scope = @intrinsic("turn_scope")
-fn turn_source() -> Scope = @intrinsic("turn_source")
-fn turn_cancel(s: Scope) = @intrinsic("turn_cancel")
-fn turn_cancelled(s: Scope) -> bool = @intrinsic("turn_cancelled")
-fn turn_until(ready: || -> bool, limit: u64) -> bool = @intrinsic("turn_until")
-fn turn_ever(ready: || -> bool) -> bool = @intrinsic("turn_ever")
-fn turn_sleep(ns: i64) -> bool = @intrinsic("turn_sleep")
-fn turn_yield() = @intrinsic("turn_yield")
-
-pub fn Task.join<T, E>(move t: Task<T, E>) -> Result<T, E> = @intrinsic("turn_join")
-pub fn Task.join_ok<T, E>(move t: Task<T, E>) -> T { Task.join<T, E>(move t).unwrap() }
-pub fn Task.is_finished<T, E>(t: Task<T, E>) -> bool = @intrinsic("turn_done")
-pub fn Task.cancel<T, E>(move t: Task<T, E>) = @intrinsic("turn_cancel_task")
-pub fn scope_token() -> CancelToken { token_of(turn_scope()) }
-pub fn scope_cancelled() -> bool { turn_cancelled(turn_scope()) }
-pub fn CancelToken.cancel(tok: CancelToken) { turn_cancel(scope_of(tok)) }
-pub fn CancelToken.is_cancelled(tok: CancelToken) -> bool { turn_cancelled(scope_of(tok)) }
-pub fn CancelToken.wait(tok: CancelToken) { let _ = turn_ever(|| turn_cancelled(scope_of(tok))) }
-pub fn CancelToken.wait_timeout(tok: CancelToken, timeout_ns: u64) -> bool { turn_until(|| turn_cancelled(scope_of(tok)), timeout_ns) }
-pub fn CancelSource.new() -> CancelSource { CancelSource { scope: turn_source() } }
-pub fn CancelSource.token(s: CancelSource) -> CancelToken { token_of(s.scope) }
-pub fn CancelSource.share(s: CancelSource) -> CancelSource { s }
-pub fn CancelSource.cancel(s: CancelSource) { turn_cancel(s.scope) }
-pub fn CancelSource.is_cancelled(s: CancelSource) -> bool { turn_cancelled(s.scope) }
-pub fn CancelSource.close(move s: CancelSource) {}
-pub fn sleep(d: std.time.Duration) fails { Cancelled } { if turn_sleep(d.ns) { fail Cancelled {} } }
-pub fn fiber_sleep(ns: u64) { let _ = turn_sleep(ns.to_i64()) }
-pub fn fiber_yield() { turn_yield() }
-pub fn fiber_now() -> u64 = @intrinsic("turn_now")
-pub fn fiber_seed(seed: u64) {}
-pub fn fiber_spawn(job: || -> ()) -> u64 { job(); 0u64 }
-pub fn fiber_join(id: u64) {}
-pub fn job_id() -> u64 = @intrinsic("turn_id")
-
-pub fn parallel_for(workers: u64, f: |u64| -> ()) { for i in 0..workers { f(i) } }
-pub fn run_workers<T>(workers: u64, run_one: |u64| -> T) -> Vec<T> { for_n_bounded<T>(workers, 1, run_one) }
-pub fn for_n_bounded<T>(n: u64, max_concurrency: u64, f: |u64| -> T) -> Vec<T> requires max_concurrency > 0u64 {
-    let mut out: Vec<T> = []
-    for i in 0..n { out.push(f(i)) }
-    out
-}
-pub fn for_n_unordered(n: u64, max_concurrency: u64, f: |u64| -> ()) requires max_concurrency > 0u64 { for i in 0..n { f(i) } }
-pub fn all_n<T, E>(n: u64, max_concurrency: u64, f: |u64| -> Result<T, E>) -> Result<Vec<T>, E> requires max_concurrency > 0u64 {
-    let mut out: Vec<T> = []
-    for i in 0..n {
-        match f(i) { .Ok(value) => { out.push(value) }, .Err(error) => { return .Err(error) } }
-    }
-    .Ok(out)
-}
 
 namespace std.cell
 
@@ -88,11 +38,12 @@ pub shareable service Threads default Threads.Live {
 pub layer Threads.Live: Threads { fn refused() -> i32 { 0 } }
 pub layer Threads.Denied: Threads {}
 
-pub linear struct Thread<T> { task: std.tasks.Task<T, ()>, id: ThreadId }
+linear struct Turned<T> {}
+pub linear struct Thread<T> { task: Turned<T>, id: ThreadId }
 
-fn turn_fork<T>(job: || -> T) -> std.tasks.Task<T, ()> = @intrinsic("turn_fork")
-fn turn_joined<T>(move t: std.tasks.Task<T, ()>) -> Result<T, ()> = @intrinsic("turn_join")
-fn turn_ended<T>(t: std.tasks.Task<T, ()>) -> bool = @intrinsic("turn_ended")
+fn turn_fork<T>(job: || -> T) -> Turned<T> = @intrinsic("turn_fork")
+fn turn_joined<T>(move t: Turned<T>) -> Result<T, ()> = @intrinsic("turn_join")
+fn turn_ended<T>(t: Turned<T>) -> bool = @intrinsic("turn_ended")
 fn turn_name() -> u64 = @intrinsic("turn_name")
 
 pub fn Thread.spawn<A, T>(move arg: A, options: Thread.Options = Thread.Options {}, entry: (move A) -> T) -> std.Result<Thread<T>, Thread.SpawnError<A>> needs { Threads } {
@@ -139,6 +90,7 @@ pub fn std.test.expect_clean(run: || -> ()) needs { std.test.Asserts } {
 
 namespace std.sync
 
+
 pub fn next_unique_id() -> u64 = @intrinsic("turn_name")
 
 namespace std.rt
@@ -164,27 +116,6 @@ pub fn std.os.current_pid() -> u32 { host_self() }
 namespace std.sys
 
 pub fn std.rt.temp_nonce_bytes(pid: i32, hint: [u8]) -> u64 { std.rt.monotonic_ns() ^ pid.to_i64().to_u64() }
-
-namespace std.tasks
-
-pub fn par_for<T>(items: [T], f: |T| -> ()) { for x in items { f(x) } }
-pub fn par_map<T, U>(items: [T], f: |T| -> U) -> Vec<U> {
-    let mut out: Vec<U> = []
-    for x in items { out.push(f(x)) }
-    out
-}
-pub fn par_map_dynamic<T, U>(items: [T], chunk_len: u64, f: |T| -> U) -> Vec<U> requires chunk_len > 0u64 { par_map<T, U>(items, f) }
-pub fn par_for_chunks_mut<T>(mut items: [T], chunk_len: u64, f: |u64, mut [T]| -> ()) requires chunk_len > 0u64 {
-    let n = items.len()
-    let mut at = 0u64
-    let mut i = 0u64
-    while at < n {
-        let end = if n - at < chunk_len { n } else { at + chunk_len }
-        f(i, mut items[at..end])
-        at = end
-        i = i + 1u64
-    }
-}
 
 namespace std.os
 

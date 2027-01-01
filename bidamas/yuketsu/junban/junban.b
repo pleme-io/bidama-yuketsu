@@ -4,6 +4,7 @@ junban: Blood's tasks, scopes, locks and channels run in turn. A fork waits in a
     turn_word("turn_now", []) >= 0 #=> true
 """
 
+use("junjo", [:sort_by])
 use("kyohi", [:raised])
 use("moji", %i[after_first before_first])
 use("retsu", %i[first rest])
@@ -13,7 +14,20 @@ use("tsugiki/nagare", %i[after fail_with missing trap tried])
 
 use(
   "yuketsu/miyaku",
-  %i[as_result clock_set failure made merged now_here pass_time perform]
+  %i[
+    LAYERS
+    as_result
+    clock_apart
+    clock_set
+    failure
+    made
+    merged
+    pass_time
+    perform
+    provider
+    rested_for
+    turn_clock
+  ]
 )
 
 ROOT = {
@@ -35,7 +49,7 @@ FORKS = cell(1)
 TURNS: the tasks of the running program, by its own clock in nanoseconds.
 """
 TURNS = {
-  **tsugiki::koutai::turns(() -> now_here, (ns) -> pass_time(ns)),
+  **tsugiki::koutai::turns(() -> turn_clock, (ns) -> pass_time(ns)),
   tick: 1_000_000
 }
 
@@ -47,11 +61,18 @@ def patient(ns)
 end
 
 @doc """
+on_their_own: whether Blood's own library runs the tasks: then they tell the time by a clock of their own, as its fibers do.
+"""
+def on_their_own(on)
+  clock_apart(on)
+end
+
+@doc """
 held_cells: the cells that hold where the tasks of a run are.
 """
 def held_cells()
   append(
-    [HERE, WHO, FORKS, WATCHES, SLOTS, ROOMS, LOOKS],
+    [HERE, WHO, FORKS, FIBERS, WATCHES, SLOTS, ROOMS, LOOKS],
     tsugiki::koutai::cells_of(TURNS)
   )
 end
@@ -170,6 +191,96 @@ def all_of(arms)
     opened_up(cell_get(lost))
   end
   map((t) -> opened_up(opened_up(cell_get(t.out))), tasks)
+end
+
+@doc """
+raced_on: `race` and `race_ok` where Blood's own library runs the arms: `run` takes functions, and the one that answers true ends the others.
+
+    raced_on(false, [() -> 1, () -> 2], (arms) -> map((a) -> a(), arms)) #=> 1
+"""
+def raced_on(ok, arms, run)
+  won = cell(nil)
+  lost = cell(nil)
+  run(
+    map(
+      fn(i)
+        fn()
+          r = as_result(arms[i])
+          first? = cell_get(won).nil? and (not ok or r.v == "Ok")
+          if first?
+            cell_put(won, r)
+          elsif r.v != "Ok" and (cell_get(lost).nil? or i < cell_get(lost).at)
+            cell_put(lost, {at: i, r:})
+          end
+          first?
+        end
+      end,
+      range(length(arms))
+    )
+  )
+  opened_up(cell_get(won) or cell_get(lost).r)
+end
+
+@doc """
+all_on: `all` where Blood's own library runs the arms. Of the arms that failed, one that did so before the others were told to stop is the failure of the whole, and `Cancelled` only when no other failed.
+"""
+def all_on(arms, run, over)
+  rows = cell([])
+  run(
+    map(
+      fn(i)
+        fn()
+          r = as_result(arms[i])
+          late = over()
+          cell_put(rows, append(cell_get(rows), [{at: i, late:, r:}]))
+          r.v != "Ok"
+        end
+      end,
+      range(length(arms))
+    )
+  )
+  lost = sort_by(rank_of, filter((x) -> x.r.v != "Ok", cell_get(rows)))
+  if lost != []
+    opened_up(first(lost).r)
+  end
+  map((x) -> opened_up(x.r), sort_by((x) -> x.at, cell_get(rows)))
+end
+
+def rank_of(x)
+  late = if x.late
+    2_000_000
+  else
+    0
+  end
+  told = if x.r.p[0][:s] == "std.tasks.Cancelled"
+    1_000_000
+  else
+    0
+  end
+  late + told + x.at
+end
+
+@doc """
+timed_on: `with_timeout` where Blood's own library runs the body beside a wait for the time: whoever ends first says how it went.
+"""
+def timed_on(ns, body, late, run, elapsed)
+  if ns <= 0
+    fail_with(late)
+  end
+  won = cell(nil)
+  claimed = fn(r)
+    first? = cell_get(won).nil?
+    if first?
+      cell_put(won, r)
+    end
+    first?
+  end
+  run([() -> claimed(as_result(body)), () -> elapsed(ns) and claimed(:late)])
+  if cell_get(won) == :late
+    fail_with(late)
+  else
+    opened_up(cell_get(won))
+  end
 end
 
 def arms_run(arms, told)
@@ -302,7 +413,7 @@ def timed(ns, body, late)
   if ns <= 0
     fail_with(late)
   end
-  scope = opened(now_here + ns)
+  scope = opened(turn_clock + ns)
   out = begin
     [within(scope, body)]
   rescue :guest_fail as e
@@ -323,6 +434,12 @@ fork: a task put in the queue of the scope it is written in.
 """
 def fork(body)
   scope = cell_get(HERE)
+  t = begun(scope, body)
+  cell_put(scope.tasks, append(cell_get(scope.tasks), [t]))
+  t
+end
+
+def begun(scope, body)
   who = cell_get(FORKS) + 1
   cell_put(FORKS, who)
   out = cell(nil)
@@ -335,10 +452,47 @@ def fork(body)
       [:ended, nil]
     end
   )
-  cell_put(turn.kept, {here: cell(scope), state:})
-  t = {out:, scope:, state:, turn:, who:}
-  cell_put(scope.tasks, append(cell_get(scope.tasks), [t]))
-  t
+  cell_put(
+    turn.kept,
+    {here: cell(scope), layers: cell(cell_get(LAYERS)), state:}
+  )
+  {out:, scope:, state:, turn:, who:}
+end
+
+@doc """
+FIBERS: the threads that Blood's own task library started and that have not ended, by number.
+"""
+FIBERS = cell({})
+
+@doc """
+fiber: a thread of Blood's own task library, which keeps no scope of its own, and its number.
+"""
+def fiber(body)
+  who = cell_get(FORKS) + 1
+  t = begun(
+    ROOT,
+    fn()
+      body()
+      cell_put(FIBERS, dissoc(cell_get(FIBERS), to_s(who)))
+    end
+  )
+  cell_put(FIBERS, assoc(cell_get(FIBERS), to_s(who), t))
+  who
+end
+
+def fiber_joined(who)
+  t = get(cell_get(FIBERS), to_s(who))
+  if t != nil
+    ended_turn(t)
+  end
+end
+
+def fiber_slept(ns)
+  if ns == 0
+    pump
+  else
+    settle(waiter(() -> false, ns, nil, nil))
+  end
 end
 
 @doc """
@@ -348,14 +502,18 @@ def own_place(turn, go)
   p = cell_get(turn.kept)
   held = cell_get(HERE)
   caller = cell_get(WHO)
+  layers = cell_get(LAYERS)
   cell_put(HERE, cell_get(p.here))
+  cell_put(LAYERS, cell_get(p.layers))
   cell_put(WHO, turn.id)
   cell_put(p.state, :running)
   r = after(
     go,
     fn()
       cell_put(p.here, cell_get(HERE))
+      cell_put(p.layers, cell_get(LAYERS))
       cell_put(HERE, held)
+      cell_put(LAYERS, layers)
       cell_put(WHO, caller)
       cell_put(p.state, :done)
     end
@@ -374,7 +532,7 @@ waiter: what somebody waits for: `ready` says it came, `rest` waits for the outs
 def waiter(ready, ns, rest, ends)
   scope = cell_get(HERE)
   until = if ns != nil and ns < FOREVER
-    now_here + ns
+    turn_clock + ns
   end
   until = if ends != nil and (until.nil? or ends.deadline < until)
     ends.deadline
@@ -384,7 +542,11 @@ def waiter(ready, ns, rest, ends)
   w = if rest.nil?
     tsugiki::koutai::waiting(ready, until, false)
   else
-    tsugiki::koutai::resting(() -> ready() or cancelled?(scope), until, rest)
+    tsugiki::koutai::resting(
+      () -> ready() or cancelled?(scope),
+      until,
+      (ms) -> rested_for(rest, ms)
+    )
   end
   {**w, ends:, scope:}
 end
@@ -404,7 +566,7 @@ end
 overdue: a wait that stopped because a scope around it came to its end: the scope is late, and all in it are told.
 """
 def overdue(w)
-  if w.ends != nil and now_here >= w.ends.deadline
+  if w.ends != nil and turn_clock >= w.ends.deadline
     cell_put(w.ends.late, true)
     cancel(w.ends)
   end
@@ -453,6 +615,7 @@ def idle()
   cell_put(HERE, ROOT)
   cell_put(WHO, 1)
   cell_put(FORKS, 1)
+  cell_put(FIBERS, {})
   cell_put(WATCHES, [])
   cell_put(LOOKS, 0)
   clock_set
@@ -643,9 +806,17 @@ turn_word: one word of the tasks layer.
 def turn_word(name, xs)
   a = first(xs)
   if name == "turn_now"
-    now_here
+    turn_clock
   elsif name == "turn_fork"
     fork(a)
+  elsif name == "turn_fiber"
+    fiber(a)
+  elsif name == "turn_fiber_join"
+    fiber_joined(a)
+    nil
+  elsif name == "turn_fiber_sleep"
+    fiber_slept(a)
+    nil
   elsif name == "turn_join"
     joined(a)
   elsif name == "turn_ended"
@@ -865,6 +1036,83 @@ def performed(service, op, args, spare, base)
   else
     perform(service, op, args, spare, base)
   end
+end
+
+@doc """
+performed_on: an operation of a service, where Blood's own library runs the tasks: the job of a fork sees the services that hold where it is written.
+"""
+def performed_on(service, op, args, spare, base)
+  if service == "std.tasks.Tasks" and op == "fork"
+    job = args[1]
+    held = cell_get(LAYERS)
+    inside = fn()
+      own = cell_get(LAYERS)
+      cell_put(LAYERS, held)
+      after(job, () -> cell_put(LAYERS, own))
+    end
+    perform(service, op, [args[0], inside], spare, base)
+  else
+    perform(service, op, args, spare, base)
+  end
+end
+
+test "the first arm to succeed is the answer, and the failure of the first arm when none does"
+  run = (arms) -> map((a) -> a(), arms)
+  gone = (x) -> () -> raise(:guest_fail, "x", {data: x})
+  assert raced_on(false, [() -> 1, () -> 2], run) == 1
+  assert raced_on(true, [gone(3), () -> 2], run) == 2
+  assert raised(() -> raced_on(true, [gone(3), gone(4)], run)) == :guest_fail
+  assert all_on([() -> 1, () -> 2], run, () -> false) == [1, 2]
+  assert raised(() -> all_on([() -> 1, gone(4)], run, () -> false)) ==
+    :guest_fail
+end
+
+test "a body has its time, and whoever ends first says how it went"
+  run = (arms) -> reduce((done, a) -> done or a(), false, arms)
+  spent = (_ns) -> true
+  assert timed_on(5, () -> 8, {s: "late"}, run, spent) == 8
+  assert raised(() -> timed_on(0, () -> 8, {s: "late"}, run, spent)) ==
+    :guest_fail
+  slow = (arms) -> run(drop(1, arms))
+  assert raised(() -> timed_on(5, () -> 8, {s: "late"}, slow, spent)) ==
+    :guest_fail
+end
+
+test "a thread a library started has a number, is waited for once, and sees the services of its place"
+  idle
+  seen = cell([])
+  say = (x) -> cell_put(seen, append(cell_get(seen), [x]))
+  n = turn_word("turn_fiber", [() -> say(:ran)])
+  assert n == 2
+  turn_word("turn_fiber_sleep", [0])
+  assert cell_get(seen) == [:ran]
+  turn_word("turn_fiber_join", [n])
+  turn_word("turn_fiber_join", [n])
+  on_their_own(true)
+  before = turn_word("turn_now", [])
+  turn_word("turn_fiber_sleep", [500])
+  assert turn_word("turn_now", []) == before + 500
+  on_their_own(false)
+  held = cell_get(LAYERS)
+  jobs = cell(nil)
+  tasks = provider(
+    ["std.tasks.Tasks"],
+    [["fork", (_f, job) -> cell_put(jobs, job)]],
+    false
+  )
+  cell_put(LAYERS, [tasks])
+  performed_on(
+    "std.tasks.Tasks",
+    "fork",
+    [nil, () -> say(length(cell_get(LAYERS)))],
+    nil,
+    nil
+  )
+  cell_put(LAYERS, held)
+  job = cell_get(jobs)
+  job()
+  assert cell_get(seen) == [:ran, 1]
+  assert cell_get(LAYERS) == held
 end
 
 test "a task that spins on top of the wait it blocks is refused by name"

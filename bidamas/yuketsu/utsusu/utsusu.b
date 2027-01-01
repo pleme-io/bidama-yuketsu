@@ -678,6 +678,8 @@ def low_plain(c, env, e, want)
     [asserted(c, env, e.e), UNIT]
   elsif k == :provide
     supply(c, env, e, want)
+  elsif member?(k, %i[all fork race scope timeout]) and own_tasks?(c)
+    concurrent(c, env, e, want)
   elsif k == :all
     xs = map((x) -> low(c, env, x, nil), e.arms)
     [
@@ -722,6 +724,144 @@ def low_plain(c, env, e, want)
     refuse(e.what)
   else
     refuse("`#{k}`")
+  end
+end
+
+def own_tasks?(c)
+  holds?(c, :fns, "std.tasks.co_scope")
+end
+
+def ready_made(form, t)
+  {k: :low, r: [form, t]}
+end
+
+FRAME = ty("std.tasks.ScopeFrame", [])
+
+def no_option()
+  call_rt("made", ["std.Option", "None", 0, list_of([]), list_of([])])
+end
+
+def framed(c, env, body, limit, want)
+  b = low(c, assoc(env, "#frame", true), body, want)
+  user_call(
+    c,
+    env,
+    "std.tasks.co_scope",
+    [
+      ready_made(limit, ty("std.Option", [U64])),
+      ready_made(fun_of([sym("scope-frame")], b[0]), fn_type([FRAME], b[1]))
+    ],
+    [b[1]],
+    want
+  )
+end
+
+@doc """
+concurrent: a form for tasks where Blood's own task library runs them: it becomes calls of the words the layer `at/tasks/coroutines` adds to that library.
+"""
+def concurrent(c, env, e, want)
+  k = e.k
+  arms_word = [sym("arms")]
+  run = fun_of(
+    arms_word,
+    nth(
+      0,
+      user_call(
+        c,
+        env,
+        "std.tasks.co_arms",
+        [ready_made(sym("arms"), nil)],
+        [],
+        nil
+      )
+    )
+  )
+  if k == :scope
+    framed(
+      c,
+      env,
+      e.body,
+      if e.max == []
+        no_option
+      else
+        call_rt("some-of", [low(c, env, labelled_value(last(e.max)), U64)[0]])
+      end,
+      want
+    )
+  elsif k == :fork
+    if env["#frame"].nil?
+      refuse("`fork` outside of a `scope`")
+    end
+    f = closure(c, env, e.body, fn_type([], arg(want, 0)))
+    ts = [f[1].r, arg(want, 1)]
+    form = nth(
+      0,
+      user_call(
+        c,
+        env,
+        "std.tasks.co_fork",
+        [
+          ready_made(sym("scope-frame"), FRAME),
+          ready_made(
+            thunk(call_rt("as-result", [f[0]])),
+            fn_type([], ty("std.Result", ts))
+          )
+        ],
+        ts,
+        nil
+      )
+    )
+    [form, ty("std.tasks.Task", ts)]
+  elsif k == :timeout
+    b = framed(c, env, e.body, no_option, want)
+    d = low(c, env, e.d, ty("std.time.Duration", []))
+    empty = {k: :make, of: nil, targs: [], fields: []}
+    late = make(c, env, empty, ty("std.tasks.Timeout", []))[0]
+    elapsed = nth(
+      0,
+      user_call(
+        c,
+        env,
+        "std.tasks.co_elapsed",
+        [ready_made(sym("ns"), U64)],
+        [],
+        BOOL
+      )
+    )
+    [
+      call_rt(
+        "timed-on",
+        [
+          call_rt("field-of", [d[0], "ns"]),
+          thunk(b[0]),
+          late,
+          run,
+          fun_of([sym("ns")], elapsed)
+        ]
+      ),
+      b[1]
+    ]
+  elsif k == :all
+    xs = map((x) -> low(c, env, x, nil), e.arms)
+    over = user_call(c, env, "std.tasks.co_cancelled", [], [], BOOL)[0]
+    arms = list_of(map((x) -> thunk(x[0]), xs))
+    [call_rt("all-on", [arms, run, thunk(over)]), ty("()", map(last, xs))]
+  else
+    xs = map((x) -> low(c, env, x, want), e.arms)
+    [
+      call_rt("raced-on", [e.ok, list_of(map((x) -> thunk(x[0]), xs)), run]),
+      reduce((t, x) -> either(t, x[1]), want, xs)
+    ]
+  end
+end
+
+def labelled_value(e)
+  if e.k == :label
+    e.e
+  elsif e.k == :set
+    e.r
+  else
+    e
   end
 end
 
@@ -2517,7 +2657,7 @@ def call(c, env, e, want)
     end
     hoped = if want.nil? and
         f != nil and
-        not answered?(f) and
+        not blues_own?(c, f) and
         fails?(get(tables(c, :fns), f))
       e[:asked]
     else
@@ -2540,7 +2680,7 @@ def call(c, env, e, want)
       )
     elsif f.nil? and e.f.k == :field and value_path?(c, env, e.f.o)
       method(c, env, e, want)
-    elsif f.nil? or answered?(f)
+    elsif f.nil? or blues_own?(c, f)
       known_call(
         c,
         env,
@@ -3014,7 +3154,6 @@ ENGINE = {
   "rt.str_cap" => "u64",
   "rt.mem_replace" => "same",
   "rt.monotonic_ns" => "u64",
-  "rt.fibers_active" => "bool",
   "mem.replace" => "same",
   "perf.heap_allocs" => "u64",
   "perf.heap_bytes" => "u64",
@@ -3063,6 +3202,13 @@ def answered?(p)
         knows?("int", parts[1]) or
       length(parts) == 2 and family != nil and knows?(family, parts[1])
     )
+end
+
+@doc """
+blues_own?: whether blue answers a word in this program: its words for tasks step aside where Blood's own library runs them.
+"""
+def blues_own?(c, p)
+  answered?(p) and not (starts_with?(p, "std.tasks.") and own_tasks?(c))
 end
 
 def fails?(d)
@@ -6064,7 +6210,7 @@ end
 spare_layer: the layer that answers a service no one provides: its own default, else the one named `SERVICE.Host`, else none.
 """
 def spare_layer(c, o)
-  full = if starts_with?(o.service, "std.tasks.")
+  full = if starts_with?(o.service, "std.tasks.") and not own_tasks?(c)
     nil
   elsif o.default != nil
     resolve(c, :layers, o.op.ns, o.default.n)

@@ -8,7 +8,7 @@ loads this package: it is built with blue and is not a part of it.
 |---|---|
 | [`tsugiki`](https://github.com/pleme-io/bidama-tsugiki) 接ぎ木, its own repository | what any absorbed language needs: control flow, number widths, a parse store, freezing, the host |
 | `bidamas/yuketsu` 輸血 | Blood itself: its grammar, its names, its types and its words |
-| `layers/` | parts of Blood's library, written in Blood, that replace its machine code by name |
+| `layers/` | parts of Blood's library, written in Blood, that replace its machine code by name; `at/AXIS/POSITION` holds only at that position |
 
 ## Use it
 
