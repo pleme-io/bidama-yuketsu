@@ -961,7 +961,7 @@ def ground_word(name, ts, xs, only)
   elsif name == "rt_job_parts"
     at = given(ground, 8)
     poke(ground, at, 8, a)
-    [[at, at, 1]]
+    [[at, at, 8]]
   elsif name == "park_u32"
     [parked(a, xs[1])]
   elsif name == "wake_one_u32" or name == "wake_all_u32"
@@ -1273,6 +1273,7 @@ test "the runtime's words work on one memory"
   ) == [1, 2, 300]
   ran = cell(0)
   job = word("rt_job_parts", %w[x fn], [() -> cell_put(ran, 1)])
+  assert peek(ground, job[1], job[2]) == peek(ground, job[1], 8)
   system_word("std.rt.JobSys", "run")(job[0], job[1])
   assert cell_get(ran) == 1
   assert ground_word("rotate_left", [], [], none).nil?
