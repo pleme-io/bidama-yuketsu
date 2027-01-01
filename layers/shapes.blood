@@ -27,6 +27,11 @@ pub fn Map.index_of<K, V>(m: Map<K, V>, k: K) -> u64 fails { NotFound } {
     let .Some(i) = m.index_of_opt(k) else { fail NotFound {} }
     i
 }
+pub fn Map.find<K, V>(m: Map<K, V>, h: u64, is: |K| -> bool) -> u64 fails { NotFound } {
+    let keys: Vec<K> = m.keys()
+    for i in 0u64..keys.len() { if keys[i].hash() == h && is(keys[i]) { return i } }
+    fail NotFound {}
+}
 pub fn Map.index_of_str<V>(m: Map<str, V>, key: str) -> u64 fails { NotFound } { Map.index_of<str, V>(m, key)? }
 pub fn Map.index_of_slice<T, V>(m: Map<Vec<T>, V>, k: [T]) -> u64 fails { NotFound } { Map.index_of<Vec<T>, V>(m, k)? }
 pub fn Map.put<K, V>(mut m: Map<K, V>, move k: K, move v: V) -> u64 {
