@@ -689,6 +689,25 @@ def text_of(t, x)
 end
 
 @doc """
+wiped: a value of the same kind whose every byte is zero.
+
+    wiped([true, 3, 2.5]) #=> [false, 0, 0.0]
+"""
+def wiped(x)
+  if list?(x)
+    map(wiped, x)
+  elsif value?(x)
+    assoc(x, :p, map(wiped, x.p))
+  elsif boolean?(x)
+    false
+  elsif float?(x)
+    0.0
+  else
+    0
+  end
+end
+
+@doc """
 shown_in: a list, an option, a result or a tuple written out by the rule its parts are written by.
 
     shown_in("Vec", [(x) -> "<#{x}>"], [1, 2]) #=> "[<1>, <2>]"
@@ -1593,7 +1612,7 @@ def intrinsic(name, ts, xs)
   elsif name == "site_here"
     0
   elsif member?(name, %w[volatile_zero_bytes volatile_zero volatile_zero_slice])
-    cell_put(a, map((_) -> 0, cell_get(a)))
+    cell_put(a, map(wiped, cell_get(a)))
     nil
   elsif name == "try_crypto_sha1_blocks" or name == "try_crypto_sha256_blocks"
     false
@@ -2337,6 +2356,12 @@ end
 test "show"
   assert show(made("a.Door", "Open", 0, [], [])) == "Door.Open"
   assert show(made("a.Yard", nil, 0, [], [])) == "Yard {}"
+end
+
+test "wiped"
+  assert wiped([true, 3, 2.5]) == [false, 0, 0.0]
+  assert wiped(made("Pair", nil, 0, ["a"], [7])) ==
+    made("Pair", nil, 0, ["a"], [0])
 end
 
 test "filled_hole"

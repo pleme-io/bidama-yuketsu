@@ -394,10 +394,42 @@ end
 keep_trait: file what a trait gives a type. Under a name the type has of its own, both are kept.
 """
 def keep_trait(c, name, it)
-  if get(cell_get(c[:fns]), name).nil?
+  held = get(cell_get(c[:fns]), name)
+  if held.nil?
     keep(c, :fns, name, it)
   else
+    if it[:gives] != nil and held[:gives] != it[:gives]
+      keep(c, :fns, by_trait(name, it.gives), it)
+    end
     keep(c, :fns, "#{name}#{TRAIT_MARK}", it)
+  end
+end
+
+def by_trait(name, trait)
+  "#{name}#{TRAIT_MARK}:#{trait}"
+end
+
+@doc """
+given_by: the function one trait gives a type, where `f` is what the type answers to under that name: two traits may each give it one.
+"""
+def given_by(c, f, trait)
+  held = if f != nil
+    get(tables(c, :fns), f)
+  end
+  if trait.nil? or held.nil? or held[:gives] == trait
+    f
+  else
+    key = by_trait(f, trait)
+    own = butlast_name(f)
+    if get(tables(c, :fns), key) != nil or
+        sought(c, "m:#{filed(own)}.#{last(split(f, "."))}", key) or
+        member?(trait, derives_of(c, own)) and
+          derive_once(c, own, trait) and
+          get(tables(c, :fns), key) != nil
+      key
+    else
+      f
+    end
   end
 end
 
@@ -440,9 +472,13 @@ def impl_fns(c, i)
         [
           "#{own_name(t)}.#{m.name}",
           assoc(
-            assoc(assoc(m, :ns, i.ns), :self, i.target),
-            :tparams,
-            append(m.tparams, i.params)
+            assoc(
+              assoc(assoc(m, :ns, i.ns), :self, i.target),
+              :tparams,
+              append(m.tparams, i.params)
+            ),
+            :gives,
+            trait
           )
         ]
       end,
@@ -1776,6 +1812,28 @@ def machine_type(c, t)
   end
 end
 
+@doc """
+another_rule?: whether the function under a name comes from a trait other than the one that was asked.
+"""
+def another_rule?(c, f, trait)
+  from = get(tables(c, :fns), f)[:gives]
+  from != nil and from != trait
+end
+
+RULED = {"eq" => "std.Eq", "cmp" => "std.Ord", "show" => "std.Show"}
+
+@doc """
+own_rule: the name of the function a program gives a type for being equal, in order or written out; another trait's function of that name is not it.
+"""
+def own_rule(c, t, name)
+  if own_word(c, t, name) != nil
+    f = given_by(c, "#{t.n}.#{name}", get(RULED, name))
+    if not another_rule?(c, f, get(RULED, name))
+      f
+    end
+  end
+end
+
 def own_word(c, t, name)
   if t != nil and
       user_type?(t) and
@@ -1824,8 +1882,8 @@ end
 def same_as(c, t, seen)
   if t.nil? or member?(type_text(t), seen)
     nil
-  elsif own_word(c, t, "eq") != nil
-    wanted(c, "#{t.n}.eq")
+  elsif own_rule(c, t, "eq") != nil
+    wanted(c, own_rule(c, t, "eq"))
   elsif t.n == "Map" or t.n == "Set"
     if length(seen) > 0
       sym("rt-same-members")
@@ -1895,10 +1953,10 @@ def ranked(c, t, seen)
     nil
   elsif t.n == "u64"
     sym("rt-order-u64")
-  elsif own_word(c, t, "cmp") != nil
+  elsif own_rule(c, t, "cmp") != nil
     a = fresh(c, "a")
     b = fresh(c, "b")
-    fun_of([a, b], call_rt("rank", [[wanted(c, "#{t.n}.cmp"), a, b]]))
+    fun_of([a, b], call_rt("rank", [[wanted(c, own_rule(c, t, "cmp")), a, b]]))
   elsif t.n == "Vec" and length(value_or(t.a, [])) > 0
     inner = ranked(c, first(t.a), seen)
     if inner != nil
@@ -1951,7 +2009,7 @@ def says_itself?(c, t, seen)
   if t.nil? or member?(type_text(t), seen)
     false
   elsif t.n == "Map" or
-      own_word(c, t, "show") != nil or
+      own_rule(c, t, "show") != nil or
       t.n == "()" and length(value_or(t.a, [])) > 0
     true
   elsif member?(t.n, %w[Vec () std.Option std.Result])
@@ -1993,10 +2051,11 @@ def display(c, t)
     )
     fun_of([x], call_rt("shown-in", [t.n, list_of(fs), x]))
   else
-    name = "#{t.n}.show"
-    if get(tables(c, :fns), name).nil?
+    said = "#{t.n}.show"
+    if get(tables(c, :fns), said).nil?
       derived_fn?(c, t.n, "show")
     end
+    name = given_by(c, said, "std.Show")
     d = get(tables(c, :fns), name)
     vars = unify(
       d.tparams,
@@ -2868,8 +2927,8 @@ def static_fn(c, env, e, p, want)
   end
   t = sized(t)
   if known?(t)
-    f = trait_fn(c, t, name) or unwritten(c, of, t, name)
-    if f != nil
+    f = given_by(c, trait_fn(c, t, name) or unwritten(c, of, t, name), of)
+    if f != nil and not (member?(of, NATIVE) and another_rule?(c, f, of))
       {word: f, type: t}
     elsif name == "default"
       {word: nil, type: t}
@@ -3265,16 +3324,38 @@ end
 gives_out?: whether a call asks where a list lies so that others may write there: the address stays tied to the place the list is in, after the call as well.
 """
 def gives_out?(c, env, d, args)
-  d.body != nil and
-    d.body.k == :intrinsic and
-    d.body.name == "rt_slice_ptr" and
+  asks_address?(d) and
     place?(env, bare(first(args))) and
     (
       first(d.params).mode == "mut" or
       first(args).k == :mut or
+      lent_here?(env, bare(first(args))) or
       bare(first(args)).k == :call and
         window_of(c, env, bare(first(args))) != nil
     )
+end
+
+def asks_address?(d)
+  d.body != nil and d.body.k == :intrinsic and d.body.name == "rt_slice_ptr"
+end
+
+@doc """
+lending: the names of a function, and which of them its caller lent it to write.
+"""
+def lending(env, params)
+  assoc(
+    env,
+    "#lent",
+    map((p) -> p.name, filter((p) -> p.mode == "mut", params))
+  )
+end
+
+def lent_here?(env, e)
+  if e.k == :low
+    e[:of] != nil and lent_here?(env, bare(e.of))
+  else
+    e.k == :id and member?(e.n, value_or(env["#lent"], []))
+  end
 end
 
 @doc """
@@ -3409,7 +3490,8 @@ def user_call(c, env, f0, args, targs, want)
         r = low(c, env, a, settle(c, d.ns, d.params[i].type, v))
         kept = if known?(r[1]) and
             all[i].k != :mut and
-            d.params[i].mode != "mut"
+            d.params[i].mode != "mut" and
+            not (asks_address?(d) and lent_here?(env, bare(all[i])))
           {k: :low, r:}
         else
           all[i]
@@ -3888,7 +3970,7 @@ def derive_once(c, target, trait)
     map(
       fn(kv)
         if get(GROUPS, kv[1].k) == :fns
-          keep_trait(c, kv[0], kv[1])
+          keep_trait(c, kv[0], assoc(kv[1], :gives, trait))
         else
           keep(c, get(GROUPS, kv[1].k), kv[0], kv[1])
         end
@@ -6367,7 +6449,10 @@ def function_in(c, d, outer)
     end,
     d.params
   )
-  env = reduce((v, p) -> bind(v, p.name, p.s, p.t, p.box), base, ps)
+  env = lending(
+    reduce((v, p) -> bind(v, p.name, p.s, p.t, p.box), base, ps),
+    d.params
+  )
   holds = map(
     fn(k)
       call_rt(

@@ -1552,3 +1552,34 @@ test "a layer finds the one it needs beside it, in any order"
   )
   assert map((o) -> o.state, ran(quiet, text, {})) == [:pass]
 end
+
+test "two traits give one type a function of one name, and each call means its own"
+  text = unlines(
+    [
+      "namespace near",
+      "trait Loose { fn eq(a: Self, b: Self) -> bool }",
+      "struct Two { n: u64 }",
+      "impl Loose for Two { fn eq(_a: Self, _b: Self) -> bool { true } }",
+      "impl std.Eq for Two { fn eq(a: Self, b: Self) -> bool { a.n == b.n } }",
+      "@derive(Eq) struct One { n: u64 }",
+      "impl Loose for One { fn eq(_a: Self, _b: Self) -> bool { true } }",
+      "test \"held\" { let a = Two { n: 1 }; let b = Two { n: 2 }; assert Loose.eq(a, b); assert !(a == b) }",
+      "test \"derived\" { let a = One { n: 1 }; let b = One { n: 2 }; assert Loose.eq(a, b); assert !(a == b) }"
+    ]
+  )
+  assert map((o) -> o.state, ran(quiet, text, {})) == %i[pass pass]
+end
+
+test "what a runtime writes at the address of a slice it was lent is in the caller's list"
+  config = assoc(quiet, :at, {memory: "addressed", numbers: "vm"})
+  text = unlines(
+    [
+      "fn place_of<T>(items: [T]) -> u64 = @intrinsic(\"rt_slice_ptr\")",
+      "fn put(at: u64, off: u64, x: u8) = @intrinsic(\"rt_store_u8\")",
+      "fn inner(mut out: [u8]) { put(place_of(out), 1u64, 9u8) }",
+      "fn outer(mut out: [u8]) { inner(mut out) }",
+      "test \"held\" { let b: Vec<u8> = [1, 2, 3]; outer(mut b); assert b == [1, 9, 3] }"
+    ]
+  )
+  assert map((o) -> o.state, ran(config, text, {})) == [:pass]
+end
