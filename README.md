@@ -6,7 +6,7 @@ loads this package: it is built with blue and is not a part of it.
 
 | Package | What it holds |
 |---|---|
-| `tsugiki` 接ぎ木, its own repository, not public yet | what any absorbed language needs: control flow, number widths, a parse store, freezing, the host |
+| [`tsugiki`](https://github.com/pleme-io/bidama-tsugiki) 接ぎ木, its own repository | what any absorbed language needs: control flow, number widths, a parse store, freezing, the host |
 | `bidamas/yuketsu` 輸血 | Blood itself: its grammar, its names, its types and its words |
 | `layers/` | parts of Blood's library, written in Blood, that replace its machine code by name; `at/AXIS/POSITION` holds only at that position |
 
@@ -76,6 +76,8 @@ The spec comes first: [spec/README.md](spec/README.md). After an edit, `blue loc
 writes the lock and `nix run .#regen` writes the catalogue. `bidamas/`, `layers/`, `spec/`,
 `docs/`, the baseline in `gen/` and the locks belong to this repository; the other files are
 rendered by repo-forge from this repository's row in its `repos.lisp`.
+
+The way to absorb another language: [bidama-tsugiki, docs/ABSORB.md](https://github.com/pleme-io/bidama-tsugiki/blob/main/docs/ABSORB.md).
 
 The names and signatures in `layers/` follow Blood's standard library, which is
 MIT licensed: [layers/LICENSE](layers/LICENSE).
