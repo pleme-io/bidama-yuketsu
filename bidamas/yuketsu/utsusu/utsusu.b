@@ -2661,28 +2661,90 @@ def bare(e)
 end
 
 @doc """
-passed: the call `build` makes of its arguments. A quote grows the builder in reach, so it is worked out before an argument that reads that builder.
+passed: the call `build` makes of its arguments. An argument that writes what another one lends is worked out before the loan, as a quote is before an argument that reads the builder it grows.
 """
 def passed(c, env, args, wants, modes, build)
-  quotes = filter((i) -> i > 0 and args[i].k == :quote, range(length(args)))
-  if length(quotes) > 0
-    i = first(quotes)
-    r = low(c, env, args[i], nil)
-    s = fresh(c, "q")
-    let_in(
-      s,
-      r[0],
-      passed(
-        c,
-        env,
-        yuketsu::miyaku::with_index(args, i, {k: :low, r: [s, r[1]]}),
-        wants,
-        modes,
-        build
-      )
-    )
+  worked_first(
+    c,
+    env,
+    args,
+    wants,
+    (xs, i) -> before_loans?(xs, modes, i),
+    (xs) -> passed_plain(c, env, xs, wants, modes, build)
+  )
+end
+
+@doc """
+worked_first: the form `build` makes of the arguments, with each one `early` picks worked out and bound before it.
+"""
+def worked_first(c, env, args, wants, early, build)
+  i = find(range(length(args)), (k) -> early(args, k))
+  if i.nil?
+    build(args)
   else
-    passed_plain(c, env, args, wants, modes, build)
+    r = low(
+      c,
+      env,
+      args[i],
+      if i < length(wants) and args[i].k != :quote
+        wants[i]
+      end
+    )
+    s = fresh(c, "q")
+    held = yuketsu::miyaku::with_index(args, i, {k: :low, r: [s, r[1]]})
+    let_in(s, r[0], worked_first(c, env, held, wants, early, build))
+  end
+end
+
+def lends?(args, modes, i)
+  args[i].k == :mut or i < length(modes) and modes[i] == "mut"
+end
+
+@doc """
+before_loans?: whether the argument at `i` is worked out before the others are lent: a quote, or one that writes a name another argument lends.
+
+    before_loans?([{k: :num, s: "1"}], [], 0) #=> false
+"""
+def before_loans?(args, modes, i)
+  if args[i].k == :quote
+    i > 0
+  elsif lends?(args, modes, i)
+    false
+  else
+    any?(
+      fn(j)
+        j != i and lends?(args, modes, j) and writes_root?(args[j], args[i])
+      end,
+      range(length(args))
+    )
+  end
+end
+
+@doc """
+writes_root?: whether working out an argument may write the name a place starts at. A closure runs later, so it does not.
+"""
+def writes_root?(place, arg)
+  name = root_name(bare(place))
+  e = if arg.k == :low
+    arg[:was]
+  else
+    arg
+  end
+  name != nil and
+    e != nil and
+    not member?(e.k, %i[closure id num str bool]) and
+    stored_to?(name, e)
+end
+
+def root_name(e)
+  if member?(e.k, %i[field index])
+    root_name(e.o)
+  elsif e.k == :paren
+    root_name(e.e)
+  elsif e.k == :low and e[:of] != nil
+    root_name(e.of)
+  elsif e.k == :id
+    e.n
   end
 end
 
@@ -2690,10 +2752,7 @@ end
 passed_plain: a call form built from its arguments, each lowered for its parameter, with the ones lent for writing.
 """
 def passed_plain(c, env, args, wants, modes, build)
-  at = filter(
-    (i) -> args[i].k == :mut or i < length(modes) and modes[i] == "mut",
-    range(length(args))
-  )
+  at = filter((i) -> lends?(args, modes, i), range(length(args)))
   lent(
     c,
     env,
@@ -3520,7 +3579,7 @@ def user_call(c, env, f0, args, targs, want)
             all[i].k != :mut and
             d.params[i].mode != "mut" and
             not (asks_address?(d) and lent_here?(env, bare(all[i])))
-          {k: :low, r:}
+          {k: :low, r:, was: a}
         else
           all[i]
         end
@@ -4216,30 +4275,39 @@ def built_method_plain(c, env, e, r, name, _want)
     else
       refuse("the method `#{name}` of #{n}")
     end
-    form = passed(
+    form = worked_first(
       c,
       env,
       e.args,
       wants,
-      [],
-      fn(xs)
-        let_in(
-          s,
-          kept_word(c, t, kind, said(t, name), r[0], list_of(xs)),
-          begin_of(
-            append(
-              if place?(env, o)
-                [put_place(c, env, o, [sym("first"), s])]
-              else
-                []
-              end,
-              if kind == "list-edit" and name == "retain"
-                [call_rt("let-go", [[sym("second"), s]])]
-              else
-                [[sym("second"), s]]
-              end
+      (xs, i) -> before_loans?(xs, [], i) or writes_root?(o, xs[i]),
+      fn(args)
+        passed_plain(
+          c,
+          env,
+          args,
+          wants,
+          [],
+          fn(xs)
+            let_in(
+              s,
+              kept_word(c, t, kind, said(t, name), r[0], list_of(xs)),
+              begin_of(
+                append(
+                  if place?(env, o)
+                    [put_place(c, env, o, [sym("first"), s])]
+                  else
+                    []
+                  end,
+                  if kind == "list-edit" and name == "retain"
+                    [call_rt("let-go", [[sym("second"), s]])]
+                  else
+                    [[sym("second"), s]]
+                  end
+                )
+              )
             )
-          )
+          end
         )
       end
     )
@@ -5192,13 +5260,7 @@ def stored_to?(name, node)
 end
 
 def rooted?(name, e)
-  if member?(e.k, %i[field index])
-    rooted?(name, e.o)
-  elsif e.k == :paren
-    rooted?(name, e.e)
-  else
-    names?(e, name)
-  end
+  root_name(e) == name
 end
 
 def let_picked(c, env, s, picked, more, want)

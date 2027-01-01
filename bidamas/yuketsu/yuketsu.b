@@ -1682,3 +1682,19 @@ test "a writable slice picked by a test writes the list the test picked"
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
 end
+
+test "an argument that writes what the call lends is worked out before the loan"
+  text = unlines(
+    [
+      "struct P { n: u64, log: Vec<u64> }",
+      "fn P.take(mut p: P, k: u64) -> u64 { p.n += k; p.log.push(k); p.n }",
+      "fn both(v: u64, mut p: P) -> u64 { p.n += 100; v + p.n }",
+      "fn same<T>(move v: T, mut p: P) -> T { p.n += 1; v }",
+      "test \"lent\" { let p = P { n: 1, log: [] }; assert both(p.take(2), mut p) == 106 && p.n == 103 && p.log == [2u64] }",
+      "test \"open\" { let p = P { n: 1, log: [] }; assert same(p.take(2), mut p) == 3 && p.n == 4 && p.log == [2u64] }",
+      "test \"built in\" { let p = P { n: 1, log: [] }; p.log.push(p.take(5)); assert p.log == [5u64, 6u64] && p.n == 6 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""], [:pass, ""]]
+end
