@@ -617,6 +617,9 @@ def low_plain(c, env, e, want)
   elsif k == :window
     o = low(c, e.env, e.o, nil)
     [call_rt("cut", [o[0], e.from, e.to]), o[1]]
+  elsif k == :either
+    a = low(c, env, e.a, nil)
+    [if_of(e.picks, a[0], low(c, env, e.b, nil)[0]), a[1]]
   elsif k == :paren
     low(c, env, e.e, want)
   elsif k == :num
@@ -2481,6 +2484,13 @@ def put_place(c, env, e, v)
       e.o,
       call_rt("splice", [low(c, e.env, e.o, nil)[0], e.from, e.to, v])
     )
+  elsif e.k == :either
+    held = fresh(c, "put")
+    let_in(
+      held,
+      v,
+      if_of(e.picks, put_place(c, env, e.a, held), put_place(c, env, e.b, held))
+    )
   elsif e.k == :values
     put_place(
       c,
@@ -2595,7 +2605,7 @@ def place?(env, e)
     e[:of] != nil and place?(env, e.of)
   elsif e.k == :paren or e.k == :mut
     place?(env, e.e)
-  elsif e.k == :window
+  elsif e.k == :window or e.k == :either
     true
   elsif e.k == :call
     window_parts(env, e) != nil and place?(env, first(window_parts(env, e)))
@@ -3444,7 +3454,11 @@ def user_call(c, env, f0, args, targs, want)
     last(d.params).default.nil? and
     d.params[length(plain) - 1].default != nil
   given = if length(labels) > 0
-    append(plain, [{k: :make, of: nil, targs: [], fields: labels}])
+    at = first(filter((i) -> args[i].k == :label, range(length(args))))
+    append(
+      append(take(at, plain), [{k: :make, of: nil, targs: [], fields: labels}]),
+      drop(at, plain)
+    )
   elsif tail
     at = length(plain) - 1
     append(
@@ -5131,11 +5145,81 @@ def let_window(c, env, s, w, more, want)
   [let_in(from, w.from, let_in(to, w.to, begin_of([seen[0], r[0]]))), r[1]]
 end
 
+@doc """
+one_of: a writable slice picked by a test: the place to write, with the names to bind before it, or nil when an arm is no writable slice.
+"""
+def one_of(c, env, e)
+  if e.k == :if and e.no != nil
+    a = one_of(c, env, e.yes)
+    b = one_of(c, env, e.no)
+    if a != nil and b != nil
+      picks = fresh(c, "picks")
+      {
+        lets: cons([picks, low(c, env, e.c, BOOL)[0]], append(a.lets, b.lets)),
+        at: {k: :either, picks:, a: a.at, b: b.at}
+      }
+    end
+  elsif e.k == :block and length(e.body) == 1
+    one_of(c, env, first(e.body))
+  elsif e.k == :paren
+    one_of(c, env, e.e)
+  elsif e.k == :id and get(env, e.n) != nil and get(env, e.n)[:window] != nil
+    {lets: [], at: get(env, e.n).window}
+  end
+end
+
+@doc """
+stored_to?: whether what follows a name may write what it holds: a store to it, a loan of it, or a call of a method on it.
+
+    stored_to?("a", {k: :set, l: {k: :index, o: {k: :id, n: "a"}}, r: {k: :num}}) #=> true
+"""
+def stored_to?(name, node)
+  if list?(node)
+    any?((x) -> stored_to?(name, x), node)
+  elsif map?(node) and node[:k] != nil
+    at = if node.k == :set
+      node.l
+    elsif node.k == :mut
+      node.e
+    elsif node.k == :call and node.f.k == :field and node.f.n != "len"
+      node.f.o
+    end
+    at != nil and rooted?(name, at) or
+      any?((kv) -> stored_to?(name, last(kv)), map_entries(node))
+  else
+    false
+  end
+end
+
+def rooted?(name, e)
+  if member?(e.k, %i[field index])
+    rooted?(name, e.o)
+  elsif e.k == :paren
+    rooted?(name, e.e)
+  else
+    names?(e, name)
+  end
+end
+
+def let_picked(c, env, s, picked, more, want)
+  t = low(c, env, picked.at, nil)[1]
+  held = {s: first(first(picked.lets)), t:, box: false, window: picked.at}
+  r = statements(c, assoc(env, s.pattern.n, held), more, want)
+  [let_all(picked.lets, r[0]), r[1]]
+end
+
 def let_statement(c, env, s, more, want)
   w = if s.value.k == :call and s.pattern.k == :id
     window_of(c, env, s.value)
   end
-  if w.nil?
+  picked = if s.value.k == :if and
+      s.pattern.k == :id and
+      stored_to?(s.pattern.n, more)
+    one_of(c, env, s.value)
+  end
+  if picked != nil
+    let_picked(c, env, s, picked, more, want)
+  elsif w.nil?
     let_value(c, env, s, more, want)
   else
     let_window(c, env, s, w, more, want)
@@ -5588,13 +5672,17 @@ def pattern(c, env, p, x, t)
             x_bind,
             :form,
             if a.holds == true or other.nil?
-              x_bind.form
+              reached(a.binds, x_bind.form)
             else
-              if_of(a.holds, x_bind.form, other.form)
+              if_of(
+                a.holds,
+                reached(a.binds, x_bind.form),
+                reached(b.binds, other.form)
+              )
             end
           )
         end,
-        a.binds
+        filter((y) -> y.name != "#q", a.binds)
       )
     }
   elsif p.k == :tuple
@@ -5620,6 +5708,13 @@ def pattern(c, env, p, x, t)
     v = low(c, env, p, t)
     {holds: [sym("equal?"), x, v[0]], binds: []}
   end
+end
+
+@doc """
+reached: a form of one alternative of a pattern with the parts it is reached through bound around it, so that it stands alone.
+"""
+def reached(binds, form)
+  wrapped(filter((b) -> b.name == "#q", binds), form)
 end
 
 def inner_pattern(c, env, p, form, t)

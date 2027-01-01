@@ -1637,3 +1637,48 @@ test "a `prop` runs its body for 100 tapes, draws what it is given, and passes o
   assert map((o) -> [o.name, o.state], ran(quiet, text, {})) ==
     [["held", :pass], ["broken", :fail]]
 end
+
+test "names in two alternatives of a tuple pattern are each read from their own side"
+  text = unlines(
+    [
+      "namespace std",
+      "pub enum std.Option<T> { Some { value: T }, None }",
+      "enum K { Bytes, Text }",
+      "enum Ev { Bytes { start: u64, len: u64 }, Text { start: u64, len: u64 }, Break }",
+      "fn pick(k: K, e: Ev) -> u64 { match (k, e) { (.Bytes, .Bytes { start, len }) | (.Text, .Text { start, len }) => start * 10 + len, _ => 0 } }",
+      "fn sh(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> u64 { match (a, b) { (.Some((x, _)), .None) | (.None, .Some((_, x))) => x, _ => 9 } }",
+      "test \"flat\" { assert pick(.Bytes, .Bytes { start: 1, len: 2 }) == 12 && pick(.Text, .Text { start: 3, len: 4 }) == 34 && pick(.Text, .Bytes { start: 1, len: 1 }) == 0 }",
+      "test \"deep\" { assert sh(.Some((1, 2)), .None) == 1 && sh(.None, .Some((1, 2))) == 2 && sh(.None, .None) == 9 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""]]
+end
+
+test "labels before a trailing block fill the struct that stands before the block"
+  text = unlines(
+    [
+      "struct Opt { name: str, n: u64 = 3 }",
+      "fn run(o: Opt, body: |u64| -> bool) -> bool { body(o.n) && o.name == \"a\" }",
+      "test \"block\" { assert run(name: \"a\", n: 4) { x => x == 4 }",
+      "  assert run(name: \"a\") { x => x == 3 } }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
+
+test "a writable slice picked by a test writes the list the test picked"
+  text = unlines(
+    [
+      "struct Rows { a: Vec<u32>, b: Vec<u32> }",
+      "fn fill(mut r: Rows, n: u64) { let a: [u32] = r.a.slice_mut(0u64, n)",
+      "  let b: [u32] = r.b.slice_mut(0u64, n)",
+      "  for i in 0..4 { let prev: [u32] = if i % 2 == 0 { a } else { b }",
+      "    let cur: [u32] = if i % 2 == 0 { b } else { a }",
+      "    for k in 0..n { cur[k] = prev[k] + 1 } } }",
+      "test \"rows\" { let r = Rows { a: [0u32, 0u32, 0u32], b: [0u32, 0u32, 0u32] }",
+      "  fill(mut r, 2); assert r.a == [4u32, 4u32, 0u32] && r.b == [3u32, 3u32, 0u32] }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
