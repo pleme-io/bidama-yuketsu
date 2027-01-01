@@ -36,7 +36,7 @@ use("tsugiki/mochimono", [:variables])
 use("tsugiki/nagare", %i[after missing trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
 
-use("tsugiki/yado", %i[allowed held put_at read_from])
+use("tsugiki/yado", %i[allowed argument held put_at read_from])
 use("yuketsu/junban", %i[LOOKS by_itself? looked pump turn_word waited])
 use("yuketsu/miyaku", %i[IN_PLACE inside made merged provided quiet])
 
@@ -52,6 +52,12 @@ DEADLINES = [5, 15]
 
 HEAP_ALLOCS = 4
 ENVIRON = 16
+
+ARGC = 9
+
+ARGV = 10
+
+PROGRAM = "blood"
 
 ARENA_CAP = 2
 
@@ -887,6 +893,26 @@ def environ_put()
   at
 end
 
+def words_from(i)
+  [there, text] = argument(i)
+  if there
+    cons(text, words_from(i + 1))
+  else
+    []
+  end
+end
+
+@doc """
+argv_put: C's `argv` in memory: the program's name and the words it was started with, then a zero. Their count goes beside it.
+"""
+def argv_put()
+  said = cons(PROGRAM, words_from(0))
+  at = given(ground, 8 * (length(said) + 1))
+  each_at((i, w) -> poke(ground, at + 8 * i, 8, text_put(w)), said)
+  poke(ground, STATE + 8 * ARGV, 8, at)
+  poke(ground, STATE + 8 * ARGC, 8, length(said))
+end
+
 @doc """
 environ_stale: the variables changed, so that the next look at `environ` writes them again.
 """
@@ -910,6 +936,12 @@ def ground_word(name, ts, xs, only)
       a == ENVIRON and
       peek(ground, STATE + 8 * a, 8) == 0
     [environ_put]
+  elsif name == "rt_state_get" and
+      (a == ARGC or a == ARGV) and
+      peek(ground, STATE + 8 * ARGV, 8) == 0 and
+      peek(ground, STATE + 8 * ARGC, 8) == 0
+    argv_put
+    [peek(ground, STATE + 8 * a, 8)]
   elsif name == "rt_state_get"
     [peek(ground, STATE + 8 * a, 8)]
   elsif name == "rt_trap"
@@ -1491,5 +1523,18 @@ test "environ is a list of texts in memory that ends in a zero, written again af
   assert ground_word("rt_state_get", %w[u64 u8], [ENVIRON], nil)[0] == at
   environ_stale
   assert ground_word("rt_state_get", %w[u64 u8], [ENVIRON], nil)[0] != at
+  cleared
+end
+
+test "argv is the program's name and its words in memory, ended by a zero", {
+  kind: :integration,
+  allow: [:process]
+}
+  cleared
+  n = ground_word("rt_state_get", %w[u64 u8], [ARGC], nil)[0]
+  at = ground_word("rt_state_get", %w[u64 u8], [ARGV], nil)[0]
+  assert n == 1 + length(words_from(0))
+  assert text_at(peek(ground, at, 8)) == PROGRAM
+  assert peek(ground, at + 8 * n, 8) == 0
   cleared
 end

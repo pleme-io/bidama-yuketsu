@@ -53,6 +53,8 @@ pub layer std.sys.SystemEnv: std.sys.Env {
         let (there, value) = host_arg(i)
         if there { std.Option.Some { value: value.as_bytes() } } else { std.Option.None }
     }
+    fn arg0_bytes() -> std.Option<std.bytes.Bytes> { std.rt.arg0_bytes() }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { std.rt.env_live_entries_bytes() }
     fn hostname() -> str fails { std.sys.IoError } { std.sys_hostname()? }
 }
 

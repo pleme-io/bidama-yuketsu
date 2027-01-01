@@ -1122,8 +1122,8 @@ test "a test that stops while it holds a lock leaves none held for the next"
     [
       "fn state(slot: u8) -> u64 = @intrinsic(\"rt_state_get\")",
       "fn keep(slot: u8, v: u64) = @intrinsic(\"rt_state_set\")",
-      "test \"stops\" { keep(9u8, 1u64); assert state(9u8) == 2u64 }",
-      "test \"next\" { assert state(9u8) == 0u64 }"
+      "test \"stops\" { keep(12u8, 1u64); assert state(12u8) == 2u64 }",
+      "test \"next\" { assert state(12u8) == 0u64 }"
     ]
   )
   config = assoc(quiet, :at, {memory: "addressed"})
