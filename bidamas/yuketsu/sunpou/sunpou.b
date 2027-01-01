@@ -274,6 +274,8 @@ def seen(p)
     p
   elsif p[0] == "cell"
     cons("place", drop(1, p))
+  elsif p[0] == "struct"
+    [p[0], p[1], p[2], map(seen, p[3])]
   else
     map(seen, p)
   end
@@ -670,4 +672,10 @@ end
 
 test "a type nobody declared has no size"
   assert (sized({n: "Gone", a: []}) rescue :refused) == :refused
+end
+
+test "a struct whose field has the name of a mark of a plan keeps the field's name"
+  held = %w[cell i64 Atomic at]
+  assert seen(["struct", "G", %w[cell n], [[0, held]]]) ==
+    ["struct", "G", %w[cell n], [[0, %w[place i64 Atomic at]]]]
 end

@@ -56,7 +56,7 @@ use("yuketsu/taba", %i[flipped lanes vector_word])
 
 use(
   "yuketsu/utsusu",
-  %i[definition entry_form method_fn program test_form tests wanted]
+  %i[definition entry_form method_fn program refuse test_form tests wanted]
 )
 
 @doc """
@@ -315,7 +315,11 @@ def finder(config, books)
       take(1, paths),
       fn(p)
         cell_put(seen, assoc(cell_get(seen), p, true))
-        stored(config.store.dir, p) rescue []
+        begin
+          stored(config.store.dir, p)
+        rescue e
+          refuse("the text of `#{p}`: #{e.message}")
+        end
       end
     )
   end
@@ -1697,4 +1701,33 @@ test "an argument that writes what the call lends is worked out before the loan"
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
     [[:pass, ""], [:pass, ""], [:pass, ""]]
+end
+
+test "a `?` after a call that fails only as its closure does is about the value when the closure never fails"
+  text = unlines(
+    [
+      "enum Error { Bad }",
+      "struct S { n: u64 }",
+      "fn put(mut s: S) fails { Error } { if s.n > 0 { fail .Bad }; s.n += 1 }",
+      "fn lend<R>(mut s: S, f: |mut S| -> R fails E) -> R fails E { f(mut s)? }",
+      "fn held(mut s: S) fails { Error } { lend<Result<(), Error>>(mut s) { mut x => try put(mut x) }? }",
+      "fn asked(mut s: S) fails { Error } { lend<()>(mut s) { mut x => put(mut x)? }? }",
+      "test \"value\" { let s = S { n: 0 }; held(mut s)?; assert s.n == 1 && (try held(mut s)).is_err() }",
+      "test \"fault\" { let s = S { n: 0 }; asked(mut s)?; assert s.n == 1 && (try asked(mut s)).is_err() }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""]]
+end
+
+test "a shelved file that does not read is named, not taken for an empty one"
+  path = "#{temp_dir("yuketsu-unread")}/broken.blood"
+  write_file(path, join_lines(["namespace std.broken", "pub fn half( {"]))
+  find_items = finder(quiet, {"f:std.broken.half" => [path]})
+  why = begin
+    find_items("f:std.broken.half")
+  rescue e
+    e.message
+  end
+  assert contains?(why, "broken.blood")
 end

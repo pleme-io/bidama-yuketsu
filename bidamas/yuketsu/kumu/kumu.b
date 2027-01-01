@@ -881,7 +881,7 @@ end
 closure_body: a closure from just after its brace.
 """
 def closure_body(p)
-  params = if op?(peek(p), "(") and not peek(p).nl
+  params = if op?(peek(p), "(") and closure_paren?(p, 1, 1)
     advance(p)
     ps = until_close(p, ")", closure_param)
     want(p, "->")
@@ -1030,8 +1030,10 @@ def postfix(p, e)
     postfix(p, {k: :index, o: e, i:})
   elsif (op?(t, "<") or op?(t, "::")) and (path_like?(e) or e.k == :field)
     generic(p, e)
-  elsif op?(t, "{") and not t.nl and path_like?(e)
-    if construct_ahead?(p, e) and not (in_head?(p) and not head_construct?(p))
+  elsif op?(t, "{") and not t.nl and (path_like?(e) or e.k == :field)
+    if path_like?(e) and
+        construct_ahead?(p, e) and
+        not (in_head?(p) and not head_construct?(p))
       advance(p)
       postfix(
         p,
@@ -1832,6 +1834,14 @@ test "a brace after a name is a value, a closure or a block"
   assert expression("Point { x: 1 }").k == :make
   assert expression("v.each { x => x }").k == :call
   assert expression("if p { a }").yes.k == :block
+  assert expression("c.at(0).with { mut s => s.up() }").k == :call
+  assert expression("if c.at(0).ready { a }").yes.k == :block
+  sorted = expression(
+    join_lines(
+      ["xs.sort_by({", " (a: P, b: P) -> Order =>", " a.n.cmp(b.n)", "})"]
+    )
+  )
+  assert map((x) -> x.name, first(sorted.args).params) == %w[a b]
 end
 
 test "a tagged string is its builder's steps, plain text and holes by turns"

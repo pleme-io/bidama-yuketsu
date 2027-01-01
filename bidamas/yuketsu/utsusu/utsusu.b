@@ -3653,7 +3653,7 @@ def user_call(c, env, f0, args, targs, want)
       end
     )
   end
-  cell_put(c.fallible, fails?(d))
+  cell_put(c.fallible, fails?(d) and not quiet_within?(c, d, settled[1]))
   note_fails(c, d, vars)
   [
     if gives_address?(d)
@@ -3689,6 +3689,52 @@ def laid_out(c, env, args, form)
     call_rt("side-by-side", [root[0], thunk(form)])
   else
     form
+  end
+end
+
+@doc """
+quiet_within?: whether a call of a word that fails only as the closure it is given does gets a closure that never fails, so a `?` after it is about the value it answers.
+"""
+def quiet_within?(c, d, args)
+  types = retsu::flat_map(
+    filter((k) -> k.kind == "fails", value_or(d[:checks], [])),
+    (k) -> value_or(k[:types], [])
+  )
+  given = filter(
+    fn(i)
+      i < length(args) and
+        d.params[i].type != nil and
+        d.params[i].type[:fails] == true
+    end,
+    range(length(d.params))
+  )
+  length(types) > 0 and
+    length(given) > 0 and
+    every?((t) -> resolve(c, :types, d.ns, t.n).nil?, types) and
+    every?((i) -> args[i].k == :closure and not asks?(args[i].body), given)
+end
+
+@doc """
+asks?: whether a tree may fail where it stands: it has a `?` or a `fail` that no `try` and no closure of its own keeps in.
+
+    asks?({k: :result, e: {k: :ask, e: {k: :id, n: "x"}}}) #=> false
+"""
+def asks?(node)
+  if list?(node)
+    any?(asks?, node)
+  elsif map?(node) and node[:k] != nil
+    if member?(node.k, %i[closure result])
+      false
+    elsif node.k == :try
+      asks?(node.arms)
+    else
+      member?(node.k, %i[ask fail]) or
+        any?((kv) -> asks?(last(kv)), map_entries(node))
+    end
+  elsif map?(node)
+    any?((kv) -> asks?(last(kv)), map_entries(node))
+  else
+    false
   end
 end
 

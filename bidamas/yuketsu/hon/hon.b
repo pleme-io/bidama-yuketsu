@@ -277,7 +277,11 @@ def heads(text)
   )
   seen = reduce((m, w) -> assoc(m, w, true), {}, append(words, pairs))
   filter(
-    (w) -> w != "" and w == downcase(w) and not contains?(w, "/"),
+    fn(w)
+      w == downcase(w) and
+        not contains?(w, "/") and
+        not member?("", split(w, "."))
+    end,
     map(first, map_entries(seen))
   )
 end
@@ -357,7 +361,7 @@ def packed(books, path, roots, store)
       text = read_file(p)
       names = kept(
         store,
-        "names1",
+        "names2",
         text,
         () -> map(first, entries("", text)),
         (x) -> x
