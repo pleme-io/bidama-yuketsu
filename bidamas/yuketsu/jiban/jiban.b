@@ -37,8 +37,8 @@ use("tsugiki/nagare", %i[after missing trap])
 use("tsugiki/namamoji", %i[raw_bytes raw_text])
 
 use("tsugiki/yado", %i[allowed held put_at read_from])
-use("yuketsu/junban", %i[LOOKS looked pump turn_word waited])
-use("yuketsu/miyaku", %i[IN_PLACE inside made merged])
+use("yuketsu/junban", %i[LOOKS by_itself? looked pump turn_word waited])
+use("yuketsu/miyaku", %i[IN_PLACE inside made merged provided quiet])
 
 TLS = 65536
 
@@ -61,6 +61,8 @@ ARENA_ROOM: the bytes of the block a Blood program starts with for its regions, 
 ARENA_ROOM = 1_048_576
 
 ARENA_BASE = 0
+ARENA_USED = 1
+REGIONS = %w[Arena mem.Arena]
 
 GROUND = cell(nil)
 SCOPES = cell({})
@@ -116,6 +118,26 @@ def cleared()
   cell_put(PARKED, [])
   cell_put(PLACES, {})
   cell_put(BLOCKS, {})
+end
+
+@doc """
+regioned: a body under a provider; when that is a region, what the body took from it is over at the end. All tasks share one region here, so it goes back only when no other task runs.
+"""
+def regioned(p, body)
+  if member?(p.name, REGIONS)
+    used = STATE + 8 * ARENA_USED
+    mark = peek(ground, used, 8)
+    after(
+      () -> provided(p, body),
+      fn()
+        if by_itself?
+          poke(ground, used, 8, mark)
+        end
+      end
+    )
+  else
+    provided(p, body)
+  end
 end
 
 @doc """
@@ -1266,6 +1288,25 @@ test "a value has an address its bytes are read back from"
   assert peeked(ground, name, 2) == [104, 0]
   pair = address_of(made("Pair", nil, 0, %w[a b], [3, 4]), nil)
   assert peek(ground, pair + 8, 8) == 4
+end
+
+test "what a region took is over at its end, when no other task runs"
+  cleared
+  used = STATE + 8 * ARENA_USED
+  claim = (n) -> poke(ground, used, 8, peek(ground, used, 8) + n)
+  region = (body) -> regioned(quiet("mem.Arena"), body)
+  claim(8)
+  region(
+    fn()
+      claim(100)
+      region(() -> claim(50))
+      assert peek(ground, used, 8) == 108
+    end
+  )
+  assert peek(ground, used, 8) == 8
+  regioned(quiet("tasks.PoolTasks"), () -> claim(5))
+  assert peek(ground, used, 8) == 13
+  cleared
 end
 
 test "the system gives pages, and keeps bytes when a block grows"

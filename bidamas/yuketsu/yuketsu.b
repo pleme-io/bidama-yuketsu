@@ -19,7 +19,11 @@ use("tsugiki/yado", %i[given host_word])
 use("umu", %i[from_nil value_or])
 use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index packed shelf value_or_none])
-use("yuketsu/jiban", %i[cleared grounded side_by_side system_word through_lent])
+
+use(
+  "yuketsu/jiban",
+  %i[cleared grounded regioned side_by_side system_word through_lent]
+)
 
 use(
   "yuketsu/junban",
@@ -152,6 +156,8 @@ def word_of(p, n)
     end
   elsif addressed?(p.config) and (n == "intrinsic" or n == "atomic-word")
     grounded(get(ALL, n), (t) -> only_field(p.c, t))
+  elsif n == "provided" and addressed?(p.config)
+    regioned
   elsif n == "defer-step" and own_tasks?(p.config)
     tsugiki::nagare::defer_step
   elsif n == "perform"

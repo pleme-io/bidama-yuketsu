@@ -92,6 +92,13 @@ def alone()
   tsugiki::koutai::emptied(TURNS)
 end
 
+@doc """
+by_itself?: whether only the main program runs: no task was left behind, and none has its turn.
+"""
+def by_itself?()
+  tsugiki::koutai::alone?(TURNS) and tsugiki::koutai::own_id(TURNS).nil?
+end
+
 ABORTS = %i[guest_assert guest_exit guest_missing guest_trap]
 
 @doc """
