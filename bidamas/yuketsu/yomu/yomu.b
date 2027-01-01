@@ -361,6 +361,9 @@ def hole_end(cs, n, i, depth)
     raise(:blood_syntax, "a hole in a text does not end")
   elsif c == "}" and depth == 0
     i
+  elsif c == "r" and raw_ahead?(cs, n, i)
+    h = hashes(cs, n, i + 1, 0)
+    hole_end(cs, n, raw_end(cs, n, i + h + 2, h) + 1 + h, depth)
   elsif c == "\""
     hole_end(cs, n, text_to(cs, n, i + 1, "\"", "", [])[0], depth)
   elsif c == "'"
@@ -372,6 +375,12 @@ def hole_end(cs, n, i, depth)
   else
     hole_end(cs, n, i + 1, depth)
   end
+end
+
+def raw_ahead?(cs, n, i)
+  before = at(cs, n, i - 1)
+  at(cs, n, i + 1 + hashes(cs, n, i + 1, 0)) == "\"" and
+    not (is_alpha(before) or is_digit(before) or before == "_")
 end
 
 def find_char(cs, n, i, c)
@@ -429,6 +438,13 @@ test "a block string loses its closing line's margin and keeps its holes"
   assert length(t.parts) == 2
   assert first(t.parts) == join_lines(["a", "", "  "])
   assert block("") == []
+end
+
+test "a raw text in a hole keeps its quotes and its braces"
+  t = first(tokens("\"a${r#\"${\"\"#}${b} c\""))
+  assert length(t.parts) == 4
+  assert first(t.parts[1]).parts == ["${\""]
+  assert first(t.parts[2]).s == "b"
 end
 
 test "a text of bytes has no holes"
