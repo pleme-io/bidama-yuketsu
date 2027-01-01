@@ -653,6 +653,7 @@ end
 show: a value as Blood's `Show` writes it.
 
     show(made("a.Door", "Open", 0, [], [])) #=> "Door.Open"
+    show(made("a.Yard", nil, 0, [], [])) #=> "Yard {}"
 """
 def show(x)
   if x.nil?
@@ -663,7 +664,9 @@ def show(x)
     else
       "#{last(split(x.s, "."))}.#{x.v}"
     end
-    if length(x.p) == 0
+    if length(x.p) == 0 and x.v.nil?
+      "#{head} {}"
+    elsif length(x.p) == 0
       head
     elsif first(x.n) == "0"
       "#{head}(#{join(map(show, x.p), ", ")})"
@@ -2333,6 +2336,7 @@ end
 
 test "show"
   assert show(made("a.Door", "Open", 0, [], [])) == "Door.Open"
+  assert show(made("a.Yard", nil, 0, [], [])) == "Yard {}"
 end
 
 test "filled_hole"

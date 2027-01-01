@@ -246,27 +246,58 @@ pub fn Set.shift_remove<T>(mut s: Set<T>, x: T) -> bool {
     had
 }
 
-pub struct OrderedMap<K, V> { rows: Map<K, V> }
-pub fn OrderedMap.new<K, V>() -> OrderedMap<K, V> { OrderedMap<K, V> { rows: Map.new<K, V>() } }
-pub fn OrderedMap.with_capacity<K, V>(n: u64) -> OrderedMap<K, V> { OrderedMap.new<K, V>() }
-pub fn OrderedMap.capacity<K, V>(m: OrderedMap<K, V>) -> u64 { m.rows.len() }
+pub struct OrderedMap<K, V> { rows: Map<K, V>, slots: u64, taken: u64 }
+pub fn OrderedMap.new<K, V>() -> OrderedMap<K, V> { OrderedMap<K, V> { rows: Map.new<K, V>(), slots: 0u64, taken: 0u64 } }
+pub fn OrderedMap.with_capacity<K, V>(n: u64) -> OrderedMap<K, V> {
+    OrderedMap<K, V> { rows: Map.new<K, V>(), slots: if n == 0u64 { 0u64 } else { slots_for(n) }, taken: 0u64 }
+}
+pub fn OrderedMap.capacity<K, V>(m: OrderedMap<K, V>) -> u64 { m.slots }
+fn slots_for(n: u64) -> u64 {
+    let slots: u64 = 16u64
+    while slots - slots / 4u64 < n { slots = slots * 2u64 }
+    slots
+}
+fn slot_taken<K, V>(mut m: OrderedMap<K, V>) {
+    let held: u64 = m.rows.len()
+    if m.slots == 0u64 { m.slots = 16u64 }
+    if m.taken < m.slots - m.slots / 4u64 { m.taken = m.taken + 1u64; return }
+    if held - 1u64 > m.slots / 2u64 { m.slots = m.slots * 2u64 }
+    m.taken = held
+}
+fn slot_left<K, V>(mut m: OrderedMap<K, V>) {
+    let held: u64 = m.rows.len()
+    if held == 0u64 { m.taken = 0u64; return }
+    if m.taken >= 32u64 && (m.taken - held) * 2u64 >= m.taken && m.slots > slots_for(held) {
+        m.slots = slots_for(held)
+        m.taken = held
+    }
+}
 pub fn OrderedMap.len<K, V>(m: OrderedMap<K, V>) -> u64 { m.rows.len() }
 pub fn OrderedMap.is_empty<K, V>(m: OrderedMap<K, V>) -> bool { m.rows.is_empty() }
-pub fn OrderedMap.clear<K, V>(mut m: OrderedMap<K, V>) { m.rows.clear() }
+pub fn OrderedMap.clear<K, V>(mut m: OrderedMap<K, V>) {
+    m.rows.clear()
+    m.taken = 0u64
+}
 pub fn OrderedMap.contains<K, V>(m: OrderedMap<K, V>, k: K) -> bool { m.rows.contains(k) }
 pub fn OrderedMap.get<K, V>(m: OrderedMap<K, V>, k: K) -> V fails { NotFound } { m.rows.get(k)? }
 pub fn OrderedMap.get_cloned<K, V>(m: OrderedMap<K, V>, k: K) -> Option<V> { m.rows.lookup(k) }
 pub fn OrderedMap.get_view<K, V>(m: OrderedMap<K, V>, k: K) -> Option<V> { m.rows.lookup(k) }
-pub fn OrderedMap.insert<K, V>(mut m: OrderedMap<K, V>, move k: K, move v: V) { m.rows.insert(k, v) }
+pub fn OrderedMap.insert<K, V>(mut m: OrderedMap<K, V>, move k: K, move v: V) {
+    let held: u64 = m.rows.len()
+    m.rows.insert(k, v)
+    if m.rows.len() > held { slot_taken<K, V>(mut m) }
+}
 pub fn OrderedMap.replace<K, V>(mut m: OrderedMap<K, V>, move k: K, move v: V) -> Option<V> {
     let old: Option<V> = m.rows.lookup(k)
     m.rows.insert(k, v)
+    if old is .None { slot_taken<K, V>(mut m) }
     old
 }
 pub fn OrderedMap.remove<K, V>(mut m: OrderedMap<K, V>, k: K) -> Option<V> {
     let rows: Map<K, V> = m.rows
     let old: Option<V> = Map.shift_remove<K, V>(mut rows, k)
     m.rows = rows
+    if old is .Some(_) { slot_left<K, V>(mut m) }
     old
 }
 pub fn OrderedMap.keys<K, V>(m: OrderedMap<K, V>) -> Vec<K> { m.rows.keys() }
