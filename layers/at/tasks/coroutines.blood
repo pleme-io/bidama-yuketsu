@@ -25,6 +25,21 @@ pub fn std.rt.fibers_active() -> bool { true }
 
 pub fn par_slot_stride(size: u64) -> u64 { if size < 8u64 { 8u64 } else { size } }
 
+pub fn par_for_chunks_mut<T: std.Portable>(mut items: [T], chunk_len: u64, f: |u64, mut [T]| -> () from {}) needs { Tasks } {
+    par_check_chunk_len(chunk_len > 0u64)
+    let n = items.len()
+    if n == 0u64 { return }
+    let local = Tasks.scope_enter(Tasks.scope_context(.None), .None)
+    defer par_scope_exit(local)
+    co_within<()>(Tasks.token(local), || {
+        for i in 0u64..(n - 1u64) / chunk_len + 1u64 {
+            let lo = i * chunk_len
+            let hi = if n - lo < chunk_len { n } else { lo + chunk_len }
+            f(i, mut items[lo..hi])
+        }
+    })
+}
+
 pub fn scope_token() -> CancelToken needs { Tasks } { Tasks.scope_context(.None) }
 
 pub fn co_scope<R>(limit: Option<u64>, body: |ScopeFrame| -> R) -> R needs { Tasks } {

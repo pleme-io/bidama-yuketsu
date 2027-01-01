@@ -80,7 +80,7 @@ held_cells: the cells that hold where the tasks of a run are.
 """
 def held_cells()
   append(
-    [HERE, WHO, FORKS, FIBERS, WATCHES, SLOTS, ROOMS, LOOKS],
+    [HERE, WHO, FORKS, FIBERS, ENDED, WATCHES, SLOTS, ROOMS, LOOKS],
     tsugiki::koutai::cells_of(TURNS)
   )
 end
@@ -484,15 +484,36 @@ FIBERS: the threads that Blood's own task library started and that have not ende
 FIBERS = cell({})
 
 @doc """
+ENDED: the numbers of the threads that ended, the last one first, which the next threads take over.
+"""
+ENDED = cell([])
+
+LIFE = 16_777_216
+
+@doc """
+next_number: the number of a new thread: the place of one that ended, in its next life, or a new place. Blood keeps the life above the lowest 24 bits.
+"""
+def next_number()
+  free = cell_get(ENDED)
+  if free == []
+    cell_get(FORKS) + 1
+  else
+    cell_put(ENDED, rest(free))
+    first(free) + LIFE
+  end
+end
+
+@doc """
 fiber: a thread of Blood's own task library, which keeps no scope of its own, and its number.
 """
 def fiber(body)
-  who = cell_get(FORKS) + 1
+  who = next_number
   t = begun(
     ROOT,
     fn()
       body()
       cell_put(FIBERS, dissoc(cell_get(FIBERS), to_s(who)))
+      cell_put(ENDED, cons(who, cell_get(ENDED)))
     end
   )
   cell_put(FIBERS, assoc(cell_get(FIBERS), to_s(who), t))
@@ -635,6 +656,7 @@ def idle()
   cell_put(WHO, 1)
   cell_put(FORKS, 1)
   cell_put(FIBERS, {})
+  cell_put(ENDED, [])
   cell_put(WATCHES, [])
   cell_put(LOOKS, 0)
   clock_set
@@ -1107,6 +1129,7 @@ test "a thread a library started has a number, is waited for once, and sees the 
   assert cell_get(seen) == [:ran]
   turn_word("turn_fiber_join", [n])
   turn_word("turn_fiber_join", [n])
+  assert turn_word("turn_fiber", [() -> nil]) == n + 16_777_216
   on_their_own(true)
   before = turn_word("turn_now", [])
   turn_word("turn_fiber_sleep", [500])

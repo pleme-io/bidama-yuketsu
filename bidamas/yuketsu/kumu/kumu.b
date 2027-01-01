@@ -134,18 +134,30 @@ def attributes(p, acc)
       end
       attributes(p, acc)
     else
-      name = dotted(p)
-      args = if op?(peek(p), "(") and not peek(p).gap
-        advance(p)
-        until_close(p, ")", argument)
-      else
-        []
-      end
-      attributes(p, cons({name:, args:}, acc))
+      attributes(p, cons(named_attribute(p), acc))
     end
   else
     reverse(acc)
   end
+end
+
+def named_attribute(p)
+  name = dotted(p)
+  args = if op?(peek(p), "(") and not peek(p).gap
+    advance(p)
+    until_close(p, ")", argument)
+  else
+    []
+  end
+  {name:, args:}
+end
+
+@doc """
+attribute: one attribute and no more, as the body of a function is: the next one belongs to the definition after it.
+"""
+def attribute(p)
+  advance(p)
+  named_attribute(p)
 end
 
 @doc """
@@ -256,7 +268,7 @@ def fn_item(p)
   checks = filter((k) -> k.kind != "needs", clauses(p, []))
   body = if eat(p, "=")
     e = if op?(peek(p), "@")
-      derived_body(first(attributes(p, [])))
+      derived_body(attribute(p))
     else
       expr(p, 0)
     end
@@ -429,7 +441,7 @@ def const_item(p)
   type = typed(p)
   want(p, "=")
   value = if op?(peek(p), "@")
-    derived_body(first(attributes(p, [])))
+    derived_body(attribute(p))
   else
     expr(p, 0)
   end
@@ -1787,6 +1799,16 @@ def filled(i)
   else
     i
   end
+end
+
+test "an attribute after a machine word with no semicolon belongs to the next definition"
+  both = items(
+    unlines(
+      ["fn a() = @intrinsic(\"steps\")", "@repr(C)", "struct B { x: u64 }"]
+    )
+  )
+  assert both[0].body.name == "steps"
+  assert map((a) -> a.name, both[1].attrs) == ["repr"]
 end
 
 test "operators bind as Blood's grammar says"

@@ -3487,7 +3487,41 @@ def user_call(c, env, f0, args, targs, want)
   end
   cell_put(c.fallible, fails?(d))
   note_fails(c, d, vars)
-  [form, ret]
+  [
+    if gives_address?(d)
+      laid_out(c, env, settled[1], form)
+    else
+      form
+    end,
+    ret
+  ]
+end
+
+@doc """
+gives_address?: whether a function is the machine's word for where an atomic lies.
+"""
+def gives_address?(d)
+  d.body != nil and d.body.k == :intrinsic and d.body.name == "atomic_addr"
+end
+
+@doc """
+laid_out: the address of a field of a `@repr(C)` or `@interior_mut` record, whose other fields get their places beside it first: Blood reaches them by adding to the address.
+"""
+def laid_out(c, env, args, form)
+  e = bare(first(args))
+  root = if own_tasks?(c) and e.k == :field and not value_path?(c, env, e.o)
+    low(c, env, e.o, nil)
+  end
+  d = if root != nil and known?(root[1])
+    get(tables(c, :types), root[1].n)
+  end
+  if d != nil and
+      d[:attrs] != nil and
+      any?((a) -> member?(a.name, %w[repr interior_mut]), d.attrs)
+    call_rt("side-by-side", [root[0], thunk(form)])
+  else
+    form
+  end
 end
 
 @doc """

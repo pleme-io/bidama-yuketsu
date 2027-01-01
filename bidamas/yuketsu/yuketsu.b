@@ -19,7 +19,7 @@ use("tsugiki/yado", %i[given host_word])
 use("umu", %i[from_nil value_or])
 use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index packed shelf value_or_none])
-use("yuketsu/jiban", %i[cleared grounded system_word through_lent])
+use("yuketsu/jiban", %i[cleared grounded side_by_side system_word through_lent])
 
 use(
   "yuketsu/junban",
@@ -102,6 +102,7 @@ ALL = reduce(
     ["raced-ok", raced_ok],
     ["raced-on", raced_on],
     ["scoped", scoped],
+    ["side-by-side", side_by_side],
     ["timed", timed],
     ["timed-on", timed_on],
     ["turn-word", turn_word],

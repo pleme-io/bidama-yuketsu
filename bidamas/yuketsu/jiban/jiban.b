@@ -19,6 +19,7 @@ use(
     lent
     lent_at
     lent_items
+    lent_side_by_side
     moved
     order
     peek
@@ -191,6 +192,20 @@ def first_cell(x)
   end
 end
 
+@doc """
+side_by_side: the fields of a record that Blood reaches by adding to the address of the first get addresses one word after the other, before anybody asks for one of them; then `next` runs.
+"""
+def side_by_side(x, next)
+  parts = filter(
+    (y) -> cell?(y) or number?(y),
+    map((y) -> first_cell(y) or y, x.p)
+  )
+  if length(parts) > 1 and cell?(parts[0])
+    lent_side_by_side(ground, parts)
+  end
+  next()
+end
+
 def struct_place(a, c)
   at = lent(ground, c)
   cell_put(PLACES, assoc(cell_get(PLACES), "#{at} #{a.s}", a))
@@ -308,6 +323,8 @@ def address_of(a, items)
     lent(ground, a)
   elsif list?(a)
     laid("u64", header(a))
+  elsif a.o == IN_PLACE and items == "u64"
+    lent_items(ground, a.p[0])
   elsif a.o == IN_PLACE
     lent(ground, a.p[0])
   elsif items != nil
@@ -1145,6 +1162,20 @@ def worn(only, t, x)
   else
     x
   end
+end
+
+test "the fields of a record that is reached by adding to an address lie side by side"
+  prev = made("Cell", nil, IN_PLACE, ["at"], [cell(5)])
+  node = made(
+    "Node",
+    nil,
+    0,
+    %w[prev mark pin],
+    [prev, 7, made("Pin", nil, 0, [], [])]
+  )
+  at = side_by_side(node, () -> address_of(prev, nil))
+  assert peek(ground, at, 8) == 5
+  assert peek(ground, at + 8, 8) == 7
 end
 
 test "a word that is not on memory goes to the table behind"
