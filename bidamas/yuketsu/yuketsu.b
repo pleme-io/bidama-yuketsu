@@ -131,17 +131,48 @@ def own_tasks?(config)
   config[:at] != nil and config.at.tasks == "coroutines"
 end
 
+@doc """
+quoted: the node a quote becomes: the whole tree, beside the number of its flat form when it has one.
+"""
+def quoted(tree, vs, parts)
+  whole = filled(tree, vs)
+  if parts.nil?
+    made("std.meta.ExprNode", "Ast", 0, ["ast"], [whole])
+  else
+    made(
+      "std.meta.ExprNode",
+      "Quoted",
+      0,
+      %w[expr site ast],
+      [parts, "", whole]
+    )
+  end
+end
+
+@doc """
+reads_nodes?: whether a program reads the nodes a deriver writes: it names their type, or the list a plan keeps them in.
+
+    [reads_nodes?([{k: :field, o: {k: :id, n: "b"}, n: "exprs"}]), reads_nodes?({n: "std.meta.ExprNode", a: []}), reads_nodes?([{k: :id, n: "a"}])] #=> [true, true, false]
+"""
+def reads_nodes?(x)
+  if map?(x)
+    node_name?(x[:n]) or
+      x[:name] == "exprs" or
+      any?((kv) -> reads_nodes?(kv[1]), map_entries(x))
+  elsif list?(x)
+    any?(reads_nodes?, x)
+  else
+    false
+  end
+end
+
+def node_name?(n)
+  string?(n) and (n == "exprs" or n == "ExprNode" or ends_with?(n, ".ExprNode"))
+end
+
 def word_of(p, n)
   f = if n == "quoted"
-    fn(id, vs)
-      made(
-        "std.meta.ExprNode",
-        "Ast",
-        0,
-        ["ast"],
-        [filled(cell_get(p.c.quotes)[id], vs)]
-      )
-    end
+    (id, vs, parts) -> quoted(cell_get(p.c.quotes)[id], vs, parts)
   elsif n == "word"
     fn(name, x, args)
       own = if map?(x) and x[:s] != nil and not member?(x.s, PLAIN)
@@ -331,6 +362,7 @@ loaded: a Blood program ready to run: nothing of it is lowered yet.
 def loaded(config, its, books)
   cell_put(ROOM, value_or(from_nil(config.run[:items]), MOST_ITEMS))
   over = value_or_none(books["#layers"])
+  asks = value_or(from_nil(config.run[:quotes]), "asked")
   p = {
     c: program(append(over, its), finder(config, books), config.run.traced),
     config:,
@@ -338,6 +370,7 @@ def loaded(config, its, books)
     tests: tests(its),
     traced: config.run.traced
   }
+  cell_put(p.c.opened, asks == "flat" or asks == "asked" and reads_nodes?(its))
   cell_put(
     p.c.deriver,
     fn(target, trait)
@@ -759,15 +792,7 @@ end
 
 def frozen_word(held, n)
   if n == "quoted"
-    fn(id, vs)
-      made(
-        "std.meta.ExprNode",
-        "Ast",
-        0,
-        ["ast"],
-        [filled(cell_get(held.quotes)[id], vs)]
-      )
-    end
+    (id, vs, parts) -> quoted(cell_get(held.quotes)[id], vs, parts)
   elsif n == "word"
     fn(name, x, args)
       f = if map?(x) and x[:s] != nil
@@ -920,6 +945,13 @@ MODEL = {
       {
         choices: %w[refused unmeasured],
         doc: "a test that reads Blood's counts of a machine, such as its allocations: refused by name, or run with counts of nothing and told apart as `unmeasured`"
+      }
+    ),
+    quotes: settei::knob(
+      "asked",
+      {
+        choices: %w[asked flat whole],
+        doc: "how a deriver's `quote` stands in its builder: whole, as one node, or flat, each part a node as Blood writes it, which is asked for by a program that reads those nodes"
       }
     ),
     wait_ms: settei::knob(
@@ -1887,4 +1919,39 @@ test "a failure written by its variant and fields is the one the function declar
     ]
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
+
+test "a program that reads the nodes of a builder finds a quote's parts, each a node, and the quote after them"
+  text = unlines(
+    [
+      "struct std.meta.Expr { id: u64 }",
+      "struct std.meta.Def { id: u64 }",
+      "struct std.meta.Ty { id: u64 }",
+      "struct std.meta.CallArg { convention: std.meta.Convention, value: std.meta.Expr }",
+      "enum std.meta.Convention { Read, Inout, Move }",
+      "enum std.meta.ExprNode {",
+      "  Call { callee: std.meta.Def, type_args: Vec<std.meta.Ty>, has_member: bool, member: str, args: Vec<std.meta.CallArg> },",
+      "  Str { value: str }, Ast { ast: u64 }, Quoted { expr: std.meta.Expr, site: str }",
+      "}",
+      "struct std.meta.Builder { exprs: Vec<std.meta.ExprNode> }",
+      "fn std.meta.push_expr(mut b: std.meta.Builder, node: std.meta.ExprNode) -> std.meta.Expr {",
+      "  let id: u64 = b.exprs.len()",
+      "  b.exprs.push(node)",
+      "  std.meta.Expr { id }",
+      "}",
+      "fn twice(x: str) -> str { x }",
+      "fn built(mut b: std.meta.Builder, word: str) -> std.meta.Expr { quote { twice($word) } }",
+      "test \"flat\" {",
+      "  let b = std.meta.Builder { exprs: [] }",
+      "  let last = built(mut b, \"hi\")",
+      "  assert last.id == 2 && b.exprs.len() == 3",
+      "  assert b.exprs[0] is std.meta.ExprNode.Str { value: \"hi\" }",
+      "  assert b.exprs[1] is std.meta.ExprNode.Call { has_member: false, .. }",
+      "  assert b.exprs[2] is std.meta.ExprNode.Quoted { .. }",
+      "}"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+  one_node = assoc(quiet, :run, assoc(quiet.run, :quotes, "whole"))
+  assert map((o) -> o.state, ran(one_node, text, {})) == [:fail]
 end

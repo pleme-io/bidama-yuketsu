@@ -436,7 +436,11 @@ def expr_node(w, node)
       ]
     }
   elsif v == "Quoted"
-    expr_at(w, g("expr"))
+    if length(node.p) == 3
+      grown(w, node.p[2])
+    else
+      expr_at(w, g("expr"))
+    end
   elsif v == "QuoteRead"
     expr_at(w, g("slot"))
   elsif v == "Unit"

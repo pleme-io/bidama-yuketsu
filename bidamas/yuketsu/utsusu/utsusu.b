@@ -14,6 +14,7 @@ use(
 )
 
 use("tsugiki/nagare", [:missing])
+use("yuketsu/hira", [:flat])
 use("yuketsu/hon", [:full])
 use("yuketsu/kumu", %i[capital? expression items whole])
 use("yuketsu/miyaku", %i[IN_PLACE code_of_bytes knows? seat])
@@ -409,6 +410,8 @@ def program(its, finder, traced)
     asked: cell({}),
     seen: cell({}),
     quotes: cell([]),
+    opened: cell(false),
+    named: cell([]),
     derived: cell({}),
     deriver: cell(nil),
     finder:
@@ -967,15 +970,12 @@ def labelled_value(e)
 end
 
 @doc """
-quoted_tree: a quote, as one more node of the builder in reach. The tree itself is kept beside the program; its holes are worked out here.
+quoted_tree: a quote, as one more node of the builder in reach. The tree itself is kept beside the program; its holes are worked out here. A program that reads such nodes gets each part of the tree as a node of its own before it.
 """
 def quoted_tree(c, env, e)
   holes = cell([])
   tree = numbered(sole(e.body), holes)
-  id = length(cell_get(c.quotes))
-  cell_put(c.quotes, append(cell_get(c.quotes), [tree]))
   vs = map((h) -> low(c, env, h, nil), cell_get(holes))
-  pairs = list_of(map((v) -> list_of([v[0], type_text(v[1])]), vs))
   b = find(
     map_entries(env),
     fn(kv)
@@ -985,9 +985,34 @@ def quoted_tree(c, env, e)
   if b.nil?
     refuse("a quote with no builder in reach")
   end
+  if cell_get(c.opened)
+    held = map((v) -> [fresh(c, "q"), v], vs)
+    names = map((h) -> [h[0], h[1][1]], held)
+    parts = low(
+      c,
+      env,
+      flat(opening(c, env, b[0], names), tree),
+      ty("std.meta.Expr", [])
+    )
+    at = fresh(c, "q")
+    r = pushed_quote(c, env, b[0], tree, names, at)
+    first_ones = append(map((h) -> [h[0], h[1][0]], held), [[at, parts[0]]])
+    [let_all(first_ones, r[0]), r[1]]
+  else
+    pushed_quote(c, env, b[0], tree, vs, nil)
+  end
+end
+
+@doc """
+pushed_quote: the call that puts a whole quote in the builder as one node, with the number of its flat form when it has one.
+"""
+def pushed_quote(c, env, b, tree, vs, parts)
+  id = length(cell_get(c.quotes))
+  cell_put(c.quotes, append(cell_get(c.quotes), [tree]))
+  pairs = list_of(map((v) -> list_of([v[0], type_text(v[1])]), vs))
   node = {
     k: :low,
-    r: [call_rt("quoted", [id, pairs]), ty("std.meta.ExprNode", [])],
+    r: [call_rt("quoted", [id, pairs, parts]), ty("std.meta.ExprNode", [])],
     of: {k: :id, n: "quote"}
   }
   low(
@@ -997,10 +1022,67 @@ def quoted_tree(c, env, e)
       k: :call,
       f: {k: :id, n: "std.meta.push_expr"},
       targs: [],
-      args: [{k: :mut, e: {k: :id, n: b[0]}}, node]
+      args: [{k: :mut, e: {k: :id, n: b}}, node]
     },
     nil
   )
+end
+
+@doc """
+opening: what the flat form of a quote asks of the program it stands in.
+"""
+def opening(c, env, b, holes)
+  {
+    b:,
+    names: [],
+    slots: {},
+    type: fn(i)
+      t = holes[i][1]
+      if t != nil
+        t.n
+      end
+    end,
+    read: (i) -> {k: :low, r: holes[i]},
+    known: (path) -> known_def(c, env, path),
+    kept: (e) -> {k: :low, r: pushed_quote(c, env, b, e, holes, nil)}
+  }
+end
+
+KINDS = %i[types fns traits services layers consts]
+
+@doc """
+known_def: a value that names a definition of the program by a number no schema gives, or nil when the path names none.
+"""
+def known_def(c, env, path)
+  kind = find(KINDS, (k) -> resolve(c, k, ns_of(env), path) != nil)
+  if kind != nil
+    full = resolve(c, kind, ns_of(env), path)
+    given = cell_get(c.named)
+    if not member?(full, given)
+      cell_put(c.named, append(given, [full]))
+    end
+    at = length(take_until(cell_get(c.named), full))
+    {
+      k: :make,
+      of: {k: :id, n: "std.meta.Def"},
+      targs: [],
+      fields: [
+        {k: :label, name: "id", e: {k: :num, s: "#{4_294_967_296 + at}u64"}}
+      ]
+    }
+  end
+end
+
+def take_until(xs, x)
+  take(length(xs) - length(drop_to(xs, x)), xs)
+end
+
+def drop_to(xs, x)
+  if xs == [] or first(xs) == x
+    xs
+  else
+    drop_to(rest(xs), x)
+  end
 end
 
 def sole(b)
