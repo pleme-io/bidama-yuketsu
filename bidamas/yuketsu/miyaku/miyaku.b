@@ -1895,8 +1895,32 @@ def machine(name, xs)
   elsif name == "perf.steps"
     1
   elsif starts_with?(name, "perf.")
+    counted_as(name)
+  end
+end
+
+@doc """
+COUNTS: what a run does with Blood's counts of a machine, such as its allocations: nil refuses them by name, and a list answers nothing allocated and keeps the names that were read, so a test whose budget was not measured is told apart.
+"""
+COUNTS = cell(nil)
+
+def counted_as(name)
+  held = cell_get(COUNTS)
+  if held.nil?
     missing("the count `#{name}` of a machine blue does not have")
   end
+  if not member?(name, held)
+    cell_put(COUNTS, append(held, [name]))
+  end
+  0
+end
+
+test "a count of a machine is refused by name, or answers nothing and is remembered"
+  assert (counted_as("perf.heap_allocs") rescue :refused) == :refused
+  cell_put(COUNTS, [])
+  assert counted_as("perf.heap_allocs") + counted_as("perf.heap_allocs") == 0
+  assert cell_get(COUNTS) == ["perf.heap_allocs"]
+  cell_put(COUNTS, nil)
 end
 
 def as_result(body)

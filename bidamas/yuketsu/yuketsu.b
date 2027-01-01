@@ -51,7 +51,7 @@ use(
 use("yuketsu/kaji", [:quickened])
 use("yuketsu/kumu", %i[items stored])
 use("yuketsu/madoguchi", [:c_word])
-use("yuketsu/miyaku", %i[MOST_ITEMS ROOM as_result made word words])
+use("yuketsu/miyaku", %i[COUNTS MOST_ITEMS ROOM as_result made word words])
 use("yuketsu/taba", %i[flipped lanes vector_word])
 
 use(
@@ -363,11 +363,36 @@ end
 
 def outcome(p, t)
   patient(1_000_000 * value_or(from_nil(p.config.run[:wait_ms]), WAIT_MS))
+  cell_put(
+    COUNTS,
+    if p.config.run[:counts] == "unmeasured"
+      []
+    end
+  )
   o = played(t, () -> live(p, test_form(p.c, t.d)))
   if o.state == :fail or o.state == :missing
     restarted
   end
-  o
+  told_apart(o, value_or(from_nil(cell_get(COUNTS)), []))
+end
+
+@doc """
+told_apart: the outcome of a test that read counts of a machine blue does not have: one that ends is `:unmeasured`, since its answers hold and its budget was not measured, and one that fails is missing the count.
+
+    told_apart({name: "t", state: :pass, why: ""}, ["perf.heap_allocs"]).state #=> :unmeasured
+"""
+def told_apart(o, counts)
+  if counts == [] or o.state == :skip or o.state == :missing
+    o
+  elsif o.state == :pass
+    {name: o.name, state: :unmeasured, why: join(counts, " ")}
+  else
+    {
+      name: o.name,
+      state: :missing,
+      why: "the count `#{first(counts)}` of a machine blue does not have: #{o.why}"
+    }
+  end
 end
 
 @doc """
@@ -888,6 +913,13 @@ MODEL = {
       {
         min: 1,
         doc: "the most items one list may be made with; blue holds an item in 16 bytes, so the default is 2 GiB"
+      }
+    ),
+    counts: settei::knob(
+      "refused",
+      {
+        choices: %w[refused unmeasured],
+        doc: "a test that reads Blood's counts of a machine, such as its allocations: refused by name, or run with counts of nothing and told apart as `unmeasured`"
       }
     ),
     wait_ms: settei::knob(
@@ -1730,4 +1762,19 @@ test "a shelved file that does not read is named, not taken for an empty one"
     e.message
   end
   assert contains?(why, "broken.blood")
+end
+
+test "a test with a budget of allocations runs for its answers and is told apart"
+  text = unlines(
+    [
+      "fn std.perf.heap_allocs() -> u64 = @intrinsic(\"perf.heap_allocs\")",
+      "test \"kept\" { let a = std.perf.heap_allocs(); assert 1 + 1 == 2; assert std.perf.heap_allocs() - a <= 4 }",
+      "test \"wants one\" { assert std.perf.heap_allocs() > 0 }",
+      "test \"plain\" { assert 1 + 1 == 2 }"
+    ]
+  )
+  states = (config) -> map((o) -> o.state, ran(config, text, {}))
+  counting = assoc(quiet, :run, assoc(quiet.run, :counts, "unmeasured"))
+  assert states(quiet) == %i[missing missing pass]
+  assert states(counting) == %i[unmeasured missing pass]
 end
