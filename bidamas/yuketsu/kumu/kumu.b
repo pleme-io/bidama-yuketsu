@@ -758,6 +758,8 @@ def climb(p, left, floor)
         )
       elsif o[0] == "is"
         climb(p, {k: :is, l: left, r: expr(p, 20)}, floor)
+      elsif o[0] == "??"
+        climb(p, {k: :bin, op: o[0], l: left, r: expr(p, pow)}, floor)
       else
         climb(p, {k: :bin, op: o[0], l: left, r: expr(p, pow + 1)}, floor)
       end

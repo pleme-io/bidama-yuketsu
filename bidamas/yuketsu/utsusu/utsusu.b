@@ -15,7 +15,7 @@ use(
 
 use("tsugiki/nagare", [:missing])
 use("yuketsu/hon", [:full])
-use("yuketsu/kumu", %i[capital? items whole])
+use("yuketsu/kumu", %i[capital? expression items whole])
 use("yuketsu/miyaku", %i[IN_PLACE code_of_bytes knows? seat])
 use("yuketsu/sunpou", %i[WHOLE plan room seen shape written])
 
@@ -2501,6 +2501,13 @@ def put_place(c, env, e, v)
     end
     if x[:window] != nil
       put_place(c, env, x.window, v)
+    elsif x[:views] != nil
+      begin_of(
+        cons(
+          [sym("set!"), x.s, v],
+          map((kv) -> shown_again(c, x.views, kv, x.s), x.views.of)
+        )
+      )
     elsif x.box
       [sym("cell_put"), x.s, v]
     else
@@ -2517,18 +2524,7 @@ def put_place(c, env, e, v)
     begin_of(
       [
         [sym("set!"), x.s, call_rt("with-field", [x.s, e.n, v])],
-        put_place(
-          c,
-          x.views.env,
-          place,
-          call_rt(
-            "over-start",
-            [
-              low(c, x.views.env, place, nil)[0],
-              call_rt("field-of", [x.s, e.n])
-            ]
-          )
-        )
+        shown_again(c, x.views, [e.n, place], x.s)
       ]
     )
   elsif e.k == :field and path_of(env, e).nil?
@@ -2559,6 +2555,24 @@ def put_place(c, env, e, v)
   else
     refuse("a store to that place")
   end
+end
+
+@doc """
+shown_again: the store that puts what a field of a value of writable slices holds back where the slice was cut.
+"""
+def shown_again(c, views, row, s)
+  now = call_rt("field-of", [s, row[0]])
+  cut? = row[1].k == :window or row[1].k == :id
+  put_place(
+    c,
+    views.env,
+    row[1],
+    if cut?
+      now
+    else
+      call_rt("over-start", [low(c, views.env, row[1], nil)[0], now])
+    end
+  )
 end
 
 @doc """
@@ -2616,7 +2630,7 @@ def lent(c, env, build, places)
           )
         )
       else
-        let_in(s, [sym("cell"), low(c, env, e, nil)[0]], acc)
+        lent_made(c, env, e, s, acc)
       end
     end,
     form,
@@ -4080,7 +4094,8 @@ SOURCES = {
   "Vec" => %w[std.Vec std.slice std.bytes.Bytes std.bytes std.buf],
   "Map" => ["std.Map"],
   "Set" => ["std.Set"],
-  "lit" => %w[std.i64 std.u64]
+  "lit" => %w[std.i64 std.u64],
+  "flit" => ["std.f64"]
 }
 
 def sources_of(t)
@@ -5213,6 +5228,65 @@ def views_of(c, env, e)
   end
 end
 
+@doc """
+windows_in: for a struct written out with writable slices in its fields, the place each of them was cut from, with the names to bind before it; nil for any other.
+"""
+def windows_in(c, env, e)
+  if e != nil and e.k == :make
+    rows = reduce(
+      (acc, f) -> with_window(c, env, acc, f),
+      {lets: [], of: []},
+      e.fields
+    )
+    if length(rows.of) > 0
+      assoc(rows, :env, env)
+    end
+  end
+end
+
+def with_window(c, env, acc, f)
+  held = if f.k == :label
+    bare(f.e)
+  else
+    f
+  end
+  if held.k == :id and
+      get(env, held.n) != nil and
+      get(env, held.n)[:window] != nil
+    assoc(acc, :of, append(acc.of, [[value_or(f[:name], held.n), held]]))
+  elsif f.k == :label and held.k == :call and window_of(c, env, held) != nil
+    w = window_of(c, env, held)
+    from = fresh(c, "from")
+    to = fresh(c, "to")
+    {
+      lets: append(acc.lets, [[from, w.from], [to, w.to]]),
+      of: append(acc.of, [[f.name, assoc(assoc(w, :from, from), :to, to)]])
+    }
+  else
+    acc
+  end
+end
+
+@doc """
+lent_made: a value written out in a call that may write it: what it holds after goes back where its writable slices were cut.
+"""
+def lent_made(c, env, e, s, body)
+  views = windows_in(c, env, bare(e))
+  made = [sym("cell"), low(c, env, e, nil)[0]]
+  if views.nil?
+    let_in(s, made, body)
+  else
+    puts = map(
+      (kv) -> shown_again(c, views, kv, [sym("cell_get"), s]),
+      views.of
+    )
+    let_all(
+      views.lets,
+      let_in(s, made, call_rt("after", [thunk(body), thunk(begin_of(puts))]))
+    )
+  end
+end
+
 def last_of(e)
   if e != nil and e.k == :block and length(e.body) > 0
     last_of(last(e.body))
@@ -5263,7 +5337,12 @@ def let_value(c, env, s, more, want)
       later(c, env, s.pattern.n, x, vt, more)
     end
     known = bind(env, s.pattern.n, x, guess, false)
-    seen = views_of(c, env, s.value)
+    made = windows_in(c, env, bare(s.value))
+    seen = if made != nil
+      made
+    else
+      views_of(c, env, s.value)
+    end
     r = statements(
       c,
       if seen.nil?
@@ -5274,7 +5353,15 @@ def let_value(c, env, s, more, want)
       more,
       want
     )
-    [joined(x, v[0], r[0]), r[1]]
+    form = joined(x, v[0], r[0])
+    [
+      if made.nil?
+        form
+      else
+        let_all(made.lets, form)
+      end,
+      r[1]
+    ]
   else
     x = fresh(c, "p")
     p = pattern(c, env, s.pattern, x, vt)
@@ -6546,7 +6633,61 @@ def constant(c, d)
 end
 
 def seeds_of(d)
-  filter((p) -> p.name == "seed", d.params)
+  filter((p) -> p.name == "seed" and d.kind == "test", d.params)
+end
+
+@doc """
+TRIALS: a property of Blood's: its body runs 100 times, each time with a tape of its own that `std.Gen` draws from.
+"""
+TRIALS = join(
+  [
+    "{ for prop_trial in 0u64..100u64 {",
+    "let prop_hand = std.gen.open(std.gen.State { tape: std.tape.fresh(prop_trial), events: [] });",
+    "provide { std.Gen.Memory(prop_hand) } { prop_body };",
+    "let _ = std.gen.close(move prop_hand) } }"
+  ],
+  " "
+)
+
+def grafted(x, name, node)
+  if list?(x)
+    map((e) -> grafted(e, name, node), x)
+  elsif map?(x) and x[:k] == :id and x[:n] == name
+    node
+  elsif map?(x)
+    reduce(
+      (m, kv) -> assoc(m, kv[0], grafted(kv[1], name, node)),
+      {},
+      map_entries(x)
+    )
+  else
+    x
+  end
+end
+
+@doc """
+property_body: a property's body, run for each trial, with what it is given drawn first and its `where` asked.
+"""
+def property_body(d)
+  drawn = map(
+    (p) -> given_as(p.name, p.type, expression("std.Gen.any()")),
+    d.params
+  )
+  asked = if d.guard.nil?
+    whole(d.body)
+  else
+    {
+      k: :if,
+      c: d.guard,
+      yes: whole(d.body),
+      no: {k: :block, body: [{k: :unit}]}
+    }
+  end
+  grafted(
+    expression(TRIALS),
+    "prop_body",
+    {k: :block, body: append(drawn, [asked])}
+  )
 end
 
 @doc """
@@ -6585,7 +6726,7 @@ end
 test_body: a test's body with its layers around it and what it is given made before it: a tape Blood fills from the seed, or a value drawn from one.
 """
 def test_body(d)
-  extra = filter((p) -> p.name != "seed", d.params)
+  extra = filter((p) -> p.name != "seed" and d.kind == "test", d.params)
   tape = tape_of({k: :id, n: "seed"})
   tape? = (p) -> last(split(p.type.n, ".")) == "Tape"
   own = if length(filter(tape?, extra)) == length(extra)
@@ -6604,7 +6745,11 @@ def test_body(d)
     extra
   )
   tapes = append(own, made)
-  body = {k: :block, body: append(tapes, whole(d.body).body)}
+  body = if d.kind == "prop"
+    property_body(d)
+  else
+    {k: :block, body: append(tapes, whole(d.body).body)}
+  end
   if length(d.layers) == 0
     body
   else
@@ -6658,7 +6803,6 @@ def test_form(c, d)
   lowered(
     c,
     fn()
-      refuse_unless(d.kind == "test", "a property test")
       function(
         c,
         {

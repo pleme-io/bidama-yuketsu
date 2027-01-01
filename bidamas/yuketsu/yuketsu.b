@@ -1583,3 +1583,57 @@ test "what a runtime writes at the address of a slice it was lent is in the call
   )
   assert map((o) -> o.state, ran(config, text, {})) == [:pass]
 end
+
+test "a struct of writable slices, lent on to a word of a trait, writes the lists it was cut from"
+  text = unlines(
+    [
+      "trait Table { fn store(mut t: Self, node: u64, v: u32) }",
+      "struct Tab { entries: [u32], n: u64 }",
+      "impl Table for Tab { fn store(mut t: Tab, node: u64, v: u32) { t.entries[node] = v } }",
+      "fn deep<P: Table>(mut t: P) -> u64 { t.store(1u64, 6u32); 1u64 }",
+      "test \"lent\" { let v: Vec<u32> = [0u32, 0u32, 0u32]",
+      "  { let p = Tab { entries: v.slice_mut(1u64, 3u64), n: 2u64 }; let _ = deep(mut p); p.store(0u64, 5u32); assert p.entries[0] == 5u32 }",
+      "  assert v == [0u32, 5u32, 6u32] }",
+      "test \"written out\" { let v: Vec<u32> = [0u32, 0u32]",
+      "  let a = deep(mut Tab { entries: v.slice_mut(0u64, 2u64), n: 2u64 }); assert v == [0u32, 6u32] && a == 1u64 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""]]
+end
+
+test "a chain of `??` groups to the right, and a fraction with no written size has the words of an f64"
+  text = unlines(
+    [
+      "namespace std",
+      "pub enum std.Option<T> { Some { value: T }, None }",
+      "pub fn std.f64.is_big(x: f64) -> bool { x > 2.0 }",
+      "fn o(n: u64) -> Option<u64> { if n > 0u64 { .Some(n) } else { .None } }",
+      "test \"held\" { let a: u64 = o(0u64) ?? o(0u64) ?? o(3u64) ?? 4u64; assert a == 3u64; let x = 1.5; let y = x * 2.0; assert !x.is_big() && y.is_big() }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
+
+test "a `prop` runs its body for 100 tapes, draws what it is given, and passes over what its `where` refuses"
+  text = unlines(
+    [
+      "namespace std",
+      "pub struct std.Tape { s: u64 }",
+      "pub fn std.tape.fresh(seed: u64) -> std.Tape { std.Tape { s: seed } }",
+      "pub struct std.gen.State { tape: std.Tape, events: Vec<u64> }",
+      "pub struct std.gen.Handle { s: u64 }",
+      "pub fn std.gen.open(move s: std.gen.State) -> std.gen.Handle { std.gen.Handle { s: s.tape.s } }",
+      "pub fn std.gen.close(move h: std.gen.Handle) -> u64 { h.s }",
+      "pub trait std.Draw { fn of(n: u64) -> Self }",
+      "impl std.Draw for u64 { fn of(n: u64) -> u64 { n } }",
+      "pub service std.Gen { fn at() -> u64 }",
+      "pub layer std.Gen.Memory(h: std.gen.Handle): std.Gen { fn at() -> u64 { h.s } }",
+      "pub fn std.Gen.any<T: std.Draw>() -> T needs { std.Gen } { T.of(std.Gen.at()) }",
+      "prop \"held\" (a: u64) where a != 50u64 { assert a < 100u64 && a != 50u64 }",
+      "prop \"broken\" { assert std.Gen.any<u64>() < 99u64 }"
+    ]
+  )
+  assert map((o) -> [o.name, o.state], ran(quiet, text, {})) ==
+    [["held", :pass], ["broken", :fail]]
+end
