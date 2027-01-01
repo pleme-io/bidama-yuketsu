@@ -1,8 +1,7 @@
 @moduledoc """
 hira: a Blood quote opened flat: the calls on a builder that write each part of a template as a node of its own, so a program that reads the tree a deriver wrote finds the nodes Blood writes.
 
-    use("yuketsu/hira", [:flat])
-    flat(w, tree)
+    shape(flat(over([]), {k: :bool, v: true})) #=> ["Bool", true]
 
 `w` says the builder's name, how a hole is read, and how a part with no flat form is kept whole.
 """
