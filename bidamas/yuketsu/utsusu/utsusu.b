@@ -323,6 +323,48 @@ def unify(open, written, t, vars)
   end
 end
 
+@doc """
+only_whole: the type variables whose type is told in every part; one told in part, such as an option of something, waits for what the arguments tell.
+
+    only_whole({"T" => {n: "std.Option", a: [nil]}, "E" => {n: "str", a: []}}) #=> {"E" => {n: "str", a: []}}
+"""
+def only_whole(vars)
+  reduce(
+    fn(m, kv)
+      if told_whole?(kv[1])
+        assoc(m, kv[0], kv[1])
+      else
+        m
+      end
+    end,
+    {},
+    map_entries(vars)
+  )
+end
+
+@doc """
+told_or: what is told of each type variable, and for one nothing told, what was hoped.
+
+    told_or({"T" => 1}, {"T" => 2, "E" => 3}) #=> {"T" => 1, "E" => 3}
+"""
+def told_or(vars, hoped)
+  reduce(
+    fn(m, kv)
+      if get(m, kv[0]).nil?
+        assoc(m, kv[0], kv[1])
+      else
+        m
+      end
+    end,
+    vars,
+    map_entries(value_or_empty(hoped))
+  )
+end
+
+def told_whole?(t)
+  known?(t) and every?(told_whole?, value_or(t[:a], []))
+end
+
 def table(xs)
   reduce((m, kv) -> assoc(m, kv[0], kv[1]), {}, xs)
 end
@@ -3553,10 +3595,13 @@ def user_call(c, env, f0, args, targs, want)
       range(length(given), n)
     )
   )
+  hoped = if length(targs) == 0
+    unify(d.tparams, d.ret, want, {})
+  end
   start = if length(targs) > 0
     zip_vars(d.tparams, targs)
   else
-    unify(d.tparams, d.ret, want, {"#open" => d.tparams})
+    assoc(only_whole(hoped), "#open", d.tparams)
   end
   open = self_bound(d, start, c)
   read = reduce(
@@ -3601,7 +3646,7 @@ def user_call(c, env, f0, args, targs, want)
     [open, []],
     range(n)
   )
-  settled = told_by_closures(c, env, d, read[0], read[1])
+  settled = told_by_closures(c, env, d, told_or(read[0], hoped), read[1])
   vars = settled[0]
   wants = map((q) -> settle(c, d.ns, q.type, vars), d.params)
   ret = settle(c, d.ns, d.ret, vars)

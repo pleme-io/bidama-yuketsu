@@ -1778,3 +1778,19 @@ test "a test with a budget of allocations runs for its answers and is told apart
   assert states(quiet) == %i[missing missing pass]
   assert states(counting) == %i[unmeasured missing pass]
 end
+
+test "a generic call inside another tells its type by its own arguments, not by the half the outer one knows"
+  text = unlines(
+    [
+      "fn std.mem.size_of<T>() -> u64 = @intrinsic(\"size_of\")",
+      "struct Box1<T> { held: T }",
+      "fn opened<T>(move b: Box1<T>) -> T { b.held }",
+      "fn size_in<T>(move o: Option<T>) -> u64 { std.mem.size_of<T>() }",
+      "test \"nested\" { assert size_in(opened(Box1<Option<u32>> { held: .Some(1) })) == 4 }",
+      "fn empty<T>() -> Option<T> { .None }",
+      "test \"hoped\" { let o: Option<u16> = empty(); assert size_in(move o) == 2 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""]]
+end
