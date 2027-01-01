@@ -1843,3 +1843,36 @@ test "what a layer puts off runs when it is left, the last first, under the laye
   )
   assert cell_get(steps) == %i[body last first]
 end
+
+test "a store keeps what its own right side stored in the same value"
+  text = unlines(
+    [
+      "struct S { st: u64, total: u64 }",
+      "fn go(mut s: S, k: u64) { s.st = if k == 0 { s.total = 7; 1 } else { 2 } }",
+      "test \"both\" {",
+      "  let s = S { st: 0, total: 0 }",
+      "  go(mut s, 0)",
+      "  assert s.total == 7 && s.st == 1",
+      "}"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
+
+test "an arena is read and written by the number its id holds"
+  text = unlines(
+    [
+      "struct std.arena.Arena<Id, T> { items: Vec<T> }",
+      "struct Id { raw: u32 }",
+      "struct Item { name: str, n: u64 }",
+      "test \"by id\" {",
+      "  let a: std.arena.Arena<Id, Item> = std.arena.Arena { items: [Item { name: \"a\", n: 1 }, Item { name: \"b\", n: 2 }] }",
+      "  let second = Id { raw: 1 }",
+      "  a[second].name = \"z\"",
+      "  a[second].n += 5",
+      "  assert a[second].name == \"z\" && a[second].n == 7 && a[Id { raw: 0 }].n == 1",
+      "}"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end

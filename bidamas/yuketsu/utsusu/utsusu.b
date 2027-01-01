@@ -1715,11 +1715,13 @@ def index(c, env, e)
 end
 
 @doc """
-calls?: whether an expression makes a call, so its place in the order of a statement can be seen.
+calls?: whether an expression makes a call or a store, so its place in the order of a statement can be seen.
+
+    [calls?({k: :set, l: {k: :id, n: "a"}}), calls?({k: :id, n: "a"})] #=> [true, false]
 """
 def calls?(e)
   if map?(e)
-    e[:k] == :call or any?((p) -> calls?(p[1]), map_entries(e))
+    e[:k] == :call or e[:k] == :set or any?((p) -> calls?(p[1]), map_entries(e))
   elsif list?(e)
     any?(calls?, e)
   else
@@ -1765,9 +1767,31 @@ def early(c, env, e)
   end
 end
 
+@doc """
+arena?: whether a type is Blood's arena, whose items its own id counts.
+
+    [arena?({n: "std.arena.Arena", a: []}), arena?({n: "Vec", a: []}), arena?(nil)] #=> [true, false, false]
+"""
+def arena?(t)
+  t != nil and t.n == "std.arena.Arena"
+end
+
+@doc """
+arena_slot: an arena's place by id, as the place in its items the id's own number names.
+"""
+def arena_slot(e)
+  {
+    k: :index,
+    o: {k: :field, o: e.o, n: "items"},
+    i: {k: :field, o: e.i, n: "raw"}
+  }
+end
+
 def index_now(c, env, e)
   o = low(c, env, e.o, nil)
-  if e.i.k == :range
+  if arena?(o[1])
+    index_now(c, env, arena_slot(assoc(e, :o, {k: :low, r: o})))
+  elsif e.i.k == :range
     [call_rt("cut", cons(o[0], bounds(c, env, e.i))), o[1]]
   else
     [item_step(c, o[0], low(c, env, e.i, U64)[0]), arg(o[1], 0)]
@@ -2605,6 +2629,8 @@ def put_place(c, env, e, v)
       e.o,
       call_rt("with-field", [low(c, env, e.o, nil)[0], e.n, v])
     )
+  elsif e.k == :index and arena?(low(c, env, e.o, nil)[1])
+    put_place(c, env, arena_slot(e), v)
   elsif e.k == :index and e.i.k != :range
     put_place(
       c,
