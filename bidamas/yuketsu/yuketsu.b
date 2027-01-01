@@ -1955,3 +1955,56 @@ test "a program that reads the nodes of a builder finds a quote's parts, each a 
   one_node = assoc(quiet, :run, assoc(quiet.run, :quotes, "whole"))
   assert map((o) -> o.state, ran(one_node, text, {})) == [:fail]
 end
+
+test "a derive on a service reads its operations and marks, and writes the layer that answers another service by it"
+  text = unlines(
+    [
+      "struct std.meta.Expr { id: u64 }",
+      "struct std.meta.Def { id: u64 }",
+      "struct std.meta.Ty { id: u64 }",
+      "struct std.meta.Type { n: u64 }",
+      "enum std.meta.ExprNode { Str { value: str } }",
+      "enum std.meta.PatNode { None }",
+      "enum std.meta.OverflowMode { Default, Wrap }",
+      "struct std.meta.ImplFn { name: str, overflow: std.meta.OverflowMode, body: std.meta.Expr }",
+      "enum std.meta.AttrValue { Bool { value: bool }, Str { value: str } }",
+      "struct std.meta.AttrArg { key: str, value: std.meta.AttrValue }",
+      "struct std.meta.Attr { by: std.meta.Def, args: Vec<std.meta.AttrArg> }",
+      "struct std.meta.FnSig { name: str }",
+      "struct std.meta.OpSig { sig: std.meta.FnSig, attrs: Vec<std.meta.Attr>, doc: str }",
+      "enum std.meta.DefShape { Service { ops: Vec<std.meta.OpSig>, attrs: Vec<std.meta.Attr>, doc: str }, Other }",
+      "struct std.meta.DefInfo { name: str, shape: std.meta.DefShape }",
+      "struct std.meta.Schema { target: std.meta.Def, trait_def: std.meta.Def, defs: Vec<std.meta.DefInfo>, uses: Vec<std.meta.Def> }",
+      "enum std.meta.Item { Layer { name: str, params: Vec<u64>, needs: Vec<std.meta.Ty>, ops: Vec<std.meta.ImplFn>, target: Option<std.meta.Def> } }",
+      "enum std.meta.DerivePlan { Items { types: Vec<std.meta.Type>, pats: Vec<std.meta.PatNode>, exprs: Vec<std.meta.ExprNode>, items: Vec<std.meta.Item> } }",
+      "struct Talk.Attrs { greeting: str }",
+      "trait spoken {}",
+      "service Out { fn say() -> str }",
+      "@deriver(talk, attrs: Talk.Attrs, outputs: [\"layer {T}.Talk.Live\"], uses: [spoken, Out])",
+      "trait Talk {}",
+      "fn word(a: std.meta.Attr) -> str { match a.args[0].value { .Str { value } => value.clone(), _ => \"?\" } }",
+      "fn talk(s: std.meta.Schema) -> std.meta.DerivePlan {",
+      "  let .Service { ops, attrs, .. } = s.defs[s.target.id].shape else { return .Items { types: [], pats: [], exprs: [], items: [] } }",
+      "  let marked: u64 = 0",
+      "  for op in ops { for a in op.attrs { if a.by.id == s.uses[0].id { marked += 1 } } }",
+      "  let own = [word(a) for a in attrs if a.by.id == s.trait_def.id]",
+      "  let value: str = \"${own[0]} ${ops[0].sig.name} ${ops.len()} ${marked}\"",
+      "  .Items {",
+      "    types: [], pats: [], exprs: [std.meta.ExprNode.Str { value }],",
+      "    items: [std.meta.Item.Layer {",
+      "      name: \"Api.Talk.Live\", params: [], needs: [], target: .Some(s.uses[1]),",
+      "      ops: [std.meta.ImplFn { name: \"say\", overflow: .Default, body: std.meta.Expr { id: 0 } }],",
+      "    }],",
+      "  }",
+      "}",
+      "@derive(Talk)",
+      "@Talk(\"hi\")",
+      "service Api { @spoken(a) fn index(a: u64) -> u64  fn other() -> u64 }",
+      "test \"layer\" {",
+      "  let said = provide { Api.Talk.Live } { Out.say() }",
+      "  assert said == \"hi index 2 1\"",
+      "}"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end

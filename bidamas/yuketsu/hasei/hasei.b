@@ -779,7 +779,7 @@ def_id: a name's number in the schema: a type, a trait, or a function a deriver 
 def def_id(w, full)
   s = slot(w.defs, full)
   if s[1]
-    d = get(tables(w.c, :types), full)
+    d = subject(w.c, full)
     trait = get(tables(w.c, :traits), full)
     fill_slot(w.attrs, slot(w.attrs, full)[0], [])
     fill_slot(w.defs, s[0], def_row(w, full, d, trait))
@@ -788,6 +788,70 @@ def def_id(w, full)
     end
   end
   s[0]
+end
+
+@doc """
+subject: what a derive may be written on: a type, or a service.
+"""
+def subject(c, full)
+  value_or(get(tables(c, :types), full), get(tables(c, :services), full))
+end
+
+@doc """
+service_shape: a service as a deriver reads it: its operations, each with its signature and its own attributes, and what is written on the service.
+"""
+def service_shape(w, d)
+  ops = filter((m) -> m.k == :fn, d.members)
+  case_of(
+    "std.meta.DefShape",
+    "Service",
+    [
+      ["ops", map((m) -> operation_row(w, d, m), ops)],
+      ["mounts", []],
+      ["attrs", marks(w, d.ns, value_or(d[:attrs], []))],
+      ["doc", value_or(d[:doc], "")]
+    ]
+  )
+end
+
+def operation_row(w, d, m)
+  struct_of(
+    "std.meta.OpSig",
+    [
+      ["sig", signature(w, d, m)],
+      ["suspends", false],
+      ["attrs", marks(w, d.ns, value_or(m[:attrs], []))],
+      ["doc", value_or(m[:doc], "")],
+      ["symbol", NONE],
+      ["variadic_from", NONE],
+      ["ptr_params", []]
+    ]
+  )
+end
+
+@doc """
+marks: the attributes written on a service or an operation, each by the definition that declares it. One that names no definition is the language's own, and no deriver reads it.
+"""
+def marks(w, ns, attrs)
+  flat_map(
+    attrs,
+    fn(a)
+      by = any_name(w.c, ns, a.name)
+      if by.nil?
+        []
+      else
+        [
+          struct_of(
+            "std.meta.Attr",
+            [
+              ["by", handle("Def", def_id(w, by))],
+              ["args", given_args(w, ns, a)]
+            ]
+          )
+        ]
+      end
+    end
+  )
 end
 
 def def_row(w, full, d, trait)
@@ -799,6 +863,8 @@ def def_row(w, full, d, trait)
     )
   elsif d.nil? or full != w.target and member?(full, %w[std.Option std.Result])
     case_of("std.meta.DefShape", "Other", [])
+  elsif d.k == :service
+    service_shape(w, d)
   elsif d.k == :struct
     case_of(
       "std.meta.DefShape",
@@ -1106,32 +1172,79 @@ def attrs_of(w, ns, attrs)
     attrs,
     fn(a)
       if a.name == w.attrs_of or ends_with?(w.attrs_of, ".#{a.name}")
-        map(
-          fn(x)
-            if x.k == :label
-              struct_of(
-                "std.meta.AttrArg",
-                [["key", x.name], ["value", attr_value(w, ns, x.e)]]
-              )
-            else
-              struct_of(
-                "std.meta.AttrArg",
-                [
-                  ["key", x.n],
-                  [
-                    "value",
-                    case_of("std.meta.AttrValue", "Bool", [["value", true]])
-                  ]
-                ]
-              )
-            end
-          end,
-          filter((x) -> x.k == :label or x.k == :id, a.args)
-        )
+        given_args(w, ns, a)
       else
         []
       end
     end
+  )
+end
+
+@doc """
+settings: the names of the settings an attribute takes, in the order its deriver's own record lists them, so that a value given by its place is known by its name.
+"""
+def settings(c, ns, name)
+  trait = kept_at(c, :traits, ns, name)
+  t = if trait != nil
+    get(tables(c, :traits), trait)
+  end
+  at = if t != nil
+    find(value_or(t[:attrs], []), (a) -> a.name == "deriver")
+  end
+  said = if at != nil
+    find(at.args, (a) -> a.k == :label and a.name == "attrs")
+  end
+  full = if said != nil
+    resolve_type(c, t.ns, path_text(said.e))
+  end
+  if full.nil?
+    []
+  else
+    map((f) -> f.name, get(tables(c, :types), full).fields)
+  end
+end
+
+@doc """
+named_args: an attribute's arguments with each value given by its place under the name of that place; a bare name stays a switch.
+
+    named_args(%w[prefix], [{k: :str, parts: ["/v1"]}, {k: :id, n: "quiet"}]) #=> [{k: :label, name: "prefix", e: {k: :str, parts: ["/v1"]}}, {k: :id, n: "quiet"}]
+"""
+def named_args(names, args)
+  map(
+    fn(i)
+      x = args[i]
+      if x.k == :label or x.k == :id or i >= length(names)
+        x
+      else
+        {k: :label, name: names[i], e: x}
+      end
+    end,
+    range(length(args))
+  )
+end
+
+def given_args(w, ns, a)
+  map(
+    fn(x)
+      if x.k == :label
+        struct_of(
+          "std.meta.AttrArg",
+          [["key", x.name], ["value", attr_value(w, ns, x.e)]]
+        )
+      else
+        struct_of(
+          "std.meta.AttrArg",
+          [
+            ["key", x.n],
+            ["value", case_of("std.meta.AttrValue", "Bool", [["value", true]])]
+          ]
+        )
+      end
+    end,
+    filter(
+      (x) -> x.k == :label or x.k == :id,
+      named_args(settings(w.c, ns, a.name), a.args)
+    )
   )
 end
 
@@ -1198,7 +1311,7 @@ def schema(c, target, trait, uses, constant)
     end,
     uses
   )
-  ns = get(tables(c, :types), target).ns
+  ns = subject(c, target).ns
   have = filter(
     (i) -> has_it?(w, ns, trait, cell_get(w.types).rows[i]),
     range(length(cell_get(w.types).rows))
@@ -1220,7 +1333,10 @@ end
 
 def any_name(c, ns, name)
   find(
-    map((k) -> kept_at(c, k, ns, name), %i[types traits fns layers consts]),
+    map(
+      (k) -> kept_at(c, k, ns, name),
+      %i[types traits fns services layers consts]
+    ),
     (x) -> x != nil
   )
 end
@@ -1274,7 +1390,7 @@ derive: the functions a derive writes for one type, each as the parser would hav
 """
 def derive(c, target, trait, run, constant)
   t = get(tables(c, :traits), trait)
-  d = get(tables(c, :types), target)
+  d = subject(c, target)
   at = find(t.attrs, (a) -> a.name == "deriver")
   f = kept_at(c, :fns, t.ns, path_text(first(at.args)))
   uses = find(at.args, (a) -> a.k == :label and a.name == "uses")
@@ -1329,6 +1445,7 @@ def planned(c, d, target, t, sc, plan)
     )
   end
   w = {
+    c:,
     exprs: field_of(plan, "exprs"),
     pats: field_of(plan, "pats"),
     types: field_of(plan, "types"),
@@ -1353,8 +1470,14 @@ def planned(c, d, target, t, sc, plan)
           [written_struct(w, d, target, t, i)]
         elsif i.v == "Fn"
           [written_fn(w, d, target, i)]
+        elsif i.v == "Type"
+          [written_enum(w, d, target, i)]
+        elsif i.v == "Layer"
+          [written_layer(w, d, target, i)]
+        elsif i.v == "Const"
+          [written_const(w, d, target, i)]
         else
-          []
+          raise(:unabsorbed, "a derive that writes a #{i.v}")
         end
       end
     )
@@ -1401,24 +1524,7 @@ def written_impl(w, d, target, t, i, f)
   if own.n == target or own.n == "Self"
     written(w, d, target, t, f)
   else
-    [
-      "#{own.n}.#{field_of(f, "name")}",
-      routine(
-        {
-          k: :fn,
-          name: field_of(f, "name"),
-          tparams: [],
-          params: [],
-          ret: own,
-          checks: [],
-          body: nil
-        },
-        d.ns,
-        own.n,
-        [],
-        braced(expr_node(w, w.exprs[field_of(f, "body").p[0]]))
-      )
-    ]
+    written(w, {params: []}, own.n, t, f)
   end
 end
 
@@ -1440,7 +1546,7 @@ def written_struct(w, d, target, t, i)
     {
       k: :struct,
       ns: d.ns,
-      name: "#{last(split(target, "."))}.#{after_first(name, ".")}",
+      name: beside(target, name),
       params: [],
       fields: map((f) -> written_field(w, f), field_of(i, "fields")),
       attrs: if member?(leaf, heirs)
@@ -1482,21 +1588,124 @@ def forwarded(attrs, t)
   )
 end
 
-def written_fn(w, d, target, i)
-  sigs = field_of(i, "params")
-  params = map(
+@doc """
+beside: the name an item a derive writes is declared by, where the type it stands beside is declared.
+
+    beside("app.Point", "Point.Rows.Key") #=> "Point.Rows.Key"
+"""
+def beside(target, name)
+  "#{last(split(target, "."))}.#{after_first(name, ".")}"
+end
+
+def written_enum(w, d, target, i)
+  name = field_of(i, "name")
+  [
+    placed(target, name),
+    {
+      k: :enum,
+      ns: d.ns,
+      name: beside(target, name),
+      params: [],
+      variants: map(
+        fn(v)
+          {
+            name: field_of(v, "name"),
+            fields: map(
+              fn(f)
+                {
+                  name: field_of(f, "name"),
+                  type: type_at(w, field_of(f, "ty")),
+                  default: nil,
+                  attrs: []
+                }
+              end,
+              field_of(v, "fields")
+            ),
+            attrs: [],
+            positional: field_of(v, "positional")
+          }
+        end,
+        field_of(i, "variants")
+      ),
+      attrs: []
+    }
+  ]
+end
+
+@doc """
+written_layer: a layer a derive writes, for the service it names or the one the derive is of; each operation takes the parameters the service gives it.
+"""
+def written_layer(w, d, target, i)
+  name = field_of(i, "name")
+  of = some_or_nil(field_of(i, "target"))
+  service = if of.nil?
+    target
+  else
+    def_name(w, of.p[0])
+  end
+  ops = get(tables(w.c, :services), service).members
+  [
+    placed(target, name),
+    {
+      k: :layer,
+      ns: d.ns,
+      name: beside(target, name),
+      params: written_params(w, field_of(i, "params")),
+      services: [{n: service, a: []}],
+      needs: types_at(w, field_of(i, "needs")),
+      members: map(
+        fn(f)
+          m = find(ops, (x) -> x.name == field_of(f, "name"))
+          if m.nil?
+            raise(
+              :unabsorbed,
+              "a derive of `#{field_of(f, "name")}`, which its service does not have"
+            )
+          end
+          known = assoc(w, :params, map((p) -> p.name, m.params))
+          body = expr_node(known, w.exprs[field_of(f, "body").p[0]])
+          assoc(assoc(m, :attrs, []), :body, braced(body))
+        end,
+        field_of(i, "ops")
+      ),
+      attrs: []
+    }
+  ]
+end
+
+def written_const(w, d, target, i)
+  name = field_of(i, "name")
+  [
+    placed(target, name),
+    {
+      k: :const,
+      ns: d.ns,
+      name: beside(target, name),
+      type: type_at(w, field_of(i, "ty")),
+      value: expr_at(w, field_of(i, "value")),
+      attrs: []
+    }
+  ]
+end
+
+MODES = {"Inout" => "mut", "Move" => "move"}
+
+def written_params(w, sigs)
+  map(
     fn(p)
       {
         name: field_of(p, "name"),
         type: type_at(w, field_of(p, "ty")),
-        mode: if field_of(p, "convention").v == "Inout"
-          "mut"
-        end,
+        mode: get(MODES, field_of(p, "convention").v),
         default: nil
       }
     end,
     sigs
   )
+end
+
+def written_fn(w, d, target, i)
+  params = written_params(w, field_of(i, "params"))
   known = assoc(w, :params, map((p) -> p.name, params))
   m = {
     k: :fn,

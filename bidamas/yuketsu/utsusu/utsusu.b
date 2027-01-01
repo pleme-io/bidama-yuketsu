@@ -170,31 +170,56 @@ def holds?(c, kind, full)
   else
     load(c, "#{get(KEYS, kind)}:#{full}")
     get(tables(c, kind), full) != nil or
-      kind == :types and emitted_type?(c, full)
+      member?(kind, %i[types fns layers]) and emitted?(c, kind, full)
   end
 end
 
 @doc """
-emitted_type?: whether a derive writes the type `full` beside its owner, as `Point.Rows` beside `Point`; the derive runs to find out.
+emitted?: whether a derive writes `full` beside its owner, as `Point.Rows` beside `Point` or the layer `Api.Http.App` beside the service `Api`; the derive runs to find out.
 """
-def emitted_type?(c, full)
-  owner = butlast_name(full)
-  short = last(split(owner, "."))
-  if owner == "" or short == downcase(short) or not holds?(c, :types, owner)
-    false
-  else
-    leaf = "struct {T}.#{last(split(full, "."))}"
-    trait = find(derives_of(c, owner), (t) -> member?(leaf, outputs_of(c, t)))
-    if trait != nil and get(tables(c, :types), full).nil?
-      derive_once(c, owner, trait)
-    end
-    get(tables(c, :types), full) != nil
-  end
+def emitted?(c, kind, full)
+  words = split(full, ".")
+  any?(
+    fn(n)
+      owner = join(take(n, words), ".")
+      short = words[n - 1]
+      if short == downcase(short) or
+          kind == :fns and n == length(words) - 1 and holds_type?(c, owner)
+        false
+      else
+        leaf = drop(n, words)
+        trait = find(
+          derives_of(c, owner),
+          (t) -> any?((o) -> writes?(o, leaf), outputs_of(c, t))
+        )
+        if trait != nil and get(tables(c, kind), full).nil?
+          derive_once(c, owner, trait)
+        end
+        get(tables(c, kind), full) != nil
+      end
+    end,
+    range(1, length(words))
+  )
+end
+
+def holds_type?(c, name)
+  get(tables(c, :types), name) != nil
 end
 
 @doc """
-outputs_of: what a deriver says it writes, as `fn {T}.name` and `struct {T}.Name`.
+writes?: whether one of the outputs a deriver lists is the item named by `leaf` under its type; a hole in the last word stands for any.
+
+    [writes?("struct {T}.Http.Url", %w[Http Url]), writes?("fn {T}.Url.{op}", %w[Url get]), writes?("struct {T}.Rows", ["Row"])] #=> [true, true, false]
 """
+def writes?(output, leaf)
+  said = drop(1, split(last(split(output, " ")), "."))
+  length(said) == length(leaf) and
+    every?(
+      (i) -> said[i] == leaf[i] or starts_with?(said[i], "{"),
+      range(length(leaf))
+    )
+end
+
 def outputs_of(c, trait)
   at = find(get(tables(c, :traits), trait).attrs, (a) -> a.name == "deriver")
   listed = find(at.args, (a) -> a.k == :label and a.name == "outputs")
@@ -4220,11 +4245,13 @@ NATIVE = %w[std.Eq std.Default std.Copy std.Clone]
 derives_of: the traits a type derives through a deriver written in Blood, by full name.
 """
 def derives_of(c, target)
-  d = if contains?(target, ".") and holds?(c, :types, target)
-    get(tables(c, :types), target)
-  else
-    get(tables(c, :types), target)
+  if contains?(target, ".") and not holds?(c, :types, target)
+    holds?(c, :services, target)
   end
+  d = value_or(
+    get(tables(c, :types), target),
+    get(tables(c, :services), target)
+  )
   attrs = if d.nil?
     []
   else
