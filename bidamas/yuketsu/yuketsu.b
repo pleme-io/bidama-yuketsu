@@ -1056,6 +1056,21 @@ test "an array of no items has the size 0"
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
 end
 
+test "a function passed by name tells a generic what it answers"
+  text = join_lines(
+    [
+      "fn twice(x: u64) -> u32 { x.to_u32() * 2u32 }",
+      "fn quiet(x: u64) { let _ = x }",
+      "pub fn lib.size<T>() -> u64 = @intrinsic(\"size_of\")",
+      "fn answer<T, U>(x: T, f: |T| -> U) -> u64 { let _ = f(x); lib.size<U>() }",
+      "test \"a number\" { assert answer(1u64, twice) == 4u64 }",
+      "test \"nothing\" { assert answer(1u64, quiet) == 0u64 }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) ==
+    [[:pass, ""], [:pass, ""]]
+end
+
 test "a program's own type is not taken for one the library has under the same name"
   text = join_lines(
     [

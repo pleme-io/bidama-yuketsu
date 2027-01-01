@@ -300,7 +300,7 @@ def named_as(t, full, d)
 end
 
 @doc """
-unify: what each type variable must be for a written type to match a known one.
+unify: what each type variable must be for a written type to match a known one; a function tells by what it takes and by what it answers.
 """
 def unify(open, written, t, vars)
   if written.nil? or t.nil?
@@ -314,11 +314,12 @@ def unify(open, written, t, vars)
   elsif t.a.nil? or length(written.a) != length(t.a)
     vars
   else
-    reduce(
+    told = reduce(
       (v, i) -> unify(open, written.a[i], t.a[i], v),
       vars,
       range(length(t.a))
     )
+    unify(open, written[:r], t[:r], told)
   end
 end
 
