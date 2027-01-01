@@ -1387,6 +1387,8 @@ def fault_meant(c, env, e)
     e.n
   elsif e.k == :call and e.f.k == :variant
     e.f.n
+  elsif e.k == :make and e.of != nil and e.of.k == :variant
+    e.of.n
   end
   if name != nil
     first(

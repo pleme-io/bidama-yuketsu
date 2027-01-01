@@ -1876,3 +1876,15 @@ test "an arena is read and written by the number its id holds"
   )
   assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
 end
+
+test "a failure written by its variant and fields is the one the function declares"
+  text = unlines(
+    [
+      "enum p.Mine { Bad { why: str } }",
+      "enum p.Other { Bad { why: u64 } }",
+      "fn stop() fails { p.Mine } { fail .Bad { why: \"x\" } }",
+      "test \"mine\" { assert (try stop()) is .Err(p.Mine.Bad { .. }) }"
+    ]
+  )
+  assert map((o) -> [o.state, o.why], ran(quiet, text, {})) == [[:pass, ""]]
+end
