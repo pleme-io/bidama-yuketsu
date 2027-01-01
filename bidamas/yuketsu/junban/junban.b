@@ -65,7 +65,15 @@ on_their_own: whether Blood's own library runs the tasks: then they tell the tim
 """
 def on_their_own(on)
   clock_apart(on)
+  cell_put(OWN, on)
+  if on
+    tsugiki::koutai::stops_anywhere(TURNS)
+  else
+    tsugiki::koutai::stopping(TURNS, (_w) -> false)
+  end
 end
+
+OWN = cell(false)
 
 @doc """
 held_cells: the cells that hold where the tasks of a run are.
@@ -439,19 +447,30 @@ def fork(body)
   t
 end
 
+@doc """
+start: a task in the queue, which stops in the middle where Blood's own library runs the tasks, and holds the stack while it waits where it does not.
+"""
+def start(who, go)
+  if cell_get(OWN)
+    tsugiki::koutai::carried(TURNS, who, go)
+  else
+    tsugiki::koutai::started(
+      TURNS,
+      who,
+      fn(_signal)
+        go()
+        [:ended, nil]
+      end
+    )
+  end
+end
+
 def begun(scope, body)
   who = cell_get(FORKS) + 1
   cell_put(FORKS, who)
   out = cell(nil)
   state = cell(:waiting)
-  turn = tsugiki::koutai::started(
-    TURNS,
-    who,
-    fn(_signal)
-      cell_put(out, as_result(body))
-      [:ended, nil]
-    end
-  )
+  turn = start(who, () -> cell_put(out, as_result(body)))
   cell_put(
     turn.kept,
     {here: cell(scope), layers: cell(cell_get(LAYERS)), state:}
@@ -1113,6 +1132,30 @@ test "a thread a library started has a number, is waited for once, and sees the 
   job()
   assert cell_get(seen) == [:ran, 1]
   assert cell_get(LAYERS) == held
+end
+
+@doc """
+rally: a ball hit back each time it comes, `left` times; for the test below.
+"""
+def rally(ball, mine, left)
+  if left > 0
+    turn_word("turn_ever", [() -> cell_get(ball) % 2 == mine])
+    cell_put(ball, cell_get(ball) + 1)
+    rally(ball, mine, left - 1)
+  end
+end
+
+test "two tasks that wait for each other in turn both end where the library runs its own"
+  idle
+  on_their_own(true)
+  ball = cell(0)
+  a = turn_word("turn_fiber", [() -> rally(ball, 0, 3)])
+  b = turn_word("turn_fiber", [() -> rally(ball, 1, 3)])
+  turn_word("turn_fiber_join", [a])
+  turn_word("turn_fiber_join", [b])
+  assert cell_get(ball) == 6
+  on_their_own(false)
+  idle
 end
 
 test "a task that spins on top of the wait it blocks is refused by name"
