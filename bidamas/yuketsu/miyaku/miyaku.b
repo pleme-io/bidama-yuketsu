@@ -39,17 +39,18 @@ use(
     neg_in
     number_bits
     of_bits
+    of_small_bits
     rem_in
     rem_u64
     saturating
     shl
     show_u64
     shr
+    small_bits
     sub_in
     sub_u64
     trailing
     turned
-    two_to
     whole_float
     wrap_add
     wrap_mul
@@ -85,7 +86,7 @@ use(
 
 use(
   "tsugiki/namamoji",
-  %i[broken_at code_text mended raw_bytes raw_joined raw_text]
+  %i[code_text mended raw_bytes raw_joined raw_text stray_at]
 )
 
 def assert_true(ok, what)
@@ -744,7 +745,7 @@ def as_text(xs)
     return xs
   end
   if bytes_text(xs).nil?
-    fail_with(made("std.Malformed", nil, 0, ["at"], [broken_at(xs, 0)]))
+    fail_with(made("std.Malformed", nil, 0, ["at"], [stray_at(xs, 0)]))
   end
   raw_text(xs)
 end
@@ -1925,63 +1926,6 @@ def float_div(a, b)
   end
 end
 
-@doc """
-small_bits: the bits an `f32` or `f16` is stored as.
-
-    small_bits("f32", 1.0) #=> 1065353216
-"""
-def small_bits(t, x)
-  spec = get(SMALL, t)
-  sign = if below_zero?(x)
-    shift_left(1, spec[0] + spec[1])
-  else
-    0
-  end
-  top = shift_left(shift_left(1, spec[1]) - 1, spec[0])
-  if x != x
-    bit_or(top, shift_left(1, spec[0] - 1))
-  elsif x == INFINITE or x == -INFINITE
-    bit_or(sign, top)
-  elsif abs(x) < two_to(1 - spec[2])
-    bit_or(sign, to_int(abs(x) * two_to(spec[2] - 1 + spec[0])))
-  else
-    n = bits_of(abs(x))
-    e = shift_right_logical(n, 52) - 1023 + spec[2]
-    m = shift_right_logical(bit_and(n, 4_503_599_627_370_495), 52 - spec[0])
-    bit_or(sign, bit_or(shift_left(e, spec[0]), m))
-  end
-end
-
-@doc """
-of_small_bits: the number an `f32` or `f16` with these bits holds.
-
-    of_small_bits("f32", 1065353216) #=> 1.0
-"""
-def of_small_bits(t, n)
-  spec = get(SMALL, t)
-  negative = bit_and(shift_right_logical(n, spec[0] + spec[1]), 1) == 1
-  e = bit_and(shift_right_logical(n, spec[0]), shift_left(1, spec[1]) - 1)
-  m = bit_and(n, shift_left(1, spec[0]) - 1)
-  x = if e == shift_left(1, spec[1]) - 1
-    if m == 0
-      INFINITE
-    else
-      INFINITE - INFINITE
-    end
-  elsif e == 0
-    to_float(m) / two_to(spec[2] - 1 + spec[0])
-  else
-    of_bits(
-      bit_or(shift_left(e - spec[2] + 1023, 52), shift_left(m, 52 - spec[0]))
-    )
-  end
-  if negative
-    x * -1.0
-  else
-    x
-  end
-end
-
 def ensured(r, checks, what)
   map((f) -> assert_true(f(r), what), checks)
   r
@@ -2346,14 +2290,6 @@ end
 
 test "mul_high"
   assert mul_high(64, -1, -1) == -2
-end
-
-test "of_small_bits"
-  assert of_small_bits("f32", 1_065_353_216) == 1.0
-end
-
-test "small_bits"
-  assert small_bits("f32", 1.0) == 1_065_353_216
 end
 
 test "float_div"
