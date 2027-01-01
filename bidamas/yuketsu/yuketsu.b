@@ -22,7 +22,19 @@ use("yuketsu/jiban", %i[cleared grounded system_word through_lent])
 
 use(
   "yuketsu/junban",
-  %i[PATIENCE atomic_word fork idle performed scoped timed turn_word]
+  %i[
+    PATIENCE
+    all_of
+    atomic_word
+    fork
+    idle
+    performed
+    raced
+    raced_ok
+    scoped
+    timed
+    turn_word
+  ]
 )
 
 use("yuketsu/kaji", [:quickened])
@@ -64,6 +76,7 @@ ALL = reduce(
   (m, kv) -> assoc(m, kv[0], kv[1]),
   words,
   [
+    ["all-of", all_of],
     ["atomic-word", atomic_word],
     ["flipped", flipped],
     ["copied", yuketsu::madoguchi::copied],
@@ -71,6 +84,8 @@ ALL = reduce(
     ["host-word", (name, _ts, xs) -> host_word(name, xs)],
     ["lanes", lanes],
     ["perform", performed],
+    ["raced", raced],
+    ["raced-ok", raced_ok],
     ["scoped", scoped],
     ["timed", timed],
     ["turn-word", turn_word],

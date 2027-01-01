@@ -9,7 +9,7 @@ use("kyohi", [:raised])
 use("moji", %i[after_first before_first])
 use("retsu", %i[first last rest])
 use("tsugiki/haba", [:wrapping])
-use("tsugiki/nagare", %i[after fail_with missing trap])
+use("tsugiki/nagare", %i[after fail_with missing trap tried])
 
 use(
   "yuketsu/miyaku",
@@ -31,48 +31,163 @@ BENEATH = cell([])
 PATIENCE = cell(nil)
 TANGLED = "two tasks that wait for each other in turn on one stack"
 STEP_MS = 20
+SHORT_MS = 2
 NO_END = 1_000_000_000
+MANY_ROUNDS = 100
 FOREVER = 4_611_686_018_427_387_904
 NAMED = cell(0)
 WHO = cell(1)
+NOW = cell(nil)
+ROUNDS = cell(0)
+ASKING = cell(false)
 FORKS = cell(1)
 
 @doc """
 held_cells: the cells that hold where the tasks of a run are.
 """
 def held_cells()
-  [HERE, WHO, FORKS, WATCHES, QUEUE, BENEATH, SLOTS, ROOMS, LOOKS]
+  [HERE, WHO, NOW, FORKS, WATCHES, QUEUE, BENEATH, SLOTS, ROOMS, LOOKS]
 end
 
 @doc """
 alone: the tasks and the waits of a copy of the program, which has only the one that made it.
 """
 def alone()
+  cell_put(NOW, nil)
   cell_put(QUEUE, [])
   cell_put(BENEATH, [])
 end
 
+ABORTS = %i[guest_assert guest_exit guest_missing guest_trap]
+
 @doc """
-within: a body run in a scope, whose tasks all end before the scope does. A failure cancels the ones still waiting.
+within: a body run in a scope, whose tasks all end before the scope does. When the body fails, its tasks see that they are cancelled and still run to their end. A trap stops them all.
 """
 def within(scope, body)
   held = cell_get(HERE)
   cell_put(HERE, scope)
   after(
     fn()
-      r = body()
+      out = tried(body)
+      if out[0]
+        if not member?(out[1].kind, ABORTS)
+          cancel(scope)
+          drain(scope)
+        end
+        raise(out[1])
+      end
       drain(scope)
-      r
+      out[1]
     end,
     fn()
       cell_put(scope.cancelled, true)
       cell_put(HERE, held)
-      cell_put(
-        QUEUE,
-        filter((t) -> cell_get(t.state) == :waiting, cell_get(QUEUE))
+    end
+  )
+end
+
+@doc """
+raced: Blood's `race { … }`: each arm a task, and the first value or failure is the answer. The others see that they are cancelled, and end before the race does.
+
+    raced([() -> 1, () -> 2]) #=> 1
+"""
+def raced(arms)
+  won = cell(nil)
+  scope = opened(nil)
+  within(
+    scope,
+    fn()
+      arms_run(
+        arms,
+        fn(r)
+          if cell_get(won).nil?
+            cell_put(won, r)
+            cancel(scope)
+          end
+        end
       )
     end
   )
+  opened_up(cell_get(won))
+end
+
+@doc """
+raced_ok: Blood's `race_ok { … }`: the first value is the answer, and when every arm fails, the first failure.
+
+    raced_ok([() -> fail_with(1), () -> 2]) #=> 2
+"""
+def raced_ok(arms)
+  won = cell(nil)
+  lost = cell(nil)
+  scope = opened(nil)
+  within(
+    scope,
+    fn()
+      arms_run(
+        arms,
+        fn(r)
+          if r.v == "Ok" and cell_get(won).nil?
+            cell_put(won, r)
+            cancel(scope)
+          elsif r.v != "Ok" and cell_get(lost).nil?
+            cell_put(lost, r)
+          end
+        end
+      )
+    end
+  )
+  opened_up(cell_get(won) or cell_get(lost))
+end
+
+@doc """
+all_of: Blood's `all { … }`: each arm a task, and the values of all in their order. The first failure cancels the others, which still run to their end, and is the failure of the whole.
+
+    all_of([() -> 1, () -> 2]) #=> [1, 2]
+"""
+def all_of(arms)
+  lost = cell(nil)
+  scope = opened(nil)
+  tasks = within(
+    scope,
+    fn()
+      arms_run(
+        arms,
+        fn(r)
+          if r.v != "Ok" and cell_get(lost).nil?
+            cell_put(lost, r)
+            cancel(scope)
+          end
+        end
+      )
+    end
+  )
+  if cell_get(lost) != nil
+    opened_up(cell_get(lost))
+  end
+  map((t) -> opened_up(opened_up(cell_get(t.out))), tasks)
+end
+
+def arms_run(arms, told)
+  map(
+    fn(arm)
+      fork(
+        fn()
+          r = as_result(arm)
+          told(r)
+          r
+        end
+      )
+    end,
+    arms
+  )
+end
+
+def opened_up(r)
+  if r.v == "Ok"
+    r.p[0]
+  else
+    fail_with(r.p[0])
+  end
 end
 
 def opened(deadline)
@@ -86,11 +201,16 @@ def opened(deadline)
 end
 
 def drain(scope)
-  t = find(cell_get(scope.tasks), (t) -> cell_get(t.state) == :waiting)
+  t = find(cell_get(scope.tasks), (t) -> cell_get(t.state) == :waiting) or
+    parked_in(scope)
   if t != nil
-    take_turn(t)
+    ended_turn(t)
     drain(scope)
   end
+end
+
+def parked_in(scope)
+  find(cell_get(scope.tasks), (t) -> cell_get(t.state) == :parked)
 end
 
 def cancelled?(scope)
@@ -175,9 +295,11 @@ def fork(body)
   cell_put(FORKS, cell_get(FORKS) + 1)
   t = {
     body:,
+    here: cell(scope),
     out: cell(nil),
     scope:,
     state: cell(:waiting),
+    wait: cell(nil),
     who: cell_get(FORKS)
   }
   cell_put(scope.tasks, append(cell_get(scope.tasks), [t]))
@@ -185,35 +307,248 @@ def fork(body)
   t
 end
 
+@doc """
+take_turn: a task run until it ends or stops to wait, with the place of the caller kept beside it.
+"""
 def take_turn(t)
   cell_put(t.state, :running)
-  cell_put(QUEUE, filter((q) -> cell_get(q.state) == :waiting, cell_get(QUEUE)))
+  cell_put(QUEUE, filter((q) -> q.who != t.who, cell_get(QUEUE)))
   held = cell_get(HERE)
   caller = cell_get(WHO)
-  cell_put(HERE, t.scope)
+  before = cell_get(NOW)
+  cell_put(HERE, cell_get(t.here))
   cell_put(WHO, t.who)
+  cell_put(NOW, t)
+  cell_put(t.wait, nil)
   after(
     () -> cell_put(t.out, as_result(t.body)),
     fn()
+      cell_put(t.here, cell_get(HERE))
       cell_put(HERE, held)
       cell_put(WHO, caller)
-      cell_put(t.state, :done)
+      cell_put(NOW, before)
+      if cell_get(t.wait).nil?
+        cell_put(t.state, :done)
+      else
+        cell_put(t.state, :parked)
+        cell_put(QUEUE, append(cell_get(QUEUE), [t]))
+      end
     end
   )
 end
 
 @doc """
-pump: one waiting task run, and whether there was one.
+stopped?: whether the task that runs was set aside to wait for `w` and has come back. False when it cannot stop here, and then the wait holds the stack.
+"""
+def stopped?(_w)
+  false
+end
+
+@doc """
+waiter: what somebody waits for: `ready` says it came, `rest` waits for the outside, and `ends` is the scope whose end stops the wait.
+"""
+def waiter(ready, ns, rest, ends)
+  now = now_here
+  limits = filter(
+    (at) -> at != nil,
+    [
+      if ns != nil and ns < FOREVER
+        now + ns
+      end,
+      if ends != nil
+        ends.deadline
+      end
+    ]
+  )
+  {
+    ends:,
+    ready:,
+    rest:,
+    scope: cell_get(HERE),
+    since: now_ns,
+    spins: false,
+    wake: soonest(limits)
+  }
+end
+
+def soonest(times)
+  reduce(
+    fn(a, b)
+      if a.nil? or b < a
+        b
+      else
+        a
+      end
+    end,
+    nil,
+    times
+  )
+end
+
+@doc """
+spinner: the wait of somebody who reads a value over and over: it can always go on, after the others.
+"""
+def spinner()
+  {**waiter(() -> true, nil, nil, nil), spins: true}
+end
+
+def asked(ready)
+  held = cell_get(ASKING)
+  cell_put(ASKING, true)
+  after(ready, () -> cell_put(ASKING, held))
+end
+
+def due?(w)
+  asked(w.ready) or
+    w.wake != nil and now_here >= w.wake or
+    w.rest != nil and cancelled?(w.scope)
+end
+
+def settle(w)
+  if not due?(w)
+    if not stopped?(w)
+      push_on(w)
+    end
+    settle(w)
+  end
+end
+
+@doc """
+push_on: one step nearer to the end of a wait that holds the stack: another task runs, or time passes when none can.
+"""
+def push_on(w)
+  t = next_up(w)
+  if t != nil
+    above(w, () -> take_turn(t))
+  elsif (w.wake.nil? or w.rest != nil) and find(cell_get(BENEATH), due?) != nil
+    missing(TANGLED)
+  else
+    time_on(w)
+  end
+end
+
+@doc """
+next_up: the task to run next: the first that can go on, and one that only spins after the others. Spinners alone do not hold the clock for ever.
+"""
+def next_up(w)
+  q = cell_get(QUEUE)
+  t = find(
+    q,
+    fn(t)
+      at = cell_get(t.wait)
+      at.nil? or not at.spins and due?(at)
+    end
+  )
+  if t != nil
+    cell_put(ROUNDS, 0)
+    t
+  else
+    s = find(q, (t) -> cell_get(t.wait).spins)
+    if s != nil and (cell_get(ROUNDS) < MANY_ROUNDS or not timed?(w))
+      cell_put(ROUNDS, cell_get(ROUNDS) + 1)
+      s
+    end
+  end
+end
+
+def waits_of(w)
+  filter(
+    (w) -> w != nil,
+    cons(w, map((t) -> cell_get(t.wait), cell_get(QUEUE)))
+  )
+end
+
+def timed?(w)
+  find(waits_of(w), (w) -> w.wake != nil or w.rest != nil) != nil
+end
+
+@doc """
+time_on: nobody can go on, so time passes: at once up to the next end of a wait, or for real while somebody waits for the outside.
+"""
+def time_on(w)
+  waits = waits_of(w)
+  next_end = soonest(filter((at) -> at != nil, map((w) -> w.wake, waits)))
+  outside = filter((w) -> w.rest != nil, waits)
+  fresh = find(outside, (w) -> not too_long?(w.since))
+  cell_put(ROUNDS, 0)
+  if fresh != nil
+    left = if next_end.nil?
+      NO_END
+    else
+      next_end - now_here
+    end
+    step = if length(outside) == 1
+      STEP_MS
+    else
+      SHORT_MS
+    end
+    (fresh.rest)(min(step, floor(left / 1_000_000) + 1))
+  elsif next_end != nil
+    pass_time(max(0, next_end - now_here))
+  elsif length(outside) > 0
+    trap("deadlock: nothing came from outside")
+  else
+    trap("deadlock: every task waits, and none is left to run")
+  end
+end
+
+def too_long?(since)
+  cell_get(PATIENCE) != nil and now_ns - since > cell_get(PATIENCE)
+end
+
+@doc """
+overdue: a wait that stopped because a scope around it came to its end: the scope is late, and all in it are told.
+"""
+def overdue(w)
+  if w.ends != nil and now_here >= w.ends.deadline
+    cell_put(w.ends.late, true)
+    cancel(w.ends)
+  end
+end
+
+@doc """
+wait_through: a wait that no end of a scope stops, such as for a task of that scope. An end that comes meanwhile is told once.
+"""
+def wait_through(ready)
+  w = waiter(ready, nil, nil, nearest_end(cell_get(HERE), nil, true))
+  settle(w)
+  if not ready()
+    overdue(w)
+    wait_through(ready)
+  end
+end
+
+@doc """
+ended_turn: a task brought to its end.
+"""
+def ended_turn(t)
+  if cell_get(t.state) == :waiting
+    take_turn(t)
+  end
+  if cell_get(t.state) != :done
+    wait_through(() -> cell_get(t.state) == :done)
+  end
+end
+
+@doc """
+pump: somebody else lets run for a moment, and whether there was anybody.
 
     pump #=> false
 """
 def pump()
-  q = cell_get(QUEUE)
-  if length(q) == 0
-    false
-  else
-    take_turn(first(q))
+  if stopped?(spinner)
     true
+  else
+    t = next_up(nil)
+    if t != nil
+      take_turn(t)
+      true
+    elsif timed?(nil)
+      time_on(nil)
+      true
+    else
+      false
+    end
   end
 end
 
@@ -225,6 +560,9 @@ def idle()
   cell_put(BENEATH, [])
   cell_put(HERE, ROOT)
   cell_put(WHO, 1)
+  cell_put(NOW, nil)
+  cell_put(ROUNDS, 0)
+  cell_put(ASKING, false)
   cell_put(FORKS, 1)
   cell_put(WATCHES, [])
   cell_put(LOOKS, 0)
@@ -238,88 +576,51 @@ end
 waited: whether `ready` came true, running the other tasks in turn until it does. With no task left it waits for `ns` or the scope's end, whichever comes first, and with neither it is a trap.
 """
 def waited(ready, ns)
-  if ns != nil and ns >= FOREVER
-    waited(ready, nil)
-  elsif ready()
-    true
-  elsif above(ready, () -> pump)
-    waited(ready, ns)
-  else
-    slept(ns)
-    ready()
+  w = waiter(ready, ns, nil, nearest_end(cell_get(HERE), nil, false))
+  settle(w)
+  if not ready()
+    overdue(w)
   end
+  ready()
 end
 
 @doc """
-above: run something while the wait for `ready` stays under it.
+above: run something while a wait stays under it.
 """
-def above(ready, f)
+def above(w, f)
   held = cell_get(BENEATH)
-  cell_put(BENEATH, append(held, [{ready:, since: now_ns}]))
+  cell_put(BENEATH, append(held, [w]))
   after(f, () -> cell_put(BENEATH, held))
 end
 
 @doc """
-waited_outside: wait for something outside this program, such as a socket. The other tasks run first; then `rest` waits for real, for the milliseconds it is given. Answers 0 when it came, 1 when the scope was cancelled first. A wait that is met while a task runs on top of it is refused by name: tasks here run in turn, on one stack.
+waited_outside: wait for something outside this program, such as a socket. The other tasks run first; then `rest` waits for real, for the milliseconds it is given. Answers 0 when it came, 1 when the scope was cancelled first. A wait that is met while a task holds the stack on top of it is refused by name.
 """
 def waited_outside(ready, rest)
-  awaited(ready, rest, now_ns)
-end
-
-def awaited(ready, rest, since)
-  scope = cell_get(HERE)
-  end_scope = nearest_end(scope, nil)
-  left = if end_scope.nil?
-    NO_END
-  else
-    end_scope.deadline - now_here
-  end
+  w = waiter(ready, nil, rest, nearest_end(cell_get(HERE), nil, false))
+  settle(w)
   if ready()
     0
-  elsif cancelled?(scope)
-    1
-  elsif left <= 0
-    cell_put(end_scope.late, true)
-    cancel(end_scope)
-    1
-  elsif above(ready, () -> pump)
-    awaited(ready, rest, since)
-  elsif find(cell_get(BENEATH), (w) -> (w.ready)()) != nil
-    missing(TANGLED)
-  elsif cell_get(PATIENCE) != nil and now_ns - since > cell_get(PATIENCE)
-    trap("deadlock: nothing came from outside")
   else
-    rest(min(STEP_MS, floor(left / 1_000_000) + 1))
-    awaited(ready, rest, since)
+    if not cancelled?(w.scope)
+      overdue(w)
+    end
+    1
   end
 end
 
 @doc """
-slept: time passed at once, up to the nearest end of a scope around, whose tasks it then cancels. Answers whether the wait was cancelled.
+nearest_end: the scope around whose time ends first; `ahead` leaves out those that are late already.
 """
-def slept(ns)
-  end_scope = nearest_end(cell_get(HERE), nil)
-  now = now_here
-  if end_scope != nil and (ns.nil? or now + ns >= end_scope.deadline)
-    pass_time(max(0, end_scope.deadline - now))
-    cell_put(end_scope.late, true)
-    cancel(end_scope)
-    true
-  elsif ns.nil?
-    trap("deadlock: every task waits, and none is left to run")
-  else
-    pass_time(ns)
-    false
-  end
-end
-
-def nearest_end(scope, best)
+def nearest_end(scope, best, ahead)
   if scope.nil?
     best
-  elsif scope.deadline != nil and (best.nil? or scope.deadline < best.deadline)
-    nearest_end(scope.parent, scope)
+  elsif scope.deadline != nil and
+      (best.nil? or scope.deadline < best.deadline) and
+      not (ahead and cell_get(scope.late))
+    nearest_end(scope.parent, scope, ahead)
   else
-    nearest_end(scope.parent, best)
+    nearest_end(scope.parent, best, ahead)
   end
 end
 
@@ -330,30 +631,25 @@ def sleep_here(ns)
   scope = cell_get(HERE)
   if cancelled?(scope)
     true
+  elsif ns <= 0
+    pump_all(length(cell_get(QUEUE)) + 1)
+    cancelled?(scope)
   else
-    pump_all
-    if cancelled?(scope)
-      true
-    elsif ns <= 0
-      false
-    else
-      slept(ns)
-    end
+    waited(() -> cancelled?(scope), ns)
   end
 end
 
-def pump_all()
-  if pump
-    pump_all
+def pump_all(most)
+  if most > 0 and pump
+    pump_all(most - 1)
   end
 end
 
 def joined(t)
-  if cell_get(t.state) == :waiting
-    take_turn(t)
-  elsif cell_get(t.state) == :running
+  if cell_get(t.state) == :running
     trap("deadlock: a task joins itself")
   end
+  ended_turn(t)
   cell_get(t.out)
 end
 
@@ -362,13 +658,17 @@ locked: a body run on the value a lock holds, written back in place.
 """
 def locked(m, body)
   slot = m.p[0]
+  me = cell_get(WHO)
+  if cell_get(m.p[1]) == me and not cell_get(m.p[2])
+    trap("mutex re-entered")
+  end
+  if cell_get(m.p[1]) != false and not cell_get(m.p[2])
+    wait_through(() -> cell_get(m.p[1]) == false)
+  end
   if cell_get(m.p[2])
     trap("mutex poisoned")
   end
-  if cell_get(m.p[1])
-    trap("mutex re-entered")
-  end
-  cell_put(m.p[1], true)
+  cell_put(m.p[1], me)
   begin
     r = body(slot)
     cell_put(m.p[1], false)
@@ -473,6 +773,8 @@ def turn_word(name, xs)
   elsif name == "turn_done"
     if cell_get(a.state) == :waiting
       take_turn(a)
+    elsif cell_get(a.state) == :parked
+      pump
     end
     cell_get(a.state) == :done
   elsif name == "turn_cancel"
@@ -589,12 +891,12 @@ looked: a read of a shared value. A task that only reads, over and over, waits f
 def looked()
   n = cell_get(LOOKS) + 1
   cell_put(LOOKS, n)
-  if n > MANY_LOOKS
-    pump
-  end
   cell_put(READS, cell_get(READS) + 1)
-  if cell_get(READS) % MANY_LOOKS == 0 and tangled?
-    missing(TANGLED)
+  if n > MANY_LOOKS and not cell_get(ASKING)
+    pump
+    if cell_get(READS) % MANY_LOOKS == 0 and tangled?
+      missing(TANGLED)
+    end
   end
 end
 
@@ -603,9 +905,7 @@ tangled?: whether a task has run on top of another task's wait for longer than a
 """
 def tangled?()
   under = cell_get(BENEATH)
-  length(under) > 0 and
-    cell_get(PATIENCE) != nil and
-    now_ns - last(under).since > cell_get(PATIENCE)
+  length(under) > 0 and too_long?(last(under).since)
 end
 
 @doc """
@@ -697,7 +997,8 @@ end
 
 test "a task that spins on top of the wait it blocks is refused by name"
   cell_put(PATIENCE, 1_000_000)
-  said = above(() -> false, () -> map((_i) -> looked, range(2_000_000))) rescue
+  under = waiter(() -> false, nil, nil, nil)
+  said = above(under, () -> map((_i) -> looked, range(2_000_000))) rescue
     :refused
   cell_put(PATIENCE, nil)
   assert said == :refused
@@ -790,11 +1091,60 @@ end
 
 test "a scope with an end is late"
   out = begin
-    timed(5, () -> slept(10), :late)
+    timed(5, () -> sleep_here(10), :late)
   rescue :guest_fail as e
     e.data
   end
   assert out == :late
+end
+
+test "a race ends when every arm has, and the first to answer wins"
+  seen = cell(0)
+  count = fn(v)
+    fn()
+      cell_put(seen, cell_get(seen) + 1)
+      v
+    end
+  end
+  assert raced([count(1), count(2), count(3)]) == 1
+  assert cell_get(seen) == 3
+  lost = begin
+    raced([() -> fail_with(:first), count(2)])
+  rescue :guest_fail as e
+    e.data
+  end
+  assert lost == :first
+end
+
+test "a race for a value passes over a failure, and all failures give the first"
+  assert raced_ok([() -> fail_with(1), () -> 2, () -> 3]) == 2
+  assert raised(() -> raced_ok([() -> fail_with(1), () -> fail_with(2)])) ==
+    :guest_fail
+end
+
+test "all gives each value in its place, and a failure lets the others end"
+  assert all_of([() -> 1, () -> 2]) == [1, 2]
+  seen = cell(0)
+  assert raised(() -> all_of([() -> fail_with(1), () -> cell_put(seen, 1)])) ==
+    :guest_fail
+  assert cell_get(seen) == 1
+  assert all_of([]) == []
+end
+
+test "a trap in a scope stops the tasks that wait"
+  seen = cell(0)
+  assert raised(
+    fn()
+      scoped(
+        fn()
+          fork(() -> cell_put(seen, 1))
+          trap("overflow")
+        end
+      )
+    end
+  ) == :guest_trap
+  assert cell_get(seen) == 0
+  idle
 end
 
 test "no task is an answer too"
@@ -823,7 +1173,7 @@ test "a task that only reads lets another task run"
 end
 
 test "a program that starts again has no task left from before"
-  cell_put(QUEUE, [1])
+  fork(() -> 1)
   cell_put(ROOT.cancelled, true)
   idle
   assert not pump
@@ -851,7 +1201,7 @@ test "each task has a number of its own, and its caller's is back after it"
   one = fork(() -> turn_word("turn_id", []))
   two = fork(() -> turn_word("turn_id", []))
   mine = turn_word("turn_id", [])
-  pump_all
+  pump_all(3)
   seen = [mine, cell_get(one.out).p[0], cell_get(two.out).p[0]]
   assert length(distinct(seen)) == 3
   assert turn_word("turn_id", []) == mine

@@ -160,31 +160,6 @@ def kept_by(f, word, name, xs, args)
 end
 
 @doc """
-race_ok: the first thunk to answer; when each fails, the failure of the first.
-"""
-def race_ok(fs)
-  f = first(fs)
-  f()
-rescue :guest_fail as e
-  if length(fs) == 1
-    raise(e)
-  end
-  race_rest(rest(fs), e)
-end
-
-def race_rest(fs, e)
-  if length(fs) == 0
-    raise(e)
-  end
-  begin
-    f = first(fs)
-    f()
-  rescue :guest_fail
-    race_rest(rest(fs), e)
-  end
-end
-
-@doc """
 made: a struct or enum value: its type `s`, its variant `v` or nil, the variant's place `o`, its field names `n` and their values `p`.
 """
 def made(s, v, o, n, p)
@@ -2271,7 +2246,6 @@ def words()
     "quiet" => quiet,
     "provider" => provider,
     "perform" => perform,
-    "race-ok" => race_ok,
     "rank" => rank,
     "set-edit" => set_edit,
     "intrinsic" => intrinsic,

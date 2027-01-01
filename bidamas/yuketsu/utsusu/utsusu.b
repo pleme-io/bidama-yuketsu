@@ -680,15 +680,21 @@ def low_plain(c, env, e, want)
     supply(c, env, e, want)
   elsif k == :all
     xs = map((x) -> low(c, env, x, nil), e.arms)
-    [list_of(map(first, xs)), ty("()", map(last, xs))]
+    [
+      call_rt("all-of", [list_of(map((x) -> thunk(x[0]), xs))]),
+      ty("()", map(last, xs))
+    ]
   elsif k == :race
     xs = map((x) -> low(c, env, x, want), e.arms)
     [
-      if e.ok
-        call_rt("race-ok", [list_of(map((x) -> thunk(x[0]), xs))])
-      else
-        call_rt("scoped", [thunk(first(xs)[0])])
-      end,
+      call_rt(
+        if e.ok
+          "raced-ok"
+        else
+          "raced"
+        end,
+        [list_of(map((x) -> thunk(x[0]), xs))]
+      ),
       reduce((t, x) -> either(t, x[1]), want, xs)
     ]
   elsif k == :scope
