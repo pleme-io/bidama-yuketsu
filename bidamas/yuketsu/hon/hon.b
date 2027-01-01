@@ -44,15 +44,34 @@ def words_of(line)
 end
 
 def bare_words(ws)
-  if length(ws) > 0 and
+  if length(ws) > 0 and starts_with?(first(ws), "@")
+    bare_words(past_mark(ws, 0))
+  elsif length(ws) > 0 and
       (
         member?(first(ws), MODIFIERS) or
-        starts_with?(first(ws), "@") or
         ends_with?(first(ws), ")") and length(ws) > 1
       )
     bare_words(rest(ws))
   else
     ws
+  end
+end
+
+@doc """
+past_mark: the words after the mark a line starts with, and after all it holds between its brackets.
+
+    past_mark(["@derive(Eq,", "Show,", "Copy)", "pub"], 0) #=> ["pub"]
+"""
+def past_mark(ws, open)
+  if length(ws) == 0
+    ws
+  else
+    now = open + length(split(first(ws), "(")) - length(split(first(ws), ")"))
+    if now > 0
+      past_mark(rest(ws), now)
+    else
+      rest(ws)
+    end
   end
 end
 
@@ -402,4 +421,17 @@ test "a program sees its own package and the packages it asks for", {
   beside = packed({}, "#{dir}/app/two_tests.blood", ["#{dir}/pkg"], store)
   assert beside["f:app.held"] == ["#{dir}/#{helper}"]
   rm_rf(dir)
+end
+
+test "a declaration is filed whatever mark stands before it on its line"
+  text = join_lines(
+    [
+      "namespace std.tasks;",
+      "@derive(std.Eq, std.Show, Copy) pub struct Cancelled {}",
+      "@inline(always) @overflow(wrap) priv fn held(a: u64) -> u64 { a }",
+      "@derive(Copy) pub enum Kind { A }"
+    ]
+  )
+  assert map(first, entries("t", text)) ==
+    %w[t:std.tasks.Cancelled f:std.tasks.held t:std.tasks.Kind]
 end

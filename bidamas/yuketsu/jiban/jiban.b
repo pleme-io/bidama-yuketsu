@@ -647,8 +647,8 @@ mapped: new pages, empty or with the bytes of an open file from a place on. A pr
 """
 def mapped(size, prot, flags, fd, off)
   if fd < 0
-    at = tsugiki::kiokuiki::given_on(ground, size, PAGE)
-    if how_of(prot) != :open
+    at = room_or(size, PAGE, FAILED)
+    if at != FAILED and how_of(prot) != :open
       protect(ground, at, size, how_of(prot))
     end
     at
@@ -793,11 +793,17 @@ def system_word(service, op)
   elsif op == "getpagesize"
     () -> PAGE
   elsif op == "calloc"
-    (count, size) -> given(ground, count * size)
+    fn(count, size)
+      if count > 0 and size > MOST / count
+        room_or(MOST + 1, 16, 0)
+      else
+        room_or(count * size, 16, 0)
+      end
+    end
   elsif op == "realloc"
     fn(at, size)
-      made = given(ground, size)
-      if at != 0
+      made = room_or(size, 16, 0)
+      if made != 0 and at != 0
         moved(ground, made, at, min(size, get(cell_get(ground).sizes, at)))
         freed(ground, at)
       end
@@ -805,8 +811,13 @@ def system_word(service, op)
     end
   elsif op == "posix_memalign"
     fn(out, align, size)
-      cell_put(out, tsugiki::kiokuiki::given_on(ground, size, align))
-      0
+      at = room_or(size, align, 0)
+      cell_put(out, at)
+      if at == 0
+        NO_MEMORY
+      else
+        0
+      end
     end
   end
 end
@@ -844,10 +855,29 @@ def text_put(text)
 end
 
 @doc """
-room_put: the address of `n` new bytes of memory, on a multiple of `align`.
+MOST: the largest block a program can ask for; `size` is a `u64`, so one past the signed half is below zero here.
+"""
+MOST = 1_099_511_627_776
+
+@doc """
+room_or: a new block, or `none` with the error set when its size or its place is one that no machine gives.
+
+    room_or(-184, 16, 0) #=> 0
+"""
+def room_or(size, align, none)
+  if size < 0 or size > MOST or align <= 0 or bit_and(align, align - 1) != 0
+    cell_put(LAST_ERROR, NO_MEMORY)
+    none
+  else
+    tsugiki::kiokuiki::given_on(ground, size, align)
+  end
+end
+
+@doc """
+room_put: the address of `n` new bytes of memory, on a multiple of `align`, or 0 where no machine gives that many.
 """
 def room_put(n, align)
-  tsugiki::kiokuiki::given_on(ground, n, align)
+  room_or(n, align, 0)
 end
 
 @doc """
@@ -949,7 +979,7 @@ def ground_word(name, ts, xs, only)
   elsif name == "rt_state_set"
     [poke(ground, STATE + 8 * a, 8, xs[1])]
   elsif name == "rt_alloc"
-    [given(ground, a)]
+    [room_put(a, 16)]
   elsif name == "rt_free"
     [freed(ground, a)]
   elsif starts_with?(name, "rt_load_u")
@@ -1537,4 +1567,18 @@ test "argv is the program's name and its words in memory, ended by a zero", {
   assert text_at(peek(ground, at, 8)) == PROGRAM
   assert peek(ground, at + 8 * n, 8) == 0
   cleared
+end
+
+test "a block of a size no machine gives is refused with an error, not a trap"
+  word = (name) -> system_word("std.rt.RtSys", name)
+  assert [
+    word("calloc")(-1, 8),
+    word("calloc")(MOST, MOST),
+    word("realloc")(0, -184),
+    word("mmap")(0, -4096, 3, 34, -1, 0),
+    room_put(16, 24)
+  ] == [0, 0, 0, FAILED, 0]
+  out = cell(1)
+  assert [word("posix_memalign")(out, 64, -8), cell_get(out)] == [NO_MEMORY, 0]
+  assert word("posix_memalign")(out, 64, 8) == 0 and cell_get(out) % 64 == 0
 end
