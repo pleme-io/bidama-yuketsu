@@ -1679,19 +1679,18 @@ def comprehension(c, env, e, want)
   p = pattern(c, env, e.pattern, x, s[1])
   env2 = bound(env, p.binds)
   body = low(c, env2, e.x, arg(want, 0))
-  kept = if e.guard.nil?
-    s[0]
-  else
-    [
-      sym("filter"),
-      fun_of(
-        [x],
-        wrapped(p.binds, holding(c, env2, e.guard, (_) -> true, false))
-      ),
-      s[0]
-    ]
+  each = fun_of([x], wrapped(p.binds, body[0]))
+  keep = if e.guard != nil
+    fun_of([x], wrapped(p.binds, holding(c, env2, e.guard, (_) -> true, false)))
   end
-  [[sym("map"), fun_of([x], wrapped(p.binds, body[0])), kept], vec(body[1])]
+  full = if own_tasks?(c)
+    call_rt("gathered", [s[0], keep, each])
+  elsif keep.nil?
+    [sym("map"), each, s[0]]
+  else
+    [sym("map"), each, [sym("filter"), keep, s[0]]]
+  end
+  [full, vec(body[1])]
 end
 
 NAMES = {"+" => "add", "-" => "sub", "*" => "mul", "/" => "div", "%" => "rem"}

@@ -70,6 +70,7 @@ use(
     edited
     fail_with
     for_loop
+    gathered
     guarded
     leave
     looped
@@ -2208,6 +2209,7 @@ def words()
     "turned" => turned,
     "same-members" => same_members?,
     "each-of" => each_of,
+    "gathered" => gathered,
     "edited" => edited,
     "after" => after,
     "place" => (read, write) -> {read:, write:},
