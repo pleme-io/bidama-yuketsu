@@ -6,7 +6,7 @@ loads this package: it is built with blue and is not a part of it.
 
 | Package | What it holds |
 |---|---|
-| [`tsugiki`](https://github.com/pleme-io/bidama-tsugiki) 接ぎ木, its own repository | what any absorbed language needs: control flow, number widths, a parse store, freezing, the host |
+| `tsugiki` 接ぎ木, its own repository, not public yet | what any absorbed language needs: control flow, number widths, a parse store, freezing, the host |
 | `bidamas/yuketsu` 輸血 | Blood itself: its grammar, its names, its types and its words |
 | `layers/` | parts of Blood's library, written in Blood, that replace its machine code by name; `at/AXIS/POSITION` holds only at that position |
 
@@ -49,13 +49,19 @@ Off by default. They live in `~/.config/yuketsu/yuketsu.yaml`, or in the environ
 | `run.items` | `134217728` | the most items one list may be made with; a longer one ends its test by name |
 | `run.wait_ms` | `20000` | the longest a test waits for a peer; a program waits as long as it takes |
 | `run.traced` | `false` | names the calls that lead to a refusal |
+| `run.like` | `blue` | `blood` takes Blood's own position on every axis below |
+| `at.memory` | `values` | what a pointer is: `addressed` gives it a number, as the full count does |
+| `at.numbers` | `vm` | `native` makes machine code of number loops, on x86-64 Linux |
+| `at.text` | `utf8` | `bytes` lets a text hold bytes that are no characters |
+| `at.tasks` | `turns` | what a task runs on: `coroutines` runs Blood's own task library |
 | `run.forms` | `false` | prints each lowered form |
 
 ## What it does not do
 
 - ❌ It does not run Blood's checker: it accepts some programs that Blood refuses.
-- ❌ It has no real threads: tasks run in turn, and two that wait for each other are refused by name.
-- ❌ Sockets are TCP connections only: no datagrams, no options, no half-close. Files have no permission bits, links or locks.
+- ❌ Nothing runs at the same time as something else. Tasks take turns, as in Blood's own test engine. With `YUKETSU_AT__TASKS=coroutines` each has a stack of its own; at the default, two that wait for each other are refused by name.
+- ❌ It makes no machine code for a program, so a program that measures its own machine (heap bytes, instruction counts, the width of the thread pool) sees other numbers.
+- ❌ A program cannot signal another program, handle a signal itself, or wait on a named pipe.
 - ❌ Addresses are off by default; `YUKETSU_AT__MEMORY=addressed` gives them. A program that needs what is missing stops with its name.
 
 ## Develop
@@ -70,8 +76,6 @@ The spec comes first: [spec/README.md](spec/README.md). After an edit, `blue loc
 writes the lock and `nix run .#regen` writes the catalogue. `bidamas/`, `layers/`, `spec/`,
 `docs/`, the baseline in `gen/` and the locks belong to this repository; the other files are
 rendered by repo-forge from this repository's row in its `repos.lisp`.
-
-The way to absorb another language: [bidama-tsugiki, docs/ABSORB.md](https://github.com/pleme-io/bidama-tsugiki/blob/main/docs/ABSORB.md).
 
 The names and signatures in `layers/` follow Blood's standard library, which is
 MIT licensed: [layers/LICENSE](layers/LICENSE).
