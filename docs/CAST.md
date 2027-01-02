@@ -1,8 +1,9 @@
 # Casting Blood: from its source to machine code
 
-Status: a program over several files, with enums, options, results, methods and
-types that take others, casts today. One that uses most of Blood's own
-library does not: the steps below are the plan for it.
+Status: a program over several files, with enums, options, results, tuples,
+methods, failures, parts of lists and types that take others, casts today.
+41 of the 140 files of Blood's benchmarks do. What keeps the rest out is mostly
+Blood's own library: the steps below are the plan for it.
 
 ```mermaid
 flowchart LR
@@ -36,9 +37,9 @@ One part decides what Blood means, and two parts write it down.
 | ✅ 3 | functions that take types, methods, and files beside the one named | a program of two files with a generic function |
 | ✅ 4 | the system layers a program is given, and the list words `clear`, `clone`, `is_empty` and `push_*` | a program that uses each prints what Blood's build prints |
 | ✅ 5 | failures as values: `fail`, `try`, `catch`, `fails`, `??` | a program of every kind of failure prints what Blood's build prints, on the VM and compiled |
-| ⏳ 6 | a part of a list, `xs[a..b]`, with no copy | 48 benchmark files take one; then `smhasher3-hash` |
-| ⏳ 7 | the machine's words of Blood's library, files and arguments | `lz4` |
-| ⏳ 8 | `f32`, tuples, maps | `ray-tracer`, `order-book` |
+| ✅ 6 | a part of a list, `xs[a..b]`, with no copy; the clock; the arguments a program is given; tuples | `smhasher3-hash` prints what Blood's build prints, compiled |
+| ⏳ 7 | many lanes at once (`simd`), then files | `lz4` |
+| ⏳ 8 | `f32`, maps | `ray-tracer`, `order-book` |
 
 ## Failures (step 5)
 
@@ -57,10 +58,11 @@ needed after `hagane`.
 
 | Question | Answer |
 |---|---|
-| what it is | the list, where the part begins and how long it is: three values, no copy |
-| which function takes one | each function is cast once for a whole list and once for a part, by what it is given, as it is for types |
-| who owns it | `kuzushi`, since Go's slices are the same thing |
-| what it needs of the compiler | `take` and `drop` where a part is kept as a list of its own (`truncate`, `pop`) |
+| what it is | `retsu::slice(xs, from, count)`, with both ends held to the list first |
+| what it costs | nothing where the part is only read: `kuzushi` looks at the list where it stands |
+| who owns that | `kuzushi`, so every language that casts to blue has it, and Go's slices are next |
+| a write through a part | Blood refuses it in the source, so no program that casts asks for one |
+| a part that is kept | becomes a list of its own, where it is kept |
 
 ## Rules
 
