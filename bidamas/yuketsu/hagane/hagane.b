@@ -5,7 +5,7 @@ hagane (鋼, steel): a Blood program as blue source that compiles to machine cod
 """
 
 use("junjo", [:sort_by])
-use("kuzushi/front", [:pair_value])
+use("kuzushi/front", %i[names_in pair_value reach_from])
 use("kuzushi/steps", %i[nothing_of tuple_form tuple_name unstepped])
 use("kuzushi/written", [:written])
 use("moji", [:substring])
@@ -160,7 +160,34 @@ OPENED = [
     "yuketsu.put_opened",
     {word: "kiban/put_opened", takes: [:int, {list: :byte}], t: :int}
   ],
-  ["yuketsu.closed", {word: "kiban/closed", takes: [:int], t: :int}]
+  ["yuketsu.closed", {word: "kiban/closed", takes: [:int], t: :int}],
+  [
+    "yuketsu.with_u16",
+    {
+      word: "tsugiki/taba/stored",
+      kind: "u16",
+      takes: [{list: :byte}, :whole, :u16],
+      t: {list: :byte}
+    }
+  ],
+  [
+    "yuketsu.with_u32",
+    {
+      word: "tsugiki/taba/stored",
+      kind: "u32",
+      takes: [{list: :byte}, :whole, :u32],
+      t: {list: :byte}
+    }
+  ],
+  [
+    "yuketsu.with_u64",
+    {
+      word: "tsugiki/taba/stored",
+      kind: "u64",
+      takes: [{list: :byte}, :whole, :bits],
+      t: {list: :byte}
+    }
+  ]
 ]
 
 @doc """
@@ -313,24 +340,13 @@ SAID = unlines(
     "  yuketsu.text_of(b)",
     "}",
     "pub fn store_u16_le(mut b: [u8], at: u64, v: u16) {",
-    "  b[at + 1u64] = ((v >> 8u16) & 255u16).to_u8()",
-    "  b[at] = (v & 255u16).to_u8()",
+    "  b = yuketsu.with_u16(b, at, v)",
     "}",
     "pub fn store_u32_le(mut b: [u8], at: u64, v: u32) {",
-    "  b[at + 3u64] = ((v >> 24u32) & 255u32).to_u8()",
-    "  b[at + 2u64] = ((v >> 16u32) & 255u32).to_u8()",
-    "  b[at + 1u64] = ((v >> 8u32) & 255u32).to_u8()",
-    "  b[at] = (v & 255u32).to_u8()",
+    "  b = yuketsu.with_u32(b, at, v)",
     "}",
     "pub fn store_u64_le(mut b: [u8], at: u64, v: u64) {",
-    "  b[at + 7u64] = ((v >> 56u64) & 255u64).to_u8()",
-    "  b[at + 6u64] = ((v >> 48u64) & 255u64).to_u8()",
-    "  b[at + 5u64] = ((v >> 40u64) & 255u64).to_u8()",
-    "  b[at + 4u64] = ((v >> 32u64) & 255u64).to_u8()",
-    "  b[at + 3u64] = ((v >> 24u64) & 255u64).to_u8()",
-    "  b[at + 2u64] = ((v >> 16u64) & 255u64).to_u8()",
-    "  b[at + 1u64] = ((v >> 8u64) & 255u64).to_u8()",
-    "  b[at] = (v & 255u64).to_u8()",
+    "  b = yuketsu.with_u64(b, at, v)",
     "}",
     "pub fn cap<T>(v: Vec<T>) -> u64 { v.len() }",
     "pub fn reserve<T>(mut v: Vec<T>, spare: u64) {}",
@@ -2336,7 +2352,7 @@ def const_of(path, c)
     kind = metal_at(d.type, name, inside)
     v = met(low(d.value, [], kind, inside), kind, name, inside)
     it = if v.pre != [] or worked_out?(v.n)
-      made_when_asked("the_#{downcase(name)}", kind, d, v)
+      made_once(name, kind, d, v)
     elsif kind == :str
       {name:, kind:, of: d, node: v.n}
     else
@@ -2376,16 +2392,18 @@ def made_by_word?(name)
 end
 
 @doc """
-made_when_asked: a constant that takes work, as a function that takes nothing: each reading works it out, and it is the same each time.
+made_once: a constant that takes work, as a name the program works out once by a function that takes nothing, before its `main`.
 """
-def made_when_asked(name, kind, d, v)
+def made_once(name, kind, d, v)
+  by = sym("%root/the_#{downcase(name)}")
   {
     name:,
     kind:,
     of: d,
-    node: [sym("%root/#{name}")],
+    node: sym("%root/#{name}"),
+    made: [sym("define"), sym("%root/#{name}"), [by]],
     steps: append(
-      [sym("steps"), sym("%root/#{name}"), [], blue_type(kind)],
+      [sym("steps"), by, [], blue_type(kind)],
       append(v.pre, [[sym("return"), v.n]])
     )
   }
@@ -3874,14 +3892,36 @@ def value_place(f, c)
 end
 
 @doc """
-of_file: a question to a file, or a change to it, worked out where it stands and its answer kept under a name.
+of_file: a question to a file or to bytes, or a change to either, worked out where it stands and its answer kept under a name.
 """
 def of_file(word, args, env, c)
   parts = in_turn(
-    map((i) -> low(args[i], env, word.takes[i], c), range(length(args))),
+    map(
+      fn(i)
+        v = low(args[i], env, word.takes[i], c)
+        if word.takes[i] == :whole
+          as_whole(v)
+        else
+          v
+        end
+      end,
+      range(length(args))
+    ),
     c
   )
-  at = fresh_name(c, "file")
+  told = if word[:kind] != nil
+    [{str: word.kind}]
+  else
+    []
+  end
+  at = fresh_name(
+    c,
+    if empty?(told)
+      "file"
+    else
+      "held"
+    end
+  )
   {
     pre: append(
       flat_map(parts, (a) -> a.pre),
@@ -3890,7 +3930,7 @@ def of_file(word, args, env, c)
           sym("let"),
           sym(at),
           blue_type(word.t),
-          call(word.word, map((a) -> a.n, parts))
+          call(word.word, append(told, map((a) -> a.n, parts)))
         ]
       ]
     ),
@@ -4146,6 +4186,20 @@ def typed_as(v, c)
 end
 
 @doc """
+reached: a place in a list that is written to, refused past either end as Blood refuses it: the shared word for a write passes over a place the list has not.
+
+    reached({sym: "xs"}, 2) #=> [{sym: "kiban/fits"}, 2, 0, [{sym: "-"}, [{sym: "count"}, {sym: "xs"}], 1]]
+"""
+def reached(xs, i)
+  at = if list?(i) and first(i) == {sym: "kiban/whole"}
+    i[1]
+  else
+    i
+  end
+  call("kiban/fits", [at, 0, call("-", [call("count", [xs]), 1])])
+end
+
+@doc """
 changed: a place given a new value, as the step that does it: a name, a field of one, or an item of either.
 """
 def changed(place, value, env, c)
@@ -4164,7 +4218,11 @@ def changed(place, value, env, c)
     [[sym("set"), sym(own.name), value]]
   elsif within != nil
     i = as_whole(low(place.i, env, :whole, c))
-    at = {k: :known, v: {pre: [], n: call("+", [within.from, i.n]), t: :whole}}
+    at = {
+      k: :known,
+      held: true,
+      v: {pre: [], n: call("+", [within.from, i.n]), t: :whole}
+    }
     both(
       append(
         i.pre,
@@ -4178,13 +4236,18 @@ def changed(place, value, env, c)
     changed(place.o, value, env, c)
   elsif place.k == :index
     i = as_whole(low(place.i, env, :whole, c))
-    if place.o.k == :id
-      both(i.pre, [[sym("put"), low(place.o, env, nil, c).n, i.n, value]])
+    o = low(place.o, env, nil, c)
+    at = if place.i[:held] == true
+      i.n
     else
-      o = low(place.o, env, nil, c)
+      reached(o.n, i.n)
+    end
+    if place.o.k == :id
+      both(i.pre, [[sym("put"), o.n, at, value]])
+    else
       both(
         both(o.pre, i.pre),
-        changed(place.o, call("retsu/update_at", [o.n, i.n, value]), env, c)
+        changed(place.o, call("retsu/update_at", [o.n, at, value]), env, c)
       )
     end
   elsif place.k == :field
@@ -5319,7 +5382,7 @@ def placed_at(place, spots)
     {
       **place,
       o: placed_at(place.o, take(length(spots) - 1, spots)),
-      i: {k: :known, v: {**last(spots), pre: []}}
+      i: {k: :known, held: place.i[:held], v: {**last(spots), pre: []}}
     }
   elsif place.k == :field
     {**place, o: placed_at(place.o, spots)}
@@ -5489,7 +5552,7 @@ def edited(s, env, sink, c)
   end
   at = fresh_name(c, "at")
   spot = "its place"
-  one = {k: :index, o: s.source, i: {k: :id, n: spot}}
+  one = {k: :index, o: s.source, i: {k: :id, n: spot, held: true}}
   walk = {
     pre: xs.pre,
     at:,
@@ -6055,24 +6118,44 @@ def forms_with(c, runs, done)
   )
   consts = map((it) -> it.form, filter((it) -> it[:form] != nil, held))
   asked_ones = map((it) -> it.steps, filter((it) -> it[:steps] != nil, held))
-  run = if runs
-    [call("kiban/leave", [[sym(fun_name("main"))]])]
-  else
-    []
-  end
+  made = filter(
+    (f) -> f != nil,
+    map((kv) -> second(kv)[:made], cell_get(c.consts))
+  )
   records = cell_get(c.records)
-  append(
-    append(records, distinct(given)),
-    append(
-      append(
-        consts,
-        unstepped(
-          append(asked_ones, map((kv) -> pair_value(first(kv), done), asked)),
-          append(records, given)
-        )
-      ),
-      run
+  defs = unstepped(
+    append(asked_ones, map((kv) -> pair_value(first(kv), done), asked)),
+    append(records, given)
+  )
+  ordered = by_need(made, defs)
+  run = if runs
+    append(ordered, [call("kiban/leave", [[sym(fun_name("main"))]])])
+  else
+    ordered
+  end
+  append(append(records, distinct(given)), append(append(consts, defs), run))
+end
+
+@doc """
+by_need: names the program works out once, each after the ones its making reads, however many functions lie between.
+
+    by_need([], []) #=> []
+"""
+def by_need(made, defs)
+  graph = append(
+    map((f) -> [f[1].sym, names_in(f[2])], made),
+    map(
+      (f) -> [f[1][0].sym, distinct(names_in(drop(2, f)))],
+      filter((f) -> list?(f[1]), defs)
     )
+  )
+  names = map((f) -> f[1].sym, made)
+  sort_by(
+    fn(f)
+      read = reach_from([f[1].sym], [], graph)
+      length(filter((n) -> member?(n, read), names))
+    end,
+    made
   )
 end
 
@@ -6376,7 +6459,23 @@ test "a constant a function makes is asked for, and one that is numbers is a tab
   )
   assert contains?(out, "KEPT = [3, 4]")
   assert contains?(out, "def the_made() -> Int")
-  assert not contains?(out, "MADE =")
+  assert contains?(out, "KEPT[i] + MADE)")
+  assert before?(out, "def f(i: Int)", "MADE = the_made")
+end
+
+test "a constant whose making reads another through a function comes after it"
+  out = said_by(
+    join_lines(
+      [
+        "const LATE: u64 = a.more(3u64)",
+        "const EARLY: u64 = a.tenfold(2u64)",
+        "fn tenfold(n: u64) -> u64 { n * 10u64 }",
+        "fn more(n: u64) -> u64 { n + EARLY }",
+        "fn f() -> u64 { LATE + EARLY }"
+      ]
+    )
+  )
+  assert before?(out, "EARLY = the_early", "LATE = the_late")
 end
 
 test "an empty option written with its type's name is the one its place wants"
@@ -6530,7 +6629,7 @@ test "a list a function may change comes back, and the caller holds the new one"
     )
   )
   assert contains?(out, "def fill(xs: List(Float), v: Float) -> List(Float)")
-  assert contains?(out, "update_at(xs, 0, v)")
+  assert contains?(out, "update_at(xs, fits(0, 0, (count(xs) - 1)), v)")
 end
 
 test "two things handed back are a record named for the function"
@@ -7442,7 +7541,7 @@ test "what a list holds is the list, and the words on it are said in Blood"
   )
   assert contains?(text, "def of(b: List(u8)) -> List(u8)")
   assert contains?(text, "yuketsu_buf_set_u64(v, 1, 5)")
-  assert contains?(text, "b__s1 = update_at(b, i, x)")
+  assert contains?(text, "b__s1 = update_at(b, fits(i, 0, (count(b) - 1)), x)")
   assert contains?(text, "(m_from__s2 + 1), 3)")
   assert contains?(text, "def yuketsu_buf_get_u64(b: List(Int), i: Int) -> Int")
 end
@@ -7633,7 +7732,7 @@ test "room asked to be zeroed is zeroes before the closure sees it"
   assert before?(
     out,
     "map(((_i) -> 0), range(yk_most__s2))",
-    "update_at(w__s3, 0, 3)"
+    "update_at(w__s3, fits(0, 0, (count(w__s3) - 1)), 3)"
   )
   assert contains?(out, "sure((yk_count__s6 <= yk_most__s2))")
   assert contains?(

@@ -136,7 +136,8 @@ another answer.
 | `defer e` | `e` is written again at each way out: the end, `return`, `break`, `continue` and a failure, the last written first |
 | `errdefer e` | the same, on a failure only |
 | a `defer` that fails | its failure goes on, unless a failure is what is leaving |
-| a constant a function makes | a function that takes nothing, worked out at each reading |
+| a constant a function makes | a name worked out once, before `main`; compiled, its numbers are in the program, as Blood puts them |
+| a write at a place, `xs[i] = v` | a write at a place a guard has checked: past either end it stops the program, as Blood's does |
 
 ## Rules
 
