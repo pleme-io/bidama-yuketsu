@@ -64,9 +64,9 @@
     },
     "bidama-tsugiki": {
       "url": "github:pleme-io/bidama-tsugiki",
-      "rev": "50385aaed11b9088f8bb3a11e2b87d78b3194183",
-      "narHash": "sha256-TYnR3vBoMUpDm+qsg8v1euI3aAP0/BK2o5ybhxCyCdY=",
-      "storePath": "/nix/store/d7qf6nnfgwyhb1lj9a7p3z79xi5mpns7-source"
+      "rev": "060aa39fa062d5ae0d6d11ae42961b9df37bec94",
+      "narHash": "sha256-t/N/Asr0ymhncD+VY3QyqHBCtMjKvLiN2APuHj1Ax/g=",
+      "storePath": "/nix/store/y4d7lwv5dfxdhn2ahvwkybivhwgm23m7-source"
     },
     "bidama-tsukiawase": {
       "url": "github:pleme-io/bidama-tsukiawase",
