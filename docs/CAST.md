@@ -2,7 +2,7 @@
 
 Status: a program over several files, with enums, options, results, tuples,
 methods, failures, parts of lists and types that take others, casts today.
-41 of the 140 files of Blood's benchmarks do. What keeps the rest out is mostly
+51 of the 140 files of Blood's benchmarks do. What keeps the rest out is mostly
 Blood's own library: the steps below are the plan for it.
 
 ```mermaid
@@ -38,8 +38,9 @@ One part decides what Blood means, and two parts write it down.
 | ✅ 4 | the system layers a program is given, and the list words `clear`, `clone`, `is_empty` and `push_*` | a program that uses each prints what Blood's build prints |
 | ✅ 5 | failures as values: `fail`, `try`, `catch`, `fails`, `??` | a program of every kind of failure prints what Blood's build prints, on the VM and compiled |
 | ✅ 6 | a part of a list, `xs[a..b]`, with no copy; the clock; the arguments a program is given; tuples | `smhasher3-hash` prints what Blood's build prints, compiled |
-| ⏳ 7 | many lanes at once (`simd`), then files | `lz4` |
-| ⏳ 8 | `f32`, maps | `ray-tracer`, `order-book` |
+| ✅ 7 | files, `defer` and `errdefer`, and a loop that is a value | a program of each prints what Blood's build prints, compiled |
+| ⏳ 8 | many lanes at once (`simd`) | `lz4` |
+| ⏳ 9 | `f32`, maps | `ray-tracer`, `order-book` |
 
 ## Failures (step 5)
 
@@ -63,6 +64,18 @@ needed after `hagane`.
 | who owns that | `kuzushi`, so every language that casts to blue has it, and Go's slices are next |
 | a write through a part | Blood refuses it in the source, so no program that casts asks for one |
 | a part that is kept | becomes a list of its own, where it is kept |
+
+## Files and `defer` (step 7)
+
+| Blood | The form |
+|---|---|
+| `std.sys.Fs.read`, `open`, `read_at`, `write_all`, … | short functions written in Blood, over six words of `kiban`; what the system says becomes the library's own `IoError` |
+| `std.sys.Fs.write` | writes the file where it stands. ⚠️ Blood's writes a second file and renames it, so a crash in the middle leaves Blood's old file whole and not ours |
+| `read_text`, `exists` | ❌ refused by name |
+| `defer e` | `e` is written again at each way out: the end, `return`, `break`, `continue` and a failure, the last written first |
+| `errdefer e` | the same, on a failure only |
+| a `defer` that fails | its failure goes on, unless a failure is what is leaving |
+| a constant a function makes | a function that takes nothing, worked out at each reading |
 
 ## Rules
 

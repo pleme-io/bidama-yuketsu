@@ -130,6 +130,24 @@ ASKED = [
 ]
 
 @doc """
+OPENED: what a program may ask of a file, in the order it is written: the word, what it takes and what it answers.
+"""
+OPENED = [
+  ["yuketsu.opened", {word: "kiban/opened", takes: %i[str int], t: :int}],
+  ["yuketsu.opened_size", {word: "kiban/opened_size", takes: [:int], t: :int}],
+  [
+    "yuketsu.opened_bytes",
+    {word: "kiban/opened_bytes", takes: %i[int int int], t: {list: :byte}}
+  ],
+  ["yuketsu.opened_fault", {word: "kiban/opened_fault", takes: [], t: :int}],
+  [
+    "yuketsu.put_opened",
+    {word: "kiban/put_opened", takes: [:int, {list: :byte}], t: :int}
+  ],
+  ["yuketsu.closed", {word: "kiban/closed", takes: [:int], t: :int}]
+]
+
+@doc """
 LOADS: the numbers Blood reads straight out of bytes: how many bytes each is, and its kind.
 """
 LOADS = [["load_u32_le", [4, :u32]], ["load_u64_le", [8, :bits]]]
@@ -149,7 +167,16 @@ RESAID: library functions written for Blood's own memory (a buffer grown, then f
 RESAID = [
   %w[std.Vec.push_hex yuketsu.push_hex],
   %w[std.os.args yuketsu.args],
-  %w[std.sys.Env.arg yuketsu.argument]
+  %w[std.sys.Env.arg yuketsu.argument],
+  %w[std.sys.Fs.read yuketsu.file_read],
+  %w[std.sys.Fs.read_into yuketsu.file_read_into],
+  %w[std.sys.Fs.write yuketsu.file_write],
+  %w[std.sys.Fs.open yuketsu.file_open],
+  %w[std.sys.Fs.size yuketsu.file_size],
+  %w[std.sys.Fs.read_at yuketsu.file_read_at],
+  %w[std.sys.Fs.write_all yuketsu.file_write_all],
+  %w[std.sys.Fs.close yuketsu.file_close],
+  %w[std.sys.Fs.close_quiet yuketsu.file_close_quiet]
 ]
 
 SAID = unlines(
@@ -175,6 +202,60 @@ SAID = unlines(
     "}",
     "pub fn argument(i: u64) -> std.Option<str> {",
     "  if yuketsu.given(i) { .Some(yuketsu.said(i)) } else { .None }",
+    "}",
+    "fn sound(code: i64, path: str) -> i64 fails { std.sys.IoError } {",
+    "  if code < 0i64 { fail std.sys.io_of((0i64 - code).to_i32(), path) }",
+    "  code",
+    "}",
+    "fn all_of(f: i64, path: str) -> Vec<u8> fails { std.sys.IoError } {",
+    "  let size: i64 = yuketsu.sound(yuketsu.opened_size(f), path)?",
+    "  let out: Vec<u8> = yuketsu.opened_bytes(f, 0i64 - 1i64, size)",
+    "  let code: i64 = yuketsu.opened_fault()",
+    "  let more: u64 = 1u64",
+    "  while more > 0u64 && code == 0i64 {",
+    "    let next: Vec<u8> = yuketsu.opened_bytes(f, 0i64 - 1i64, 65536i64)",
+    "    code = yuketsu.opened_fault()",
+    "    more = next.len()",
+    "    if more > 0u64 { out.push_bytes(next) }",
+    "  }",
+    "  yuketsu.closed(f)",
+    "  yuketsu.sound(code, path)?",
+    "  out",
+    "}",
+    "pub fn file_read(path: str) -> Vec<u8> fails { std.sys.IoError } {",
+    "  let f: i64 = yuketsu.sound(yuketsu.opened(path, 0i64), path)?",
+    "  yuketsu.all_of(f, path)?",
+    "}",
+    "pub fn file_read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } {",
+    "  let found: Vec<u8> = yuketsu.file_read(path)?",
+    "  into.push_bytes(found)",
+    "}",
+    "pub fn file_write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {",
+    "  let f: i64 = yuketsu.sound(yuketsu.opened(path, 1i64), path)?",
+    "  let code: i64 = yuketsu.put_opened(f, bytes)",
+    "  yuketsu.closed(f)",
+    "  yuketsu.sound(code, path)?",
+    "}",
+    "pub fn file_open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {",
+    "  let way: i64 = match how { .Read => 0i64, .Truncate => 1i64, .Append => 2i64, _ => 9i64 }",
+    "  let f: i64 = yuketsu.sound(yuketsu.opened(path, way), path)?",
+    "  std.os.Fd { raw: f.to_i32() }",
+    "}",
+    "pub fn file_size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {",
+    "  yuketsu.sound(yuketsu.opened_size(fd.raw.to_i64()), \"\")?.to_u64()",
+    "}",
+    "pub fn file_read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {",
+    "  let found: Vec<u8> = yuketsu.opened_bytes(fd.raw.to_i64(), at.to_i64(), len.to_i64())",
+    "  yuketsu.sound(yuketsu.opened_fault(), \"\")?",
+    "  into.push_bytes(found)",
+    "  found.len()",
+    "}",
+    "pub fn file_write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {",
+    "  yuketsu.sound(yuketsu.put_opened(fd.raw.to_i64(), bytes), \"\")?",
+    "}",
+    "pub fn file_close_quiet(fd: std.os.Fd) { yuketsu.closed(fd.raw.to_i64()) }",
+    "pub fn file_close(fd: std.os.Fd) fails { std.sys.IoError } {",
+    "  yuketsu.sound(yuketsu.closed(fd.raw.to_i64()), \"\")?",
     "}"
   ]
 )
@@ -227,7 +308,11 @@ snake: a Blood type's name as blue writes a name.
 """
 def snake(name)
   plain_name = replace(
-    replace(replace(replace(name, ", ", "_"), "<", "_"), ">", ""),
+    replace(
+      replace(replace(replace(name, "()", "nothing"), ", ", "_"), "<", "_"),
+      ">",
+      ""
+    ),
     ".",
     "_"
   )
@@ -363,10 +448,7 @@ def kept_shape(key, short, item, t, c)
     name: free_name(
       snake(short),
       snake(key),
-      append(
-        map((g) -> {name: g}, c[:globals] or []),
-        map(second, cell_get(c.shapes))
-      )
+      append(map((g) -> {name: g}, c[:globals] or []), names_taken(c))
     )
   }
   cell_put(c.shapes, cons([key, shape], cell_get(c.shapes)))
@@ -509,11 +591,19 @@ free_name: the short name, or the long one where another already has it.
     free_name("pair", "lib_pair", [{name: "pair"}]) #=> "lib_pair"
 """
 def free_name(short, long, taken)
-  if any?((x) -> x.name == short, taken)
-    long
+  held = map((x) -> x.name, taken)
+  if member?(short, held)
+    unspelled(long, 0, held)
   else
     short
   end
+end
+
+@doc """
+names_taken: what the types and the functions of the program are named so far. Blue keeps both in one place, and Blood does not.
+"""
+def names_taken(c)
+  append(map(second, cell_get(c.shapes)), map(second, cell_get(c.asked)))
 end
 
 @doc """
@@ -1110,6 +1200,37 @@ def as_text(v)
   end
 end
 
+@doc """
+shown: a value with parts as the text its type's own `show` writes, kept under a name; any other value is itself, with nothing left to do before it.
+"""
+def shown(v, env, c)
+  f = if map?(v.t) and key_of(v.t) != nil
+    yuketsu::utsusu::method_fn(c.o, type_told(v.t, c), "show")
+  end
+  if f.nil?
+    {**v, pre: []}
+  else
+    at = fresh_name(c, "shown")
+    done = called_own(
+      asked_for(
+        f,
+        [{k: :known, v: {**v, pre: []}}, {k: :mut, e: {k: :id, n: at}}],
+        [],
+        cons([at, {name: at, t: :str}], env),
+        nil,
+        c
+      ),
+      cons([at, {name: at, t: :str}], env),
+      c
+    )
+    {
+      pre: cons([sym("let"), sym(at), sym("Str"), {str: ""}], done.pre),
+      n: sym(at),
+      t: :str
+    }
+  end
+end
+
 def texted(parts, env, c)
   low_parts = in_turn(
     map(
@@ -1124,9 +1245,13 @@ def texted(parts, env, c)
     ),
     c
   )
-  nodes = map(as_text, low_parts)
+  said = map((p) -> shown(p, env, c), low_parts)
+  nodes = map(as_text, said)
   {
-    pre: flat_map(low_parts, (p) -> p.pre),
+    pre: append(
+      flat_map(low_parts, (p) -> p.pre),
+      flat_map(said, (p) -> p.pre)
+    ),
     n: if empty?(nodes)
       {str: ""}
     elsif length(nodes) == 1 and low_parts[0].t == :str
@@ -1421,6 +1546,11 @@ def low(e, env, want, c)
     )
   elsif k == :str and want == {list: :byte} and every?(string?, e.parts)
     plain(call("list", text_bytes(join(e.parts, ""))), want)
+  elsif k == :bytes
+    plain(
+      call("list", flat_map(e.bytes, yuketsu::utsusu::raw_bytes)),
+      {list: :byte}
+    )
   elsif k == :str
     texted(e.parts, env, c)
   elsif k == :id
@@ -1457,7 +1587,7 @@ def low(e, env, want, c)
       }
     end
   elsif k == :field
-    fielded(e, env, c)
+    fielded(e, env, want, c)
   elsif k == :char
     kind = if want != nil and member?(want, INTS)
       want
@@ -1724,19 +1854,57 @@ def const_of(path, c)
     d = get(yuketsu::utsusu::tables(c.o, :consts), full)
     inside = {**c, ns: d.ns, vars: {}}
     name = free_name(
-      d.name,
+      last(split(d.name, ".")),
       replace(full, ".", "_"),
       map(second, cell_get(c.consts))
     )
     kind = metal_at(d.type, name, inside)
     v = met(low(d.value, [], kind, inside), kind, name, inside)
-    if v.pre != []
-      unsteeled("the constant #{full}, which takes steps")
+    it = if v.pre != [] or worked_out?(v.n)
+      made_when_asked("the_#{downcase(name)}", kind, d, v)
+    else
+      {
+        name:,
+        kind:,
+        of: d,
+        node: sym("%root/#{name}"),
+        form: [sym("define"), sym("%root/#{name}"), v.n]
+      }
     end
-    it = {name:, kind:, of: d, form: [sym("define"), sym("%root/#{name}"), v.n]}
     cell_put(c.consts, append(cell_get(c.consts), [[full, it]]))
     it
   end
+end
+
+@doc """
+worked_out?: whether a constant's value is made by a function or a record of the program, so no table can hold it as it stands.
+
+    worked_out?([{sym: "list"}, 1, 2]) #=> false
+    worked_out?([{sym: "list"}, [{sym: "%root/row"}, 1]]) #=> true
+"""
+def worked_out?(n)
+  list?(n) and
+    not empty?(n) and
+    (
+      map?(n[0]) and starts_with?(to_s(n[0][:sym]), "%root/") or
+      any?(worked_out?, n)
+    )
+end
+
+@doc """
+made_when_asked: a constant that takes work, as a function that takes nothing: each reading works it out, and it is the same each time.
+"""
+def made_when_asked(name, kind, d, v)
+  {
+    name:,
+    kind:,
+    of: d,
+    node: [sym("%root/#{name}")],
+    steps: append(
+      [sym("steps"), sym("%root/#{name}"), [], blue_type(kind)],
+      append(v.pre, [[sym("return"), v.n]])
+    )
+  }
 end
 
 def named(n, env, c)
@@ -1749,17 +1917,17 @@ def named(n, env, c)
   elsif own != nil
     plain(sym(own.name), own.t)
   elsif held != nil
-    plain(sym("%root/#{held.name}"), held.kind)
+    plain(held.node, held.kind)
   else
     unsteeled("the name #{n}")
   end
 end
 
-def fielded(e, env, c)
+def fielded(e, env, want, c)
   path = path_name(e)
   far = path != nil and local(env, root_of(e)).nil?
   way = if far
-    way_at(e, nil, c)
+    way_at(e, want, c)
   end
   held = if far and way.nil?
     const_of(path, c)
@@ -1767,13 +1935,34 @@ def fielded(e, env, c)
   if way != nil and way.at != nil
     built(way, [], env, c)
   elsif held != nil
-    plain(sym("%root/#{held.name}"), held.kind)
+    plain(held.node, held.kind)
   else
     fielded_of(low(e.o, env, nil, c), e, c)
   end
 end
 
 def fielded_of(o, e, c)
+  if e.n == "len" and member?(o.t, %i[bytes str])
+    {
+      pre: o.pre,
+      n: call(
+        "count",
+        [
+          if o.t == :str
+            call("text_bytes", [o.n])
+          else
+            o.n
+          end
+        ]
+      ),
+      t: :whole
+    }
+  else
+    part_read(o, e, c)
+  end
+end
+
+def part_read(o, e, c)
   if map?(o.t) and o.t[:list] != nil and e.n == "len"
     {pre: o.pre, n: call("count", [o.n]), t: :whole}
   elsif not map?(o.t) or o.t[:rec].nil?
@@ -1884,7 +2073,13 @@ chosen: an expression whose answer goes to sink: a choice takes the sink into ea
 """
 def chosen(e, env, sink, c)
   k = e.k
-  if k == :block
+  if member?(k, %i[for loop])
+    if valued?(e, sink)
+      loop_valued(e, env, sink, c)
+    else
+      statement(e, env, c).steps
+    end
+  elsif k == :block
     block(e.body, env, sink, c)
   elsif k == :paren
     chosen(e.e, env, sink, c)
@@ -2177,10 +2372,7 @@ def fits(p, n, t, c)
     end
     {conds: append(from or [], to or []), binds: []}
   elsif k == :id and const_of(p.n, c) != nil
-    {
-      conds: [call("equal?", [n, sym("%root/#{const_of(p.n, c).name}")])],
-      binds: []
-    }
+    {conds: [call("equal?", [n, const_of(p.n, c).node])], binds: []}
   elsif k == :id and read_as(p, t, c).k != :id
     fits(read_as(p, t, c), n, t, c)
   elsif k == :id
@@ -2281,6 +2473,8 @@ def called(e, env, want, c)
       n: sym(at),
       t: :whole
     }
+  elsif pair_value(path, OPENED) != nil
+    of_file(pair_value(path, OPENED), e.args, env, c)
   elsif asked_word != nil
     args = in_turn(map((a) -> as_whole(low(a, env, :whole, c)), e.args), c)
     {
@@ -2325,7 +2519,20 @@ def called(e, env, want, c)
     else
       {**args[0], n: call("kiban/room", [args[0].n]), t: {list: t}}
     end
-  elsif path == "std.bytes.Bytes.with_capacity"
+  elsif member?(path, %w[std.bytes.Bytes.from_vec std.bytes.Bytes.into_vec])
+    given = low(first(e.args), env, nil, c)
+    if not listed?(given.t) and given.t != :bytes
+      unsteeled("#{path} of what is no list")
+    end
+    {
+      **given,
+      t: if path == "std.bytes.Bytes.from_vec"
+        :bytes
+      else
+        {list: :byte}
+      end
+    }
+  elsif member?(path, %w[std.bytes.Bytes.new std.bytes.Bytes.with_capacity])
     plain([sym("list")], :bytes)
   elsif path == "std.sys.Stdio.write_out"
     v = low(first(e.args), env, nil, c)
@@ -2337,7 +2544,12 @@ def called(e, env, want, c)
     {pre: append(v.pre, [[sym("act"), call(word, [v.n])]]), n: 0, t: :unit}
   elsif member?(path, %w[std.text.push_u64 std.text.push_i64])
     grown(first(e.args).e, second(e.args), env, c)
-  elsif path != nil and member?(path, ["std.f64.sqrt"])
+  elsif path == "std.f64.from_bits"
+    v = low(first(e.args), env, :bits, c)
+    {**v, n: call("tsugiki/haba/of_bits", [v.n]), t: :float}
+  elsif path != nil and
+      starts_with?(path, "std.f64.") and
+      (turned_to(e.f.n) != nil or member?(e.f.n, %w[abs sqrt to_bits]))
     method(
       {**e, f: {k: :field, o: first(e.args), n: e.f.n}, args: rest(e.args)},
       env,
@@ -2412,10 +2624,25 @@ def worded(word, args, types, env, want, c)
 end
 
 @doc """
+BUILT_FOR: the system a cast program is built for, as Blood names it, and its number there.
+"""
+BUILT_FOR = ["Linux", 0]
+
+@doc """
 machine: a word Blood leaves to the machine, as the word that answers the same here.
 """
 def machine(d, args, env, c)
   word = d.body.name
+  if word == "target_os_enum"
+    low({k: :variant, n: BUILT_FOR[0]}, env, metal(d.ret, c), c)
+  elsif word == "target_os"
+    plain(BUILT_FOR[1], :byte)
+  else
+    machined(d, word, args, env, c)
+  end
+end
+
+def machined(d, word, args, env, c)
   load = pair_value(word, LOADS)
   bits = pair_value(word, TOLD)
   kinds = map((p) -> metal(p.type, c), d.params)
@@ -2698,7 +2925,7 @@ def cast_once(full, d, vars, c)
       **d,
       was: d.name,
       key:,
-      name: free_name(short, long, map(second, cell_get(c.asked))),
+      name: free_name(short, long, names_taken(c)),
       vars:
     }
     cell_put(c.asked, append(cell_get(c.asked), [[key, f]]))
@@ -2757,6 +2984,32 @@ def value_place(f, c)
   else
     "#{f.name}#"
   end
+end
+
+@doc """
+of_file: a question to a file, or a change to it, worked out where it stands and its answer kept under a name.
+"""
+def of_file(word, args, env, c)
+  parts = in_turn(
+    map((i) -> low(args[i], env, word.takes[i], c), range(length(args))),
+    c
+  )
+  at = fresh_name(c, "file")
+  {
+    pre: append(
+      flat_map(parts, (a) -> a.pre),
+      [
+        [
+          sym("let"),
+          sym(at),
+          blue_type(word.t),
+          call(word.word, map((a) -> a.n, parts))
+        ]
+      ]
+    ),
+    n: sym(at),
+    t: word.t
+  }
 end
 
 @doc """
@@ -2849,6 +3102,21 @@ def grown(place, e, env, c)
     n: 0,
     t: :unit
   }
+end
+
+@doc """
+of_size: a number's type by how many bits it has, where Blood lets the machine say.
+
+    map(of_size, %w[usize isize u8]) #=> ["u64", "i64", "u8"]
+"""
+def of_size(name)
+  if name == "usize"
+    "u64"
+  elsif name == "isize"
+    "i64"
+  else
+    name
+  end
 end
 
 def turned_to(m)
@@ -2956,11 +3224,26 @@ def method_of(e, env, want, c)
         o.t
       end
     }
-  elsif m == "to_i64" and o.t == :float
+  elsif m == "abs" and o.t == :float
+    bare = call(
+      "bit_and",
+      [call("tsugiki/haba/bits_of", [o.n]), 9_223_372_036_854_775_807]
+    )
+    {**o, n: call("tsugiki/haba/of_bits", [bare])}
+  elsif m == "to_bits" and o.t == :float
+    {**o, n: call("tsugiki/haba/bits_of", [o.n]), t: :bits}
+  elsif turned_to(m) != nil and o.t == :float
     {
       **o,
-      n: call("tsugiki/haba/converted", [{str: "f64"}, {str: "i64"}, o.n]),
-      t: :int
+      n: call(
+        "tsugiki/haba/converted",
+        [{str: "f64"}, {str: of_size(substring(m, 3, length(m)))}, o.n]
+      ),
+      t: if turned_to(m) == :whole
+        :bits
+      else
+        turned_to(m)
+      end
     }
   elsif m == "to_f64" and o.t != :bits and member?(o.t, INTS)
     {**o, n: call("*", [{flt: 1.0}, o.n]), t: :float, as: o.n}
@@ -2980,6 +3263,16 @@ def method_of(e, env, want, c)
       pre: both(
         both(o.pre, v.pre),
         changed(e.f.o, call("append", [o.n, call("list", [v.n])]), env, c)
+      ),
+      n: 0,
+      t: :unit
+    }
+  elsif member?(m, %w[push_i64 push_u64]) and o.t == :str
+    v = low(first(args), env, pair_value(m, PUSHED), c)
+    {
+      pre: both(
+        both(o.pre, v.pre),
+        changed(e.f.o, call("concat", [o.n, as_text(v)]), env, c)
       ),
       n: 0,
       t: :unit
@@ -3223,19 +3516,71 @@ def answered(f, name, v, c)
 end
 
 @doc """
+unwound: what the `defer`s in reach still owe, the last written first, on a way out to `stop` (:loop, :try, how many to leave waiting, or nil for the whole function). One of them that fails goes on its way, unless a failure is what is leaving, which is the one that counts; an `errdefer` is owed only then.
+"""
+def unwound(c, stop, fell)
+  waits = c[:waits] or []
+  if empty?(waits) or first(waits) == stop or length(waits) == stop
+    []
+  else
+    left = {**c, waits: rest(waits)}
+    now = first(waits)
+    own = if not map?(now) or not fell and now.always == false
+      []
+    elsif fell
+      chosen(now.e, now.env, NOWHERE, {**left, waits: [], catcher: (_f) -> []})
+    else
+      chosen(now.e, now.env, NOWHERE, left)
+    end
+    append(own, unwound(left, stop, fell))
+  end
+end
+
+@doc """
+owing: a sink that first pays what waits up to `stop`, its answer worked out before.
+"""
+def owing(sink, c, stop)
+  give = sink.give
+  {
+    **sink,
+    give: fn(n)
+      if sink.want.nil? or sink.want == :unit
+        append(unwound(c, stop, false), give(n))
+      else
+        x = fresh_name(c, "answer")
+        append(
+          cons(
+            [sym("let"), sym(x), blue_type(sink.want), n],
+            unwound(c, stop, false)
+          ),
+          give(sym(x))
+        )
+      end
+    end
+  }
+end
+
+def waiting(c, what)
+  {**c, waits: cons(what, c[:waits] or [])}
+end
+
+@doc """
 failed: a failure, from where it happens to what hears it: the nearest `catch` around it, or the function's own answer. fault is the value that failed.
 """
 def failed(fault, c)
   if c[:catcher] != nil
     catcher = c.catcher
-    catcher(fault)
+    append(unwound(c, :try, true), catcher(fault))
   elsif c[:me].nil?
     unsteeled("a failure outside a function")
   else
     cell_put(c.found, cons("#{c.me.key}!", cell_get(c.found)))
     if may_fail?(c.me, c)
       up = c.give_up
-      up(answered(c.me, key_of(fault.t), fault, c))
+      append(
+        unwound(c, nil, true),
+        up(answered(c.me, key_of(fault.t), fault, c))
+      )
     else
       []
     end
@@ -3388,7 +3733,7 @@ def heard(e, env, sink, c)
       [sym("leave"), sym(inside)]
     ]
   end
-  body = chosen(e.body, env, sink, {**c, catcher:})
+  body = chosen(e.body, env, sink, waiting({**c, catcher:}, :try))
   all = map(second, cell_get(kinds))
   if empty?(all)
     body
@@ -3599,12 +3944,26 @@ def statement(s, env, c)
   elsif k == :assert
     so = low(s.e, env, :bool, c)
     {steps: append(so.pre, [[sym("act"), call("kiban/sure", [so.n])]]), env:}
+  elsif k == :break and s[:e] != nil
+    if c[:leaving].nil?
+      unsteeled("a `break` with a value where nothing takes it")
+    end
+    {
+      steps: append(
+        chosen(s.e, env, c.leaving, c),
+        append(unwound(c, :loop, false), [[sym("break")]])
+      ),
+      env:
+    }
   elsif member?(k, %i[break continue])
-    {steps: [[sym(to_s(k))]], env:}
+    {steps: append(unwound(c, :loop, false), [[sym(to_s(k))]]), env:}
   elsif k == :while
     asked = asked_of(s.c, env, c)
     so = bound(asked.binds, env, c)
-    body = both(so.lets, block(s.body.body, so.env, NOWHERE, c))
+    body = both(
+      so.lets,
+      block(s.body.body, so.env, NOWHERE, waiting({**c, leaving: nil}, :loop))
+    )
     {
       steps: if empty?(asked.pre)
         [looped(asked.n, [], body)]
@@ -3623,9 +3982,9 @@ def statement(s, env, c)
       env:
     }
   elsif k == :loop
-    {steps: [looped(sym("#t"), [], block(s.body.body, env, NOWHERE, c))], env:}
+    {steps: endless(s, env, {**c, leaving: nil}), env:}
   elsif k == :for
-    {steps: counted(s, env, c), env:}
+    {steps: counted(s, env, NOWHERE, c), env:}
   else
     {steps: chosen(s, env, NOWHERE, c), env:}
   end
@@ -3701,10 +4060,65 @@ def placed_at(place, spots)
   end
 end
 
+def endless(s, env, c)
+  [looped(sym("#t"), [], block(s.body.body, env, NOWHERE, waiting(c, :loop)))]
+end
+
+@doc """
+loop_valued: a loop whose place takes its answer: what a `break` gives, or its `else`, waits under a name until the loop is over.
+"""
+def loop_valued(s, env, sink, c)
+  if sink.want.nil?
+    unsteeled("the value of a loop where nothing says its type")
+  end
+  give = sink.give
+  own = fresh_name(c, "left")
+  kept = {want: sink.want, give: (x) -> [[sym("set"), sym(own), x]]}
+  ty = blue_type(sink.want)
+  turns = if s.k == :loop
+    endless(s, env, {**c, leaving: kept})
+  else
+    counted(s, env, kept, c)
+  end
+  append(
+    cons(
+      [sym("let"), sym(own), ty, nothing_of(ty, cell_get(c.records))],
+      turns
+    ),
+    give(sym(own))
+  )
+end
+
+def valued?(s, sink)
+  s.k == :loop and sink.want != :unit and gives?(s.body.body) or
+    s.k == :for and sink.want != :unit and s[:other] != nil
+end
+
+@doc """
+gives?: whether a loop's own `break` gives a value; one of a loop inside it is that loop's.
+
+    gives?([{k: :break, e: {k: :num, s: "1"}}]) #=> true
+    gives?([{k: :loop, body: {k: :block, body: [{k: :break, e: {k: :num, s: "1"}}]}}]) #=> false
+"""
+def gives?(x)
+  if list?(x)
+    any?(gives?, x)
+  elsif map?(x)
+    if member?(x[:k], %i[closure for loop while])
+      false
+    else
+      x[:k] == :break and x[:e] != nil or
+        any?((kv) -> gives?(second(kv)), map_entries(x))
+    end
+  else
+    false
+  end
+end
+
 @doc """
 counted: a `for` as a counter that goes up: over numbers, or over where the items of a list stand. A turn that leaves early keeps the counter below its end, so an `else` is taken where the end was reached.
 """
-def counted(s, env, c)
+def counted(s, env, sink, c)
   if s[:edits] == true
     unsteeled("a `for` that changes its items")
   end
@@ -3717,10 +4131,26 @@ def counted(s, env, c)
   turns = looped(
     walk.asked,
     [[sym("set"), at, call("+", [at, 1])]],
-    append(walk.lets, block(s.body.body, walk.env, NOWHERE, c))
+    append(
+      walk.lets,
+      block(
+        s.body.body,
+        walk.env,
+        NOWHERE,
+        waiting(
+          {
+            **c,
+            leaving: if sink.want != :unit
+              sink
+            end
+          },
+          :loop
+        )
+      )
+    )
   )
   after = if s[:other] != nil
-    [choice(walk.asked, [], block(s.other.body, env, NOWHERE, c))]
+    [choice(walk.asked, [], block(s.other.body, env, sink, c))]
   else
     []
   end
@@ -3815,7 +4245,11 @@ end
 returned: the answer of the function, with what its `mut` names hold now beside it.
 """
 def returned(e, env, c)
-  give = c.give
+  give = if not any?(map?, c[:waits] or [])
+    c.give
+  else
+    owing({want: value_kind(c.me, c), give: c.give}, c, nil).give
+  end
   if e.nil?
     give(0)
   else
@@ -3833,7 +4267,19 @@ def block(stmts, env, sink, c)
     silent(sink)
   else
     s = first(stmts)
-    if empty?(rest(stmts)) and not member?(s.k, %i[for let loop set while])
+    if s.k == :defer
+      later = waiting(c, {e: s.e, env:, always: s.always})
+      block(
+        rest(stmts),
+        env,
+        owing(sink, later, length(c[:waits] or [])),
+        later
+      )
+    elsif empty?(rest(stmts)) and
+        (
+          not member?(s.k, %i[assert for let loop set while]) or
+          valued?(s, sink)
+        )
       noted(c, () -> chosen(s, env, sink, c), [])
     else
       now = noted(
@@ -3936,7 +4382,8 @@ def procedure(f, c0)
     catcher: nil,
     again: nil,
     used: cell(map((p) -> own_name(p.name), f.params)),
-    touched: distinct(touched(f.body))
+    touched: distinct(touched(f.body)),
+    waits: []
   }
   append(
     [
@@ -4184,10 +4631,12 @@ def forms_with(c, runs, done)
     (kv) -> tuple_form(fun_name(second(kv).name), outs_named(second(kv), c)),
     filter((kv) -> length(outs_of(second(kv), c)) > 1, asked)
   )
-  consts = map(
-    (kv) -> second(kv).form,
+  held = map(
+    second,
     in_file_order(c, cell_get(c.consts), (kv) -> second(kv).of)
   )
+  consts = map((it) -> it.form, filter((it) -> it[:form] != nil, held))
+  asked_ones = map((it) -> it.steps, filter((it) -> it[:steps] != nil, held))
   run = if runs
     [call("kiban/leave", [[sym(fun_name("main"))]])]
   else
@@ -4200,7 +4649,7 @@ def forms_with(c, runs, done)
       append(
         consts,
         unstepped(
-          map((kv) -> pair_value(first(kv), done), asked),
+          append(asked_ones, map((kv) -> pair_value(first(kv), done), asked)),
           append(records, given)
         )
       ),
@@ -4300,6 +4749,11 @@ def said_by(body)
   cast(join_lines(["namespace a", "", body]))
 end
 
+def before?(text, one, other)
+  parts = split(text, one)
+  count(parts) > 1 and contains?(last(parts), other)
+end
+
 def told_why(body)
   said_by(body)
   "nothing was refused"
@@ -4397,6 +4851,202 @@ test "nothing, written as a value, is a value of a choice"
     )
   )
   assert contains?(out, "def f(n: Int) -> Int")
+end
+
+test "what waits to be done is done last first, on a return, a break and a failure, and an answer is worked out before it"
+  out = said_by(
+    join_lines(
+      [
+        "struct Bad { at: u64 }",
+        "fn step(n: u64) -> u64 fails { Bad } { if n == 3u64 { fail Bad { at: n } } n }",
+        "fn walk(n: u64, mut log: Vec<u64>) -> u64 fails { Bad } {",
+        "  defer log.push(501u64)",
+        "  errdefer log.push(502u64)",
+        "  let a = step(n)?",
+        "  for i in 0u64..3u64 { defer log.push(503u64) if i == a { break } }",
+        "  log.len()",
+        "}"
+      ]
+    )
+  )
+  assert count(split(out, "[502]")) == 2
+  assert count(split(out, "[501]")) == 3
+  assert count(split(out, "[503]")) == 3
+  assert contains?(out, "answer")
+end
+
+test "an answer is worked out before what waits changes what it reads"
+  out = said_by(
+    join_lines(
+      [
+        "fn f(mut log: Vec<u64>) -> u64 {",
+        "  defer log.push(501u64)",
+        "  log.len()",
+        "}"
+      ]
+    )
+  )
+  assert before?(out, "= count(log)", "501")
+end
+
+test "a loop gives what its break says, or its else"
+  out = said_by(
+    join_lines(
+      [
+        "fn big(xs: Vec<u64>, least: u64) -> u64 {",
+        "  for x in xs { if x > least { break x } } else { 77u64 }",
+        "}",
+        "fn doubled(n: u64) -> u64 { let i = 1u64 loop { i = i * 2u64 if i > n { break 88u64 } } }"
+      ]
+    )
+  )
+  assert contains?(out, "77")
+  assert contains?(out, "88")
+end
+
+test "a break with a value nothing takes is refused"
+  out = said_by(join_lines(["fn f(n: u64) { while n > 0u64 { break } }"]))
+  assert contains?(out, "def f(n: Int)")
+  assert told_why("fn f(n: u64) { loop { break 5u64 } }") ==
+    "a `break` with a value where nothing takes it"
+end
+
+test "a text's own field says how many bytes it has"
+  out = said_by(join_lines(["fn f(s: str) -> u64 { s.len }"]))
+  assert contains?(out, "count(text_bytes(s))")
+end
+
+test "a type and a function of one name are two names"
+  out = said_by(
+    join_lines(
+      [
+        "struct IoKind { a: u64, b: u64 }",
+        "fn made(n: u64) -> u64 { let k = a.io_kind(n) k.a }",
+        "fn io_kind(n: u64) -> IoKind { IoKind { a: n, b: n } }"
+      ]
+    )
+  )
+  assert count(split(out, "record io_kind(")) == 1 or
+    count(split(out, "def io_kind(")) == 1
+end
+
+test "a constant a function makes is asked for, and one that is numbers is a table"
+  out = said_by(
+    join_lines(
+      [
+        "const KEPT: [u64; 2] = [3u64, 4u64]",
+        "const MADE: u64 = a.twice(21u64)",
+        "fn twice(n: u64) -> u64 { n + n }",
+        "fn f(i: u64) -> u64 { KEPT[i] + MADE }"
+      ]
+    )
+  )
+  assert contains?(out, "KEPT = [3, 4]")
+  assert contains?(out, "def the_made() -> Int")
+  assert not contains?(out, "MADE =")
+end
+
+test "an empty option written with its type's name is the one its place wants"
+  out = said_by(
+    join_lines(
+      [
+        "enum Option<T> { None, Some { value: T } }",
+        "fn f(n: u64) -> Option<u64> { if n == 4u64 { Option.Some { value: n } } else { Option.None } }"
+      ]
+    )
+  )
+  assert contains?(out, "def f(n: Int)")
+end
+
+test "a value with parts is written as its type's own show says"
+  near = items(
+    join_lines(
+      [
+        "namespace a",
+        "struct P { at: u64 }",
+        "impl std.Show for P { fn show(x: Self, mut s: str) { s.push(\"<${x.at}>\") } }",
+        "fn f(p: P) -> str { \"is $p.\" }"
+      ]
+    )
+  )
+  out = cast_from(near, (_k) -> [])
+  assert contains?(out, "shown")
+  assert contains?(out, "<")
+end
+
+test "a file is asked for its bytes, and a read that fails is heard"
+  near = items(
+    join_lines(
+      [
+        "namespace a",
+        "fn size_of(path: str) -> u64 {",
+        "  let b: Vec<u8> = try { std.sys.Fs.read(path)? } catch { _ => return 999u64 }",
+        "  b.len()",
+        "}"
+      ]
+    )
+  )
+  far = items(
+    join_lines(
+      [
+        "namespace std.sys",
+        "pub struct IoError { code: i32 }",
+        "pub fn io_of(code: i32, path: str) -> std.sys.IoError { std.sys.IoError { code } }"
+      ]
+    )
+  )
+  out = cast_from(append(near, far), (_k) -> [])
+  assert contains?(out, "opened_bytes(")
+  assert contains?(out, "999")
+  assert count(split(out, "opened_fault")) == 4
+end
+
+test "two functions that shorten to one name are two names"
+  near = items(
+    join_lines(
+      [
+        "namespace a",
+        "struct P { x: u64 }",
+        "fn same<T>(move v: T) -> T { v }",
+        "fn f(n: u64) -> u64 { let p = a.same(P { x: n }) let q = a.same(two.P { y: n }) p.x + q.y }"
+      ]
+    )
+  )
+  far = items(join_lines(["namespace two", "pub struct P { y: u64 }"]))
+  out = cast_from(append(near, far), (_k) -> [])
+  assert count(split(out, "def same_p(")) == 2
+  assert count(split(out, join_lines(["", "def "]))) == 4
+end
+
+test "a float is cut to the number asked for, and its bits and its size are words of the machine"
+  out = said_by(
+    join_lines(
+      [
+        "fn a(x: f64) -> u32 { x.to_u32() }",
+        "fn b(x: f64) -> usize { std.f64.to_usize(x) }",
+        "fn c(x: f64) -> f64 { x.abs() }",
+        "fn d(x: f64) -> u64 { x.to_bits() }",
+        "fn e(n: u64) -> f64 { std.f64.from_bits(n) }"
+      ]
+    )
+  )
+  assert contains?(out, "converted(\"f64\", \"u32\", x)")
+  assert contains?(out, "converted(\"f64\", \"u64\", x)")
+  assert contains?(out, "of_bits(bit_and(bits_of(x), 9223372036854775807))")
+  assert contains?(out, join_lines(["", "bits_of(x)"]))
+  assert contains?(out, join_lines(["", "of_bits(n)"]))
+end
+
+test "bytes written as text are a list of them, one no letter spells too"
+  out = said_by("fn f() -> [u8] { b\"ab\\xff\" }")
+  assert contains?(out, "[97, 98, 255]")
+end
+
+test "an assert may be the last thing a function does"
+  assert contains?(
+    said_by("fn f(n: u64) { assert n > 3u64 }"),
+    join_lines(["sure((n > 3))", "0"])
+  )
 end
 
 test "a byte of a text is asked of its bytes"
