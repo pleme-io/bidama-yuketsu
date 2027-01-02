@@ -496,7 +496,7 @@ def snake(name)
 end
 
 @doc """
-metal: a Blood type as this level holds it: :whole (never below nothing), :bits (a u64 of any size), :int, a narrower number (ENDS), :float, :bool, :str, :bytes, :unit, {list: t}, {pick: KEY, name: n} or {rec: KEY, name: n}.
+metal: a Blood type as this level holds it: :whole (never below nothing), :bits (a u64 of any size), :int, a narrower number (ENDS), :float, :bool, :str, :bytes, :unit, {list: t}, {lanes: KIND, n: how many}, {pick: KEY, name: n} or {rec: KEY, name: n}.
 
     metal({n: "Vec", a: [{n: "u64", a: []}]}, started([], (_k) -> [], [])) #=> {list: :whole}
 """
@@ -518,6 +518,8 @@ def metal(written_type, c)
     :unit
   elsif t[:bytes] == true
     :bytes
+  elsif t.n == "simd"
+    {lanes: first(t.a).n, n: to_int(t.a[1].n)}
   elsif t.n == "Vec"
     {list: widened(metal(first(t.a), c), "[]", c)}
   else
@@ -813,6 +815,8 @@ def blue_type(t)
     [sym("List"), sym("Int")]
   elsif t[:list] != nil
     [sym("List"), blue_type(t.list)]
+  elsif lanes?(t)
+    sym("#{t.lanes}x#{t.n}")
   else
     sym("%root/#{t.name}")
   end
@@ -1203,15 +1207,25 @@ def low_bin(e, env, want, c)
     asked = if compared.nil?
       want
     end
-    t = kind_of(e.l, env, c) or kind_of(e.r, env, c) or asked
-    sides = in_turn([low(e.l, env, t, c), low(e.r, env, t, c)], c)
+    first_kind = kind_of(e.l, env, c)
+    other = if first_kind.nil? or lanes?(first_kind)
+      kind_of(e.r, env, c)
+    end
+    t = first_kind or other or asked
+    sides = in_turn(
+      [
+        low(e.l, env, beside(first_kind, t), c),
+        low(e.r, env, beside(other, t), c)
+      ],
+      c
+    )
     l = sides[0]
     r = sides[1]
     pre = both(l.pre, r.pre)
-    if compared != nil
-      {pre:, n: weighed(compared, l, r), t: :bool}
+    if lanes?(l.t) or lanes?(r.t) or compared.nil?
+      {**worked(e.op, l, r, c), pre:}
     else
-      {**worked(e.op, l, r), pre:}
+      {pre:, n: weighed(compared, l, r), t: :bool}
     end
   end
 end
@@ -1323,10 +1337,17 @@ def unsigned(op, l, r)
   )
 end
 
-def worked(op, l, r)
+def worked(op, l, r, c)
   bits = pair_value(op, BITS)
   any = l.t == :bits or r.t == :bits
-  if bits != nil
+  turning = if c[:wraps] == true
+    pair_value(op, TURNING)
+  end
+  if lanes?(l.t) or lanes?(r.t)
+    side_by_side(op, l, r, c)
+  elsif turning != nil and member?(l.t, INTS)
+    wrapped(turning, l, r)
+  elsif bits != nil
     plain(
       call(bits, [l.n, r.n]),
       if op == "&" and any and (l.t == :whole or r.t == :whole)
@@ -1360,6 +1381,139 @@ def worked(op, l, r)
   else
     unsteeled("the operator #{op}")
   end
+end
+
+@doc """
+TURNING: what a function marked `@overflow(wrap)` means by each of these: what does not fit comes round again.
+"""
+TURNING = [
+  %w[+ tsugiki/haba/wrap_add],
+  %w[* tsugiki/haba/wrap_mul],
+  %w[- tsugiki/haba/wrap_sub]
+]
+
+@doc """
+wrapped: two whole numbers worked with by a word that drops what does not fit the size of the first.
+
+    wrapped("tsugiki/haba/wrap_add", {n: {sym: "a"}, t: :whole}, {n: 1, t: :whole}) #=> {pre: [], n: [{sym: "tsugiki/haba/wrap_add"}, {sym: "a"}, 1], t: :bits}
+"""
+def wrapped(word, l, r)
+  whole = call(word, [l.n, r.n])
+  plain(
+    if pair_value(l.t, SIZES)[0] == 64
+      whole
+    else
+      sized_call("fit", l.t, [whole])
+    end,
+    if l.t == :whole
+      :bits
+    else
+      l.t
+    end
+  )
+end
+
+@doc """
+COMPARES: the questions two bundles are asked lane by lane, each answered by a mark.
+"""
+COMPARES = %w[!= < <= == > >=]
+
+def lanes?(t)
+  map?(t) and t[:lanes] != nil
+end
+
+@doc """
+marks_of: the kind of the marks a question to a bundle is answered with.
+
+    marks_of({lanes: "u8", n: 16}) #=> {lanes: "bool", n: 16}
+"""
+def marks_of(t)
+  {lanes: "bool", n: t.n}
+end
+
+@doc """
+lane_kind: how one lane of a bundle is held by itself.
+
+    lane_kind({lanes: "u64", n: 2}) #=> :bits
+"""
+def lane_kind(t)
+  kind = pair_value(t.lanes, KINDS)
+  if t.lanes == "bool"
+    :bool
+  elsif kind == :whole
+    :bits
+  elsif kind.nil?
+    unsteeled("the type #{t.lanes}")
+  else
+    kind
+  end
+end
+
+@doc """
+beside: what a side of an operator is wanted as: a bundle where it is one, or the one number that stands for every lane.
+"""
+def beside(own, t)
+  if lanes?(t) and not lanes?(own)
+    lane_kind(t)
+  else
+    t
+  end
+end
+
+@doc """
+turned_over: every lane with its sign the other way. A float keeps the sign of its zero, so it is multiplied; a whole number is taken from nothing.
+
+    turned_over({n: {sym: "v"}, t: {lanes: "f64", n: 2}}, {}).n #=> [{sym: "tsugiki/taba/lanes"}, {str: "*"}, {str: "f64"}, {sym: "#f"}, {sym: "v"}, {flt: -1.0}]
+"""
+def turned_over(v, c)
+  kind = lane_kind(v.t)
+  if kind == :float
+    side_by_side("*", v, plain({flt: -1.0}, kind), c)
+  else
+    side_by_side("-", plain(0, kind), v, c)
+  end
+end
+
+def turns(c)
+  sym(
+    if c[:wraps] == true
+      "#t"
+    else
+      "#f"
+    end
+  )
+end
+
+@doc """
+side_by_side: an operator worked on every lane at once. One number on the right stands for every lane.
+"""
+def side_by_side(op, l, r, c)
+  t = if lanes?(l.t)
+    l.t
+  else
+    r.t
+  end
+  plain(
+    call(
+      "tsugiki/taba/lanes",
+      [
+        {str: op},
+        {str: t.lanes},
+        turns(c),
+        if lanes?(l.t)
+          l.n
+        else
+          call("tsugiki/taba/splat", [{str: t.lanes}, t.n, l.n])
+        end,
+        r.n
+      ]
+    ),
+    if member?(op, COMPARES)
+      marks_of(t)
+    else
+      t
+    end
+  )
 end
 
 @doc """
@@ -1768,8 +1922,17 @@ def low(e, env, want, c)
     low_bin(e, env, want, c)
   elsif k == :un
     v = low(e.e, env, want, c)
-    if e.op == "!"
+    if lanes?(v.t) and e.op == "-"
+      {**turned_over(v, c), pre: v.pre}
+    elsif lanes?(v.t)
+      {**v, n: call("tsugiki/taba/flipped", [{str: v.t.lanes}, v.n])}
+    elsif e.op == "!"
       {**v, n: call("not", [v.n])}
+    elsif e.op == "-" and
+        c[:wraps] == true and
+        not number?(v.n) and
+        member?(v.t, INTS)
+      {**wrapped("tsugiki/haba/wrap_sub", plain(0, v.t), v), pre: v.pre}
     elsif e.op == "-" and (v.t == :float or member?(v.t, SIGNED)) or
         e.op == "-" and number?(v.n)
       negated(v)
@@ -2016,7 +2179,7 @@ def negated(v)
   elsif integer?(v.n)
     -v.n
   else
-    call("-", [0, v.n])
+    within(call("-", [0, v.n]), v.t, :whole)
   end
   {
     **v,
@@ -2317,8 +2480,8 @@ def chosen(e, env, sink, c)
   elsif k == :provide
     map(
       fn(l)
-        if not member?(path_name(l), QUIET_LAYERS)
-          unsteeled("the layer #{path_name(l)}")
+        if not member?(layer_name(l), QUIET_LAYERS)
+          unsteeled("the layer #{layer_name(l)}")
         end
       end,
       e.layers
@@ -2339,6 +2502,8 @@ def chosen(e, env, sink, c)
     failed(c.again, c)
   elsif defaulting?(e)
     chosen(defaulted(e, env, c), env, sink, c)
+  elsif k == :call and path_name(e.f) == "std.tasks.par_for_chunks_mut"
+    block(in_turns(e), env, sink, c)
   elsif sink[:heard] != nil
     listened(e, env, sink, c)
   else
@@ -2863,6 +3028,9 @@ def machine(d, args, env, c)
     low({k: :variant, n: BUILT_FOR[0]}, env, metal(d.ret, c), c)
   elsif word == "target_os"
     plain(BUILT_FOR[1], :byte)
+  elsif starts_with?(word, "simd_") or
+      contains?(word, "rotate_") and lanes?(metal(first(d.params).type, c))
+    bundled(d, word, args, env, c)
   elsif pair_value(word, WRAPPED) != nil or
       member?(word, %w[rotate_left rotate_right])
     method_of(
@@ -2922,6 +3090,210 @@ def machined(d, word, args, env, c)
     }
   end
 end
+
+@doc """
+BUNDLED: Blood's words for many numbers in one register, each as the word of `tsugiki/taba` that means it, and what it is told before its arguments: the kind of lanes it answers (`:out`) or is given (`:in`), and how many (`:count`).
+"""
+BUNDLED = [
+  ["simd_alignr", ["slid", [:in]]],
+  ["simd_compress", ["packed", [:in]]],
+  ["simd_fma", ["summed_product", [:in]]],
+  ["simd_from_array", ["made", %i[out count]]],
+  ["simd_lane", ["lane_at", [:in]]],
+  ["simd_load", ["loaded", %i[out count]]],
+  ["simd_load_slice", ["part", %i[out count]]],
+  ["simd_madd", ["paired", [:out]]],
+  ["simd_movemask", ["marks_bits", []]],
+  ["simd_popcount", ["bits_set", [:in]]],
+  ["simd_reduce_add", ["total", [:in]]],
+  ["simd_sdot", ["dotted", [:out]]],
+  ["simd_select", ["chosen", [:out]]],
+  ["simd_splat", ["splat", %i[out count]]],
+  ["simd_swizzle", ["looked_up", []]],
+  ["simd_to_array", ["listed", [:in]]],
+  ["simd_udot", ["dotted", [:out]]],
+  ["simd_usdot", ["dotted", [:out]]],
+  ["simd_widen_i8", ["widened", %i[in out]]],
+  ["simd_widen_u8", ["widened", %i[in out]]]
+]
+
+@doc """
+STORED: the two that write a bundle into a list: as bytes, or as numbers of its own kind.
+"""
+STORED = [%w[simd_store stored], %w[simd_store_slice put_part]]
+
+@doc """
+bundled: a word on many numbers at once, as the shared word that means it.
+"""
+def bundled(d, word, args, env, c)
+  kinds = map((p) -> metal(p.type, c), d.params)
+  given = in_turn(
+    map(
+      fn(i)
+        if lent?(d.params[i])
+          plain(0, :unit)
+        else
+          v = low(args[i], env, kinds[i], c)
+          if kinds[i] == :whole and i > 0
+            as_whole(v)
+          else
+            v
+          end
+        end
+      end,
+      range(length(args))
+    ),
+    c
+  )
+  pre = flat_map(given, (v) -> v.pre)
+  nodes = map((v) -> v.n, given)
+  if pair_value(word, STORED) != nil
+    place = if args[1].k == :mut
+      args[1].e
+    else
+      args[1]
+    end
+    {
+      pre: append(
+        pre,
+        laid(
+          pair_value(word, STORED),
+          kinds[0],
+          place,
+          nodes[2],
+          nodes[0],
+          env,
+          c
+        )
+      ),
+      n: 0,
+      t: :unit
+    }
+  else
+    out = metal(d.ret, c)
+    {
+      pre:,
+      n: bundle_call(word, kinds[0], out, nodes),
+      t: if out == :whole
+        :bits
+      else
+        out
+      end
+    }
+  end
+end
+
+@doc """
+bundle_call: the shared word itself, told what it has to be told first.
+
+    bundle_call("simd_splat", :byte, {lanes: "u8", n: 16}, [7]) #=> [{sym: "tsugiki/taba/splat"}, {str: "u8"}, 16, 7]
+    bundle_call("rotate_right", {lanes: "u32", n: 4}, {lanes: "u32", n: 4}, [{sym: "v"}, 7]) #=> [{sym: "tsugiki/taba/turned_by"}, {str: "u32"}, {sym: "v"}, 25]
+"""
+def bundle_call(word, kind, out, nodes)
+  told = pair_value(word, BUNDLED)
+  lane = (t) -> {str: t.lanes}
+  if told != nil
+    call(
+      "tsugiki/taba/#{told[0]}",
+      append(
+        map(
+          fn(x)
+            if x == :out
+              lane(out)
+            elsif x == :in
+              lane(kind)
+            else
+              out.n
+            end
+          end,
+          told[1]
+        ),
+        nodes
+      )
+    )
+  elsif starts_with?(word, "simd_sat_")
+    call(
+      "tsugiki/taba/lanes",
+      append([{str: replace(word, "simd_", "")}, lane(kind), sym("#f")], nodes)
+    )
+  elsif member?(word, %w[rotate_left rotate_right])
+    wide = pair_value(pair_value(kind.lanes, KINDS), SIZES)[0]
+    by = nodes[1]
+    call(
+      "tsugiki/taba/turned_by",
+      [
+        lane(kind),
+        nodes[0],
+        if word == "rotate_left"
+          by
+        elsif integer?(by)
+          bit_and(wide - bit_and(by, wide - 1), wide - 1)
+        else
+          call("-", [wide, call("bit_and", [by, wide - 1])])
+        end
+      ]
+    )
+  else
+    unsteeled("the machine's word #{word}")
+  end
+end
+
+@doc """
+laid: a bundle written into a list where it stands. A part lent out is its own list, moved along, so the write is held to the part and lands in the list.
+"""
+def laid(word, kind, place, at, v, env, c)
+  loan = lending(place)
+  window = window_at(place, env)
+  if loan != nil
+    own = fresh_name(c, "lent")
+    held = lent_as(own, loan, env, c)
+    append(
+      held.steps,
+      laid(word, kind, {k: :id, n: own}, at, v, cons(held.line, env), c)
+    )
+  elsif window != nil
+    size = if word == "stored"
+      kind.n * floor(pair_value(lane_kind(kind), WIDTHS) / 8)
+    else
+      kind.n
+    end
+    cons(
+      [
+        sym("act"),
+        call("kiban/sure", [call("<=", [call("+", [at, size]), window.size])])
+      ],
+      laid(
+        word,
+        kind,
+        window.place,
+        if window.from == 0
+          at
+        else
+          call("+", [window.from, at])
+        end,
+        v,
+        env,
+        c
+      )
+    )
+  else
+    held = low(place, env, nil, c)
+    append(
+      held.pre,
+      changed(
+        place,
+        call("tsugiki/taba/#{word}", [{str: kind.lanes}, held.n, at, v]),
+        env,
+        c
+      )
+    )
+  end
+end
+
+@doc """
+WIDTHS: how many bits a lane of each kind takes.
+"""
+WIDTHS = append([[:float, 64]], map((x) -> [x[0], x[1][0]], SIZES))
 
 SPARED = %w[std.Vec.write_spare_u8 std.bytes.Bytes.write_spare]
 
@@ -3093,6 +3465,8 @@ def type_told(kind, c)
     {n: pair_value(kind, NAMED), a: []}
   elsif kind[:list] != nil
     {n: "Vec", a: [type_told(kind.list, c)]}
+  elsif lanes?(kind)
+    {n: "simd", a: [{n: kind.lanes, a: []}, {n: to_s(kind.n), a: []}]}
   else
     pair_value(key_of(kind), cell_get(c.shapes)).type
   end
@@ -3296,6 +3670,88 @@ def window_at(place, env)
   end
   if own != nil
     own[:window]
+  end
+end
+
+@doc """
+layer_name: the layer a program is given, whether or not it says which service the layer answers.
+
+    layer_name({k: :set, op: "=", l: {k: :id, n: "Tasks"}, r: {k: :id, n: "Pool"}}) #=> "Pool"
+"""
+def layer_name(l)
+  if l.k == :set
+    path_name(l.r)
+  else
+    path_name(l)
+  end
+end
+
+@doc """
+in_turns: the parts of a list handed one after another to a closure written here, as the statements that do it. Blood runs them side by side; no part touches another and the closure changes nothing else, so the answer is the same.
+"""
+def in_turns(e)
+  [xs, row, f] = e.args
+  place = if xs.k == :mut
+    xs.e
+  else
+    xs
+  end
+  if f.k != :closure or length(f.params) != 2 or leaves?(f.body)
+    unsteeled("parts for what is no closure written here, or that leaves early")
+  end
+  [at, part] = map((p) -> p.name, f.params)
+  said = items(
+    unlines(
+      [
+        "fn in_turns() {",
+        "  let par_row: u64 = par_given",
+        "  assert par_row > 0u64",
+        "  let par_all = par_place",
+        "  let par_size: u64 = par_all.len()",
+        "  let par_at: u64 = 0u64",
+        "  while par_at * par_row < par_size {",
+        "    let #{at}: u64 = par_at",
+        "    let #{part} = par_all.slice_mut(par_at * par_row, if par_size - par_at * par_row < par_row { par_size } else { (par_at + 1u64) * par_row })",
+        "    par_body",
+        "    par_at = par_at + 1u64",
+        "  }",
+        "}"
+      ]
+    )
+  )
+  lent = lending(place) != nil
+  steps = filter(
+    (x) -> lent or x.k != :let or x.pattern.n != "par_all",
+    first(said).body.body
+  )
+  filled_in(
+    steps,
+    append(
+      [["par_given", row], ["par_place", place], ["par_body", f.body]],
+      if lent
+        []
+      else
+        [["par_all", place]]
+      end
+    )
+  )
+end
+
+@doc """
+filled_in: a form with each name that stands for another form replaced by it.
+
+    filled_in([{k: :id, n: "x"}], [["x", {k: :num, s: "1"}]]) #=> [{k: :num, s: "1"}]
+"""
+def filled_in(e, forms)
+  if list?(e)
+    map((x) -> filled_in(x, forms), e)
+  elsif map?(e) and e[:k] == :id and pair_value(e.n, forms) != nil
+    pair_value(e.n, forms)
+  elsif map?(e)
+    kvs = map_entries(e)
+    zipmap(map(first, kvs), map((kv) -> filled_in(second(kv), forms), kvs))
+  else
+    e
   end
 end
 
@@ -3571,19 +4027,9 @@ def method_of(e, env, want, c)
     {**o, n: call("sqrt", [o.n])}
   elsif pair_value(m, WRAPPED) != nil and member?(o.t, INTS)
     sides = in_turn([o, low(first(args), env, o.t, c)], c)
-    whole = call(pair_value(m, WRAPPED), [sides[0].n, sides[1].n])
     {
-      pre: both(sides[0].pre, sides[1].pre),
-      n: if pair_value(o.t, SIZES)[0] == 64
-        whole
-      else
-        sized_call("fit", o.t, [whole])
-      end,
-      t: if o.t == :whole
-        :bits
-      else
-        o.t
-      end
+      **wrapped(pair_value(m, WRAPPED), sides[0], sides[1]),
+      pre: both(sides[0].pre, sides[1].pre)
     }
   elsif member?(m, %w[rotate_left rotate_right]) and
       member?(o.t, %i[bits byte u16 u32 whole])
@@ -4473,10 +4919,10 @@ def assigned(s, env, c)
     )
   else
     old = low(placed_at(s.l, map((x) -> {**x, pre: []}, spots)), env, nil, c)
-    v = low(s.r, env, old.t, c)
+    v = low(s.r, env, beside(kind_of(s.r, env, c), old.t), c)
     vs = in_turn(append(spots, [old, v]), c)
     op = substring(s.op, 0, length(s.op) - 1)
-    new = met(worked(op, vs[n], vs[n + 1]), old.t, at, c)
+    new = met(worked(op, vs[n], vs[n + 1], c), old.t, at, c)
     both(
       flat_map(vs, (x) -> x.pre),
       changed(placed_at(s.l, take(n, vs)), new.n, env, c)
@@ -4839,6 +5285,7 @@ def procedure(f, c0)
     again: nil,
     used: cell(map((p) -> own_name(p.name), f.params)),
     touched: distinct(touched(f.body)),
+    wraps: yuketsu::utsusu::wraps?(f),
     waits: []
   }
   append(
@@ -6580,5 +7027,198 @@ test "a pool of tasks may be named, and is nothing by itself"
   assert contains?(
     said_by("fn f() -> bool { provide { std.tasks.PoolTasks } { true } }"),
     "true"
+  )
+end
+
+test "parts of a list handed to a closure are changed one after another where they stand, the last one short"
+  text = said_by(
+    join_lines(
+      [
+        "fn f(mut xs: [u32], row: u64) {",
+        "  std.tasks.par_for_chunks_mut<u32>(mut xs, row, |i: u64, mut part: [u32]| -> () { part[i] = 7u32 })",
+        "}"
+      ]
+    )
+  )
+  assert contains?(text, "sure((par_row__s1 > 0))")
+  assert contains?(text, "if ((par_at * par_row) < par_size)")
+  assert contains?(text, "held__s3 = par_size")
+  assert contains?(text, "held__s3 = ((par_at + 1) * par_row)")
+  assert contains?(text, "update_at(xs, (part_from__s4 + i__s1), 7)")
+  assert contains?(text, "par_at__s8 = (par_at + 1)")
+end
+
+test "a closure that leaves early, or is not written there, is not handed parts"
+  early = "fn f(mut xs: [u32]) { std.tasks.par_for_chunks_mut<u32>(mut xs, 2u64, |i: u64, mut p: [u32]| -> () { return }) }"
+  named = "fn f(mut xs: [u32]) { std.tasks.par_for_chunks_mut<u32>(mut xs, 2u64, g) }"
+  assert contains?(told_why(early), "leaves early")
+  assert contains?(told_why(named), "no closure written here")
+end
+
+test "a layer may say which service it answers, and is known by its own name"
+  assert contains?(
+    said_by("fn f() -> bool { provide { std.tasks.Tasks = std.tasks.PoolTasks } { true } }"),
+    "true"
+  )
+  assert contains?(
+    told_why("fn f() -> bool { provide { std.tasks.Tasks = a.Odd } { true } }"),
+    "the layer a.Odd"
+  )
+end
+
+test "a function marked to wrap drops what does not fit, for each size, by every operator that can go past it"
+  text = said_by(
+    join_lines(
+      [
+        "@overflow(wrap) fn f(a: u8, b: i32, c: u64) -> u8 {",
+        "  let d: i32 = -b - 1i32",
+        "  let e: u64 = c * 3u64 + 1u64",
+        "  let n: u8 = a",
+        "  n += 7u8",
+        "  if d == 0i32 && e == 1u64 { n / 2u8 } else { n & 3u8 }",
+        "}",
+        "fn g(a: u8, b: i32) -> u8 { if -b == 1i32 { a + 1u8 } else { a } }"
+      ]
+    )
+  )
+  assert contains?(
+    text,
+    "fit(32, true, wrap_sub(fit(32, true, wrap_sub(0, b)), 1))"
+  )
+  assert contains?(text, "wrap_add(wrap_mul(c, 3), 1)")
+  assert contains?(text, "fit(8, false, wrap_add(n__s3, 7))")
+  assert contains?(text, "byte((a + 1))")
+  assert contains?(text, "fits((0 - b), -2147483648, 2147483647)")
+end
+
+@doc """
+WIDE: Blood's own declarations of some of its words for many numbers at once, as its library writes them.
+"""
+WIDE = [
+  "pub fn simd.u8x16.splat(x: u8) -> simd<u8, 16> = @intrinsic(\"simd_splat\");",
+  "pub fn simd.u8x16.load(bytes: [u8], at: u64) -> simd<u8, 16> = @intrinsic(\"simd_load\");",
+  "pub fn simd.u8x16.store(v: simd<u8, 16>, mut dst: [u8], at: u64) = @intrinsic(\"simd_store\");",
+  "pub fn simd.u8x16.sat_add(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> = @intrinsic(\"simd_sat_add\");",
+  "pub fn simd.boolx16.bitmask(m: simd<bool, 16>) -> u32 = @intrinsic(\"simd_movemask\");",
+  "pub fn simd.boolx2.bitmask(m: simd<bool, 2>) -> u64 = @intrinsic(\"simd_movemask\");",
+  "pub fn simd.u32x4.load_slice(xs: [u32], at: u64) -> simd<u32, 4> = @intrinsic(\"simd_load_slice\");",
+  "pub fn simd.u32x4.store_slice(v: simd<u32, 4>, mut dst: [u32], at: u64) = @intrinsic(\"simd_store_slice\");",
+  "pub fn simd.u32x4.rotate_left(v: simd<u32, 4>, n: u32) -> simd<u32, 4> = @intrinsic(\"rotate_left\");",
+  "pub fn simd.u32x4.rotate_right(v: simd<u32, 4>, n: u32) -> simd<u32, 4> = @intrinsic(\"rotate_right\");",
+  "pub fn simd.u64x2.lane(v: simd<u64, 2>, i: u64) -> u64 = @intrinsic(\"simd_lane\");",
+  "pub fn simd.u64x2.odd(v: simd<u64, 2>) -> u64 = @intrinsic(\"simd_odd\");",
+  "pub fn simd.f32x8.splat(x: f32) -> simd<f32, 8> = @intrinsic(\"simd_splat\");"
+]
+
+def said_wide(lines)
+  said_beside(join_lines(lines), join_lines(WIDE))
+end
+
+def said_no(lines)
+  said_wide(lines)
+rescue e
+  to_s(e)
+end
+
+test "many numbers at once are one value, worked on by one word, and a question to them is answered by marks"
+  text = said_wide(
+    [
+      "fn f(v: simd<u8, 16>, x: u8) -> u32 {",
+      "  let m = (v == std.simd.u8x16.splat(x)) | !(v < 3u8)",
+      "  std.simd.boolx16.bitmask(m & (v + 1u8 > ~v))",
+      "}",
+      "@overflow(wrap) fn g(v: simd<i32, 8>, w: simd<f64, 4>) -> simd<i32, 8> { let u = -w; if true { -v + (2i32 - v) } else { v } }"
+    ]
+  )
+  assert contains?(text, "def f(v: u8x16, x: Int) -> Int")
+  assert contains?(
+    text,
+    "lanes(\"==\", \"u8\", false, v, splat(\"u8\", 16, x))"
+  )
+  assert contains?(text, "flipped(\"bool\", lanes(\"<\", \"u8\", false, v, 3))")
+  assert contains?(
+    text,
+    "lanes(\">\", \"u8\", false, lanes(\"+\", \"u8\", false, v, 1), flipped(\"u8\", v))"
+  )
+  assert contains?(text, "lanes(\"*\", \"f64\", true, w, -1.0)")
+  assert contains?(text, "lanes(\"-\", \"i32\", true, splat(\"i32\", 8, 0), v)")
+  assert contains?(text, "lanes(\"-\", \"i32\", true, splat(\"i32\", 8, 2), v)")
+end
+
+test "a bundle worked on in place, turned and read keeps its own kind and size"
+  text = said_wide(
+    [
+      "fn f(mut a: simd<u32, 4>, b: simd<u8, 16>, n: u32) -> simd<u8, 16> {",
+      "  a ^= a >> 3u32",
+      "  a += 1u32",
+      "  a = std.simd.u32x4.rotate_right(a, 7u32)",
+      "  a = std.simd.u32x4.rotate_right(a, n)",
+      "  a = std.simd.u32x4.rotate_left(a, n)",
+      "  std.simd.u8x16.sat_add(b, b)",
+      "}",
+      "fn g(v: simd<u64, 2>, m: simd<bool, 2>) -> u64 { std.simd.u64x2.lane(v, 1u64) ^ std.simd.boolx2.bitmask(m) }"
+    ]
+  )
+  assert contains?(
+    text,
+    "lanes(\"^\", \"u32\", false, a, lanes(\">>\", \"u32\", false, a, 3))"
+  )
+  assert contains?(text, unlines([", 1)"]))
+  assert contains?(text, ", 25)")
+  assert contains?(text, "(32 - bit_and(n, 31))")
+  assert contains?(text, ", n)")
+  assert contains?(text, "lanes(\"sat_add\", \"u8\", false, b, b)")
+  assert contains?(text, "bit_xor(lane_at(\"u64\", v, 1), marks_bits(m))")
+end
+
+test "a bundle is told to a function that takes any type, one number beside it is of its kind, and its marks may fill a word"
+  text = said_wide(
+    [
+      "fn same<T>(x: T) -> T { x }",
+      "fn f(v: simd<f64, 4>, m: simd<bool, 2>, x: u64) -> bool {",
+      "  let w = same(v * 2)",
+      "  std.simd.boolx2.bitmask(m) < x",
+      "}"
+    ]
+  )
+  assert contains?(text, "lanes(\"*\", \"f64\", false, v, 2.0)")
+  assert contains?(text, "(x: f64x4) -> f64x4")
+  assert contains?(text, "below(marks_bits(m), x)")
+end
+
+test "a bundle is written into a list where it stands, and into a part lent out no further than the part"
+  text = said_wide(
+    [
+      "fn f(mut xs: [u8], v: simd<u8, 16>, at: u64) {",
+      "  std.simd.u8x16.store(v, mut xs, at)",
+      "}",
+      "fn g(mut xs: Vec<u32>, at: u64) {",
+      "  let v = std.simd.u32x4.load_slice(xs.view_of(), at)",
+      "  std.simd.u32x4.store_slice(v, mut xs.view_of_mut(), at)",
+      "  let part = xs.slice_mut(4u64, 12u64)",
+      "  std.simd.u32x4.store_slice(v, mut part, 2u64)",
+      "}",
+      "fn h(mut xs: Vec<u8>, v: simd<u8, 16>) {",
+      "  std.simd.u8x16.store(v, mut xs.slice_mut(8u64, 40u64), 1u64)",
+      "}"
+    ]
+  )
+  assert contains?(text, "stored(\"u8\", xs, at, v)")
+  assert contains?(text, "part(\"u32\", 4, xs, at)")
+  assert contains?(text, "sure(((at + 4) <= ")
+  assert contains?(text, "sure(((2 + 4) <= ")
+  assert contains?(text, "(part_from__s4 + 2)")
+  assert contains?(text, "sure(((1 + 16) <= ")
+  assert contains?(text, "put_part(\"u32\", ")
+end
+
+test "a word on many numbers that nothing here means is refused by its name, and so is a kind no lane has"
+  assert contains?(
+    said_no(["fn f(v: simd<u64, 2>) -> u64 { std.simd.u64x2.odd(v) }"]),
+    "the machine's word simd_odd"
+  )
+  assert contains?(
+    said_no(["fn f(v: simd<f32, 8>) -> simd<f32, 8> { v + 1.0f32 }"]),
+    "f32"
   )
 end

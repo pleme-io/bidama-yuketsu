@@ -2,7 +2,7 @@
 
 Status: a program over several files, with enums, options, results, tuples,
 methods, failures, parts of lists and types that take others, casts today.
-51 of the 140 files of Blood's benchmarks do. What keeps the rest out is mostly
+53 of the 140 files of Blood's benchmarks do. What keeps the rest out is mostly
 Blood's own library: the steps below are the plan for it.
 
 ```mermaid
@@ -40,7 +40,8 @@ One part decides what Blood means, and two parts write it down.
 | ✅ 6 | a part of a list, `xs[a..b]`, with no copy; the clock; the arguments a program is given; tuples | `smhasher3-hash` prints what Blood's build prints, compiled |
 | ✅ 7 | files, `defer` and `errdefer`, and a loop that is a value | a program of each prints what Blood's build prints, compiled |
 | ✅ 7a | a part lent to be changed (`slice_mut`), the raw words on a buffer, numbers packed into bytes, text made of bytes, `sort` of whole numbers | a program of each prints what Blood's build prints, on the VM and compiled |
-| ⏳ 8 | many lanes at once (`simd`) | `lz4` |
+| ✅ 7b | `@overflow(wrap)`, and the parts of a list handed one by one to a closure (`par_for_chunks_mut`) | a program of each prints what Blood's build prints, on the VM and compiled |
+| ⏳ 8 | many numbers in one register (`simd`): the type, its operators and its words cast | `lz4` |
 | ⏳ 9 | `f32`, maps | `ray-tracer`, `order-book` |
 
 ## Failures (step 5)
@@ -81,6 +82,30 @@ one are written again in plain Blood (`SAID`) and cast like any other function.
 | `std.bytes.to_str` | `text_reach`, which reads the bytes where they stand, then `text_of` |
 | `cap()` | ⚠️ the list's length, as Blood's own VM has it |
 | `sort` of structs or floats | ❌ refused: Blood's own algorithm reads addresses |
+
+## Many numbers at once (step 8)
+
+Blood's `simd<u8, 16>` is one value here too, and the processor works on all of
+it with one instruction.
+
+| Blood | The form |
+|---|---|
+| `simd<u8, 16>` | the type `u8x16`, held in one register when compiled |
+| `a + b`, `a < b`, `~a`, `v >> 3` | `taba::lanes`, told the kind; a question answers marks, `boolx16` |
+| `std.simd.u8x16.load`, `swizzle`, `bitmask`, … | one word of `tsugiki/taba` each (`BUNDLED`), shared by every language |
+| `store` into a part lent out | written into the list itself, and held to the part |
+| `in_range`, `to_ascii_lower`, `min`, … | Blood's own bodies, cast like any other function |
+| `f16`, `f32` lanes | ⚠️ the type casts; one number of it by itself is ❌ refused |
+
+## What does not fit
+
+| Blood | The form |
+|---|---|
+| `a + b` | held to its size; past it is a fault |
+| the same in a function marked `@overflow(wrap)` | `haba::wrap_add`: it comes round again |
+
+Until 2027-01-02 the cast did not read `@overflow(wrap)`, and such a function
+stopped with a fault where Blood's goes on.
 
 ## Floats
 
