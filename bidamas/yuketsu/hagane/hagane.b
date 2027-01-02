@@ -11,7 +11,7 @@ use("kuzushi/written", [:written])
 use("moji", [:substring])
 use("retsu", %i[first flat_map last rest])
 use("tsugiki/haba", [:number_bits])
-use("yuketsu/kumu", [:items])
+use("yuketsu/kumu", %i[capital? items])
 use("yuketsu/utsusu")
 
 @doc """
@@ -115,6 +115,11 @@ FALLING = [
     }
   ]
 ]
+
+@doc """
+FILLER: the one part of a type that has none, since a blue record has at least one.
+"""
+FILLER = {name: "filler", type: {n: "i64", a: []}, default: {k: :num, s: "0"}}
 
 @doc """
 ASKED: what a program may ask of its machine and is answered where it stands.
@@ -355,7 +360,14 @@ def kept_shape(key, short, item, t, c)
     **shaped(item, key),
     key:,
     type: t,
-    name: free_name(snake(short), snake(key), map(second, cell_get(c.shapes)))
+    name: free_name(
+      snake(short),
+      snake(key),
+      append(
+        map((g) -> {name: g}, c[:globals] or []),
+        map(second, cell_get(c.shapes))
+      )
+    )
   }
   cell_put(c.shapes, cons([key, shape], cell_get(c.shapes)))
   if shape[:picks].nil?
@@ -1162,6 +1174,14 @@ end
 tied: a tuple, held as a record of its parts p0, p1 and on. Its type is the one its place wants, or the one its parts have.
 """
 def tied(xs, env, want, c)
+  if empty?(xs)
+    plain(0, :unit)
+  else
+    tied_parts(xs, env, want, c)
+  end
+end
+
+def tied_parts(xs, env, want, c)
   asked = pair_value(key_of(want), cell_get(c.shapes))
   kind = if asked != nil and asked.type.n == "()"
     want
@@ -1781,20 +1801,24 @@ def known_way(e, want, c)
 end
 
 @doc """
-choice_type: the type a choice answers, told by its ways: each is worked out and thrown away. A number written bare takes the type of the ways beside it.
+choice_type: the type a choice answers, told by its ways: each is worked out and thrown away. A number written bare takes the type of the ways beside it. Where no way tells one, the refusal is the first a way met.
 """
 def choice_type(e, env, c)
   heard = cell([])
+  unheard = cell([])
   chosen(
     e,
     env,
-    {want: nil, give: (_n) -> [], heard:},
+    {want: nil, give: (_n) -> [], heard:, unheard:},
     {**c, used: cell(cell_get(c.used)), found: cell([])}
   )
   told = reverse(cell_get(heard))
   sure_of = find(told, (h) -> not h.bare) or first_or_nil(told)
   if sure_of.nil?
-    unsteeled("a choice whose type nothing says")
+    unsteeled(
+      first_or_nil(reverse(cell_get(unheard))) or
+        "a choice whose type nothing says"
+    )
   end
   sure_of.t
 end
@@ -1815,10 +1839,16 @@ def bare?(e)
 end
 
 def listened(e, env, sink, c)
-  t = low(e, env, nil, c).t rescue nil
+  t = low(e, env, nil, c).t
   if t != nil
     cell_put(sink.heard, cons({t:, bare: bare?(e)}, cell_get(sink.heard)))
   end
+  []
+rescue err
+  if err.kind != :unsteeled
+    raise(err)
+  end
+  cell_put(sink.unheard, cons(err.message, cell_get(sink.unheard)))
   []
 end
 
@@ -2094,6 +2124,22 @@ def armed(arms, v, env, sink, c)
 end
 
 @doc """
+read_as: a name alone in a pattern as what it names: a variant of the value's type, a type, or nothing yet, which is a name for the value. Only a capital opens one of the first two.
+"""
+def read_as(p, t, c)
+  shape = pair_value(key_of(t), cell_get(c.shapes))
+  if not capital?(p.n)
+    p
+  elsif shape != nil and any?((w) -> w.name == p.n, ways_of(shape))
+    {k: :variant, n: p.n}
+  elsif named_type(p.n, nil, p, c) != nil
+    {k: :make, of: p, fields: [{k: :rest}]}
+  else
+    p
+  end
+end
+
+@doc """
 fits: what a pattern asks of a value, and the names it gives to its parts.
 """
 def fits(p, n, t, c)
@@ -2135,6 +2181,8 @@ def fits(p, n, t, c)
       conds: [call("equal?", [n, sym("%root/#{const_of(p.n, c).name}")])],
       binds: []
     }
+  elsif k == :id and read_as(p, t, c).k != :id
+    fits(read_as(p, t, c), n, t, c)
   elsif k == :id
     {conds: [], binds: [[p.n, n, t]]}
   elsif k == :tuple
@@ -2869,7 +2917,7 @@ def method_of(e, env, want, c)
       m == "len" and o.t == :bytes
     {**o, n: call("count", [o.n]), t: :whole}
   elsif m == "len" and o.t == :str
-    {**o, n: call("length", [o.n]), t: :whole}
+    {**o, n: call("count", [call("text_bytes", [o.n])]), t: :whole}
   elsif m == "sqrt" and o.t == :float
     {**o, n: call("sqrt", [o.n])}
   elsif pair_value(m, WRAPPED) != nil and member?(o.t, INTS)
@@ -2966,6 +3014,41 @@ def method_of(e, env, want, c)
       ),
       n: 0,
       t: :unit
+    }
+  elsif m == "byte" and o.t == :str
+    i = as_whole(low(first(args), env, :whole, c))
+    sides = in_turn([o, i], c)
+    {
+      pre: both(sides[0].pre, sides[1].pre),
+      n: call("nth", [sides[1].n, call("text_bytes", [sides[0].n])]),
+      t: :byte
+    }
+  elsif m == "pop" and listed?(o.t)
+    size = call("count", [o.n])
+    last_at = call("-", [size, 1])
+    x = fresh_name(c, "popped")
+    {
+      pre: both(
+        both(
+          o.pre,
+          [
+            choice(
+              call("equal?", [size, 0]),
+              failed(fault_named("std.NotFound", c), c),
+              []
+            ),
+            [
+              sym("let"),
+              sym(x),
+              blue_type(o.t.list),
+              call("nth", [last_at, o.n])
+            ]
+          ]
+        ),
+        changed(e.f.o, call("retsu/slice", [o.n, 0, last_at]), env, c)
+      ),
+      n: sym(x),
+      t: o.t.list
     }
   elsif m == "reserve" and (listed?(o.t) or o.t == :bytes)
     spare = as_whole(low(first(args), env, :whole, c))
@@ -3271,6 +3354,8 @@ def fitting(p, kind, c)
     if way != nil and way.key == key_of(kind)
       p
     end
+  elsif p.k == :id and read_as(p, kind, c).k != :id
+    fitting(read_as(p, kind, c), kind, c)
   else
     p
   end
@@ -3355,6 +3440,21 @@ def heard(e, env, sink, c)
 end
 
 @doc """
+fault_named: a library's own failure, by its name. Its parts are not known here, so each is a number below nothing and the failure is `vague`: an arm that reads a part refuses.
+"""
+def fault_named(name, c)
+  kind = metal({n: name, a: []}, c)
+  way = way_whole(kind, c)
+  given = map(
+    fn(q)
+      [q.name, {k: :known, v: {pre: [], n: -1, t: part_kind(way.key, q, c)}}]
+    end,
+    way.parts
+  )
+  {pre: [], n: built(way, given, [], c).n, t: kind, vague: true}
+end
+
+@doc """
 fallen: a library word that answers a number below nothing for each failure, each sent on its way.
 """
 def fallen(word, e, env, c)
@@ -3363,24 +3463,10 @@ def fallen(word, e, env, c)
   sent = flat_map(
     word.faults,
     fn(p)
-      kind = metal({n: first(p), a: []}, c)
-      way = way_whole(kind, c)
-      given = map(
-        fn(q)
-          [
-            q.name,
-            {k: :known, v: {pre: [], n: -1, t: part_kind(way.key, q, c)}}
-          ]
-        end,
-        way.parts
-      )
       [
         choice(
           call("equal?", [sym(x), second(p)]),
-          failed(
-            {pre: [], n: built(way, given, [], c).n, t: kind, vague: true},
-            c
-          ),
+          failed(fault_named(first(p), c), c),
           []
         )
       ]
@@ -3878,7 +3964,13 @@ shaped: a struct or an enum as this level holds one. An enum whose variants carr
 """
 def shaped(item, key)
   if item.k == :struct
-    {fields: item.fields}
+    {
+      fields: if empty?(item.fields)
+        [FILLER]
+      else
+        item.fields
+      end
+    }
   else
     full = filter((v) -> length(v[:fields] or []) > 0, item.variants)
     bare = filter((v) -> length(v[:fields] or []) == 0, item.variants)
@@ -4142,10 +4234,66 @@ def cast(text)
 end
 
 @doc """
+told_apart: the forms with no record named as a local is. The tree keeps a record's name and a local's apart and blue source does not, so the record takes a name no one has.
+
+    told_apart([[{sym: "blue-record"}, {sym: "%root/p"}, {sym: "%root/p?"}, {kw: "a"}], {sym: "p"}]) #=> [[{sym: "blue-record"}, {sym: "%root/p_v1"}, {sym: "%root/p_v1?"}, {kw: "a"}], {sym: "p"}]
+"""
+def told_apart(forms)
+  taken = symbols_of(forms, {})
+  named = flat_map(
+    forms,
+    fn(f)
+      if list?(f) and first_or_nil(f) == sym("blue-record")
+        own = replace(f[1].sym, "%root/", "")
+        if get(taken, own) == true
+          free = find(
+            map((i) -> "#{own}_v#{i}", range(1, length(forms) + 2)),
+            (x) -> get(taken, x).nil? and get(taken, "its #{x}").nil?
+          )
+          [
+            ["%root/#{own}", "%root/#{free}"],
+            ["%root/#{own}?", "%root/#{free}?"]
+          ]
+        else
+          []
+        end
+      else
+        []
+      end
+    end
+  )
+  if empty?(named)
+    forms
+  else
+    renamed(forms, named)
+  end
+end
+
+def symbols_of(n, seen)
+  if list?(n)
+    reduce((so_far, x) -> symbols_of(x, so_far), seen, n)
+  elsif map?(n) and n[:sym] != nil
+    assoc(seen, replace(n.sym, "%root/", "its "), true)
+  else
+    seen
+  end
+end
+
+def renamed(n, named)
+  if list?(n)
+    map((x) -> renamed(x, named), n)
+  elsif map?(n) and n[:sym] != nil
+    sym(pair_value(n.sym, named) or n.sym)
+  else
+    n
+  end
+end
+
+@doc """
 cast_from: a parsed Blood file as blue source, with a finder that brings the other files its names lead to.
 """
 def cast_from(its, finder)
-  written(distinct(forms_of(its, finder)))
+  written(told_apart(distinct(forms_of(its, finder))))
 end
 
 def said_by(body)
@@ -4178,6 +4326,105 @@ test "a loop that changes its names is a definition that calls itself with the n
   assert contains?(out, "def sum(n: Int) -> Int")
   assert contains?(out, "def sum__loop_0(")
   assert contains?(out, "i < n")
+end
+
+test "the last item leaves its list, and an empty list fails by name"
+  out = said_by(
+    join_lines(
+      [
+        "fn last_of(mut xs: Vec<u64>) -> u64 {",
+        "  xs.pop() catch { std.NotFound { .. } => 7u64 }",
+        "}"
+      ]
+    )
+  )
+  assert contains?(out, "count(xs) == 0")
+  assert contains?(out, "xs[(count(xs) - 1)]")
+  assert contains?(out, "slice(xs, 0, (count(xs) - 1))")
+  assert contains?(out, "record not_found(filler: Int)")
+end
+
+test "a type's name alone in an arm is that failure and no other"
+  out = said_by(
+    join_lines(
+      [
+        "struct Near {}",
+        "struct Far {}",
+        "fn two(n: u64) -> u64 fails { Near, Far } {",
+        "  if n == 1u64 { fail Near {} }",
+        "  if n == 2u64 { fail Far {} }",
+        "  n",
+        "}",
+        "fn ask(n: u64) -> u64 {",
+        "  two(n) catch { Far => 200u64, Near => 100u64 }",
+        "}"
+      ]
+    )
+  )
+  assert contains?(out, "200")
+  assert contains?(out, "100")
+end
+
+test "a function keeps its name beside a record of the same"
+  out = said_by(
+    join_lines(
+      [
+        "struct TreeStats { a: u64, b: u64 }",
+        "fn tree_stats(n: u64) -> TreeStats {",
+        "  TreeStats { a: n, b: n }",
+        "}"
+      ]
+    )
+  )
+  assert contains?(out, "def tree_stats(n: Int) -> a_tree_stats")
+  assert contains?(out, "record a_tree_stats(a: Int, b: Int)")
+end
+
+test "a text is as long as its bytes, not its letters"
+  out = said_by("fn f(s: str) -> u64 { s.len() }")
+  assert contains?(out, "count(text_bytes(s))")
+end
+
+test "nothing, written as a value, is a value of a choice"
+  out = said_by(
+    join_lines(
+      [
+        "fn f(n: u64) -> u64 {",
+        "  let u = if n == 1u64 { () } else { () }",
+        "  n",
+        "}"
+      ]
+    )
+  )
+  assert contains?(out, "def f(n: Int) -> Int")
+end
+
+test "a byte of a text is asked of its bytes"
+  out = said_by("fn f(s: str, i: u64) -> u8 { s.byte(i + 1u64) }")
+  assert contains?(out, "text_bytes(s)[(i + 1)]")
+end
+
+test "a record a local is named as takes another name"
+  out = said_by(
+    join_lines(
+      [
+        "struct P { a: u64, b: u64 }",
+        "fn f(p: P) -> P {",
+        "  P { a: p.b, b: p.a }",
+        "}"
+      ]
+    )
+  )
+  assert contains?(out, "record p_v1(a: Int, b: Int)")
+  assert contains?(out, "def f(p: p_v1) -> p_v1")
+  assert contains?(out, "p_v1(p.b, p.a)")
+end
+
+test "a choice none of whose ways can be told is refused by what they lack"
+  assert contains?(
+    told_why("fn f(n: u64) -> u64 { let x = if n > 1u64 { nowhere(n) } else { nowhere(1u64) }; x }"),
+    "nowhere"
+  )
 end
 
 test "a list a function may change comes back, and the caller holds the new one"
