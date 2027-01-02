@@ -281,7 +281,13 @@ def told_parts(d, c)
         if t.nil?
           unsteeled("the type #{type_key(f.type)}")
         end
-        {name: f.name, type: t}
+        {
+          name: f.name,
+          type: t,
+          default: if f[:default] != nil
+            {k: :within, ns: c.ns, vars: c.vars, e: f.default}
+          end
+        }
       end,
       fields
     )
@@ -617,6 +623,72 @@ def both(a, b)
   append(a, b)
 end
 
+@doc """
+in_turn: values worked out one after another. One that a later one's steps may change, or come before, is kept as it was in a name of its own.
+
+    in_turn([{pre: [], n: 1, t: :int}, {pre: [[{sym: "act"}, 2]], n: 3, t: :int}], {used: cell([])}) #=> [{pre: [], n: 1, t: :int}, {pre: [[{sym: "act"}, 2]], n: 3, t: :int}]
+"""
+def in_turn(vs, c)
+  map(
+    fn(i)
+      v = vs[i]
+      later = flat_map(drop(i + 1, vs), (x) -> x.pre)
+      if empty?(later) or settled?(v, later)
+        v
+      else
+        own = fresh_name(c, "held")
+        {
+          pre: append(v.pre, [[sym("let"), sym(own), blue_type(v.t), v.n]]),
+          n: sym(own),
+          t: v.t
+        }
+      end
+    end,
+    range(length(vs))
+  )
+end
+
+@doc """
+settled?: whether a value is the same before these steps and after them: one written out, one with no answer, a name they never change, or any where they change nothing outside themselves.
+"""
+def settled?(v, steps)
+  changes = changed_by(steps)
+  if not list?(v.n)
+    not map?(v.n) or v.n[:sym].nil? or not member?(v.n.sym, changes)
+  else
+    v.t == :unit or v.t.nil? or empty?(changes)
+  end
+end
+
+@doc """
+changed_by: the names these steps give a new value and do not make themselves, and `act` where one of them does something outside the program.
+
+    changed_by([[{sym: "let"}, {sym: "a"}, {sym: "Int"}, 1], [{sym: "set"}, {sym: "a"}, 2], [{sym: "set"}, {sym: "b"}, 3]]) #=> ["b"]
+"""
+def changed_by(steps)
+  made_here = named_after(steps, ["let"])
+  filter((n) -> not member?(n, made_here), named_after(steps, %w[act put set]))
+end
+
+def named_after(x, heads)
+  if not list?(x) or empty?(x)
+    []
+  else
+    own = if length(x) > 1 and map?(first(x)) and member?(x[0][:sym], heads)
+      if x[0].sym == "act"
+        ["act"]
+      elsif map?(x[1]) and x[1][:sym] != nil
+        [x[1].sym]
+      else
+        ["act"]
+      end
+    else
+      []
+    end
+    append(own, flat_map(x, (y) -> named_after(y, heads)))
+  end
+end
+
 def arith(op, l, r, t)
   if t == :float
     if op == "%"
@@ -661,8 +733,9 @@ def low_bin(e, env, want, c)
       want
     end
     t = kind_of(e.l, env, c) or kind_of(e.r, env, c) or asked
-    l = low(e.l, env, t, c)
-    r = low(e.r, env, t, c)
+    sides = in_turn([low(e.l, env, t, c), low(e.r, env, t, c)], c)
+    l = sides[0]
+    r = sides[1]
     pre = both(l.pre, r.pre)
     if compared != nil
       {pre:, n: weighed(compared, l, r), t: :bool}
@@ -798,15 +871,18 @@ def as_text(v)
 end
 
 def texted(parts, env, c)
-  low_parts = map(
-    fn(p)
-      if string?(p)
-        plain({str: p}, :str)
-      else
-        low(p, env, nil, c)
-      end
-    end,
-    parts
+  low_parts = in_turn(
+    map(
+      fn(p)
+        if string?(p)
+          plain({str: p}, :str)
+        else
+          low(p, env, nil, c)
+        end
+      end,
+      parts
+    ),
+    c
   )
   nodes = map(as_text, low_parts)
   {
@@ -960,23 +1036,31 @@ end
 @doc """
 built: a value of the type and variant at way, from its parts by name.
 """
-def built(way, given, env, c)
-  low_parts = map(
+def built(way, told_ones, env, c)
+  left = filter(
+    (p) -> not any?((g) -> first(g) == p.name, told_ones),
+    way.parts
+  )
+  none = find(left, (p) -> p[:default].nil?)
+  if none != nil
+    unsteeled("a value of #{way.key} without its part #{none.name}")
+  end
+  given = append(told_ones, map((p) -> [p.name, p.default], left))
+  values = map(
     fn(g)
       part = find(way.parts, (x) -> x.name == first(g))
       if part.nil?
         unsteeled("the part #{first(g)} of #{way.key}")
       end
       t = part_kind(way.key, part, c)
-      [
-        slot_of(part),
-        met(low(second(g), env, t, c), t, ".#{way.key}.#{part.name}", c)
-      ]
+      met(low(second(g), env, t, c), t, ".#{way.key}.#{part.name}", c)
     end,
     given
   )
-  nodes = map((g) -> [first(g), second(g).n], low_parts)
-  pre = flat_map(low_parts, (g) -> second(g).pre)
+  held = in_turn(values, c)
+  slots = map((g) -> slot_of(find(way.parts, (x) -> x.name == first(g))), given)
+  nodes = map((i) -> [slots[i], held[i].n], range(length(given)))
+  pre = flat_map(held, (v) -> v.pre)
   if way.shape[:picks] != nil
     plain(way.at, way.kind)
   elsif way.shape[:ways] != nil
@@ -1033,6 +1117,10 @@ def low(e, env, want, c)
   k = e.k
   if k == :num
     number(e.s, want)
+  elsif k == :known
+    e.v
+  elsif k == :within
+    low(e.e, [], want, {**c, ns: e.ns, vars: e[:vars] or {}})
   elsif k == :paren
     low(e.e, env, want, c)
   elsif k == :bool
@@ -1073,13 +1161,17 @@ def low(e, env, want, c)
       end
       xs
     else
-      i = as_whole(low(e.i, env, :whole, c))
-      {pre: both(xs.pre, i.pre), n: call("nth", [i.n, xs.n]), t: xs.t.list}
+      at = in_turn([xs, as_whole(low(e.i, env, :whole, c))], c)
+      {
+        pre: both(at[0].pre, at[1].pre),
+        n: call("nth", [at[1].n, at[0].n]),
+        t: xs.t.list
+      }
     end
   elsif k == :field
     fielded(e, env, c)
   elsif k == :list
-    xs = map((x) -> low(x, env, item_of(want), c), e.xs)
+    xs = in_turn(map((x) -> low(x, env, item_of(want), c), e.xs), c)
     {
       pre: flat_map(xs, (x) -> x.pre),
       n: call("list", map((x) -> x.n, xs)),
@@ -1093,6 +1185,8 @@ def low(e, env, want, c)
         end
       }
     }
+  elsif k == :fill
+    filled(e.x, e.count, env, item_of(want), false, c)
   elsif k == :make
     made(e, env, want, c)
   elsif k == :variant
@@ -1712,7 +1806,7 @@ def called(e, env, want, c)
       c
     )
   elsif steel != nil
-    args = map((a) -> low(a, env, nil, c), e.args)
+    args = in_turn(map((a) -> low(a, env, nil, c), e.args), c)
     {
       pre: append(
         flat_map(args, (a) -> a.pre),
@@ -1722,23 +1816,12 @@ def called(e, env, want, c)
       t: steel.t
     }
   elsif member?(path, %w[std.buf.filled std.slice.new])
-    n = as_whole(low(first(e.args), env, :whole, c))
     asked = if empty?(e[:targs] or [])
       item_of(want)
     else
       metal(first(e.targs), c)
     end
-    v = low(second(e.args), env, asked, c)
-    t = if v.t == :bits
-      :bits
-    else
-      asked or v.t
-    end
-    {
-      pre: both(n.pre, v.pre),
-      n: call("map", [[sym("lambda"), [sym("_i")], v.n], call("range", [n.n])]),
-      t: {list: t}
-    }
+    filled(second(e.args), first(e.args), env, asked, true, c)
   elsif member?(path, %w[Vec.new Vec.with_capacity])
     args = map((a) -> as_whole(low(a, env, :whole, c)), e.args or [])
     t = if empty?(e[:targs] or [])
@@ -1994,6 +2077,42 @@ def answer_kind(f, c)
 end
 
 @doc """
+filled: a list of one value said n times. A call works out n first, and `[x; n]` works out x first.
+"""
+def filled(x, count, env, asked, count_first, c)
+  n0 = as_whole(
+    if map?(count)
+      low(count, env, :whole, c)
+    else
+      plain(count, :whole)
+    end
+  )
+  v0 = low(x, env, asked, c)
+  held = if count_first
+    in_turn([n0, v0], c)
+  else
+    reverse(in_turn([v0, n0], c))
+  end
+  n = held[0]
+  v = held[1]
+  {
+    pre: if count_first
+      both(n.pre, v.pre)
+    else
+      both(v.pre, n.pre)
+    end,
+    n: call("map", [[sym("lambda"), [sym("_i")], v.n], call("range", [n.n])]),
+    t: {
+      list: if v.t == :bits
+        :bits
+      else
+        asked or v.t
+      end
+    }
+  }
+end
+
+@doc """
 changed: a place given a new value, as the step that does it: a name, a field of one, or an item of either.
 """
 def changed(place, value, env, c)
@@ -2093,10 +2212,10 @@ def method(e, env, want, c)
   elsif m == "sqrt" and o.t == :float
     {**o, n: call("sqrt", [o.n])}
   elsif pair_value(m, WRAPPED) != nil and member?(o.t, INTS)
-    v = low(first(args), env, o.t, c)
-    whole = call(pair_value(m, WRAPPED), [o.n, v.n])
+    sides = in_turn([o, low(first(args), env, o.t, c)], c)
+    whole = call(pair_value(m, WRAPPED), [sides[0].n, sides[1].n])
     {
-      pre: both(o.pre, v.pre),
+      pre: both(sides[0].pre, sides[1].pre),
       n: if pair_value(o.t, SIZES)[0] == 64
         whole
       else
@@ -2110,17 +2229,17 @@ def method(e, env, want, c)
     }
   elsif member?(m, %w[rotate_left rotate_right]) and
       member?(o.t, %i[bits byte u16 u32 whole])
-    v = as_whole(low(first(args), env, :whole, c))
+    sides = in_turn([o, as_whole(low(first(args), env, :whole, c))], c)
     left = if m == "rotate_left"
       "#t"
     else
       "#f"
     end
     {
-      pre: both(o.pre, v.pre),
+      pre: both(sides[0].pre, sides[1].pre),
       n: call(
         "tsugiki/haba/turned",
-        [pair_value(o.t, SIZES)[0], sym(left), o.n, v.n]
+        [pair_value(o.t, SIZES)[0], sym(left), sides[0].n, sides[1].n]
       ),
       t: if o.t == :whole
         :bits
@@ -2250,14 +2369,14 @@ called_own: a call of the program's own function. What it changed comes back bes
 """
 def called_own(asked, env, c)
   f = asked.f
-  args = map(
+  given = map(
     fn(i)
       a = asked.args[i]
       t = param_kind(f, f.params[i], c)
       v = if a.k == :mut
         low(a.e, env, nil, c)
       elsif a.k == :within
-        low(a.e, [], t, seen_from(f, c))
+        low({**a, vars: f.vars}, env, t, c)
       else
         low(a, env, t, c)
       end
@@ -2265,6 +2384,7 @@ def called_own(asked, env, c)
     end,
     range(length(f.params))
   )
+  args = in_turn(given, c)
   pre = flat_map(args, (a) -> a.pre)
   node = call(fun_name(f.name), map((a) -> a.n, args))
   outs = outs_of(f, c)
@@ -2453,16 +2573,58 @@ end
 
 def assigned(s, env, c)
   at = place_key(s.l, env, c)
+  spots = map((i) -> as_whole(low(i, env, :whole, c)), indexes_of(s.l))
+  n = length(spots)
   if s.op == "="
     t = kind_of(s.l, env, c)
     v = met(low(s.r, env, t, c), t, at, c)
-    both(v.pre, changed(s.l, v.n, env, c))
+    vs = in_turn(append(spots, [v]), c)
+    both(
+      flat_map(vs, (x) -> x.pre),
+      changed(placed_at(s.l, take(n, vs)), vs[n].n, env, c)
+    )
   else
-    old = low(s.l, env, nil, c)
+    old = low(placed_at(s.l, map((x) -> {**x, pre: []}, spots)), env, nil, c)
     v = low(s.r, env, old.t, c)
+    vs = in_turn(append(spots, [old, v]), c)
     op = substring(s.op, 0, length(s.op) - 1)
-    new = met(worked(op, old, v), old.t, at, c)
-    both(both(old.pre, v.pre), changed(s.l, new.n, env, c))
+    new = met(worked(op, vs[n], vs[n + 1]), old.t, at, c)
+    both(
+      flat_map(vs, (x) -> x.pre),
+      changed(placed_at(s.l, take(n, vs)), new.n, env, c)
+    )
+  end
+end
+
+@doc """
+indexes_of: the indexes written in a place, from its root out.
+
+    indexes_of({k: :index, o: {k: :id, n: "a"}, i: {k: :id, n: "b"}}) #=> [{k: :id, n: "b"}]
+"""
+def indexes_of(place)
+  if place.k == :index
+    append(indexes_of(place.o), [place.i])
+  elsif place.k == :field
+    indexes_of(place.o)
+  else
+    []
+  end
+end
+
+@doc """
+placed_at: a place with its indexes already worked out.
+"""
+def placed_at(place, spots)
+  if place.k == :index
+    {
+      **place,
+      o: placed_at(place.o, take(length(spots) - 1, spots)),
+      i: {k: :known, v: {**last(spots), pre: []}}
+    }
+  elsif place.k == :field
+    {**place, o: placed_at(place.o, spots)}
+  else
+    place
   end
 end
 
@@ -2626,6 +2788,7 @@ def slotted(variants)
             {
               name: fields[i].name,
               type: fields[i].type,
+              default: fields[i][:default],
               slot: "#{snake(short_key(fields[i].type))}__#{nth_of}"
             }
           end,
@@ -3195,4 +3358,83 @@ end
 
 test "text is not made of a value with parts"
   assert contains?(why_of("fn f(s: Side) -> str { \"$s\" }"), "with parts")
+end
+
+test "what is written first is worked out first, and keeps its value when a later part changes it"
+  text = said_by(
+    join_lines(
+      [
+        "struct Spot { at: i64 }",
+        "fn bump(mut c: Spot) -> i64 { c.at += 1 c.at }",
+        "fn f(a: i64) -> i64 { let c = Spot { at: a } c.at + bump(mut c) }",
+        "fn g(a: i64) -> i64 { let c = Spot { at: a } c.at += bump(mut c) c.at }"
+      ]
+    )
+  )
+  assert contains?(text, "held__s2 = c__s1.at")
+  assert contains?(text, "(held__s2 + back")
+  assert not contains?(text, "(c__s4.at + back")
+end
+
+test "a part left out is its written default, and one with none is refused"
+  kind = "struct Step { at: i64, by: i64 = 3 }"
+  assert contains?(
+    said_by(join_lines([kind, "fn f() -> Step { Step { at: 1 } }"])),
+    "step(1, 3)"
+  )
+  assert contains?(
+    told_why(join_lines([kind, "fn f() -> Step { Step { by: 1 } }"])),
+    "without its part at"
+  )
+end
+
+test "a list of one value said many times"
+  assert contains?(said_by("fn f() -> [i64; 4] { [7i64; 4] }"), "range(4)")
+end
+
+test "a program takes what it asks for from other files, once for each choice of types"
+  far = items(
+    join_lines(
+      [
+        "namespace two.far",
+        "pub const STEP: u64 = 3u64",
+        "pub struct Pair<A, B> { one: A, two: B }",
+        "pub fn Pair.turned<A, B>(p: Pair<A, B>) -> Pair<B, A> { Pair { one: p.two, two: p.one } }",
+        "pub fn same<T>(x: T) -> T { x }",
+        "pub fn unused() -> u64 { 9u64 }"
+      ]
+    )
+  )
+  near = items(
+    join_lines(
+      [
+        "namespace two",
+        "fn same(x: u64) -> u64 { x + two.far.STEP }",
+        "pub fn main() -> u8 {",
+        "  let p = two.far.Pair { one: 1u8, two: true }",
+        "  let q = p.turned()",
+        "  let n = two.far.same(4u64) + same(two.far.same(5u64))",
+        "  if q.one && two.far.same(true) && n == 12u64 { 0u8 } else { 1u8 }",
+        "}"
+      ]
+    )
+  )
+  seen = cell(false)
+  text = cast_from(
+    near,
+    fn(k)
+      if contains?(k, "two.far.") and not cell_get(seen)
+        cell_put(seen, true)
+        far
+      else
+        []
+      end
+    end
+  )
+  assert contains?(text, "STEP = 3")
+  assert contains?(text, "record pair_bool_u8(one: Bool, two: Int)")
+  assert contains?(text, "def two_far_same_u64(x: Int)")
+  assert contains?(text, "def two_far_same_bool(x: Bool)")
+  assert length(split(text, "def two_far_same_u64")) == 2
+  assert not contains?(text, "unused")
 end

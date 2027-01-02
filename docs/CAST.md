@@ -1,8 +1,8 @@
 # Casting Blood: from its source to machine code
 
-Status: a program in one file with enums, options, results and types that take
-others casts today. A program over several files, or one that uses Blood's
-library, does not: the steps below are the plan for it.
+Status: a program over several files, with enums, options, results, methods and
+types that take others, casts today. One that uses most of Blood's own
+library does not: the steps below are the plan for it.
 
 ```mermaid
 flowchart LR
@@ -33,8 +33,8 @@ takes one away.
 |---|---|---|
 | ✅ 0 | enums, `Option`, `Result`, types that take others, guards, `?` | Blood's own build, blue on the VM and blue compiled print the same |
 | ✅ 1 | `target` split out of `user_call`; nothing else changes | every test of `utsusu` still passes |
-| ⏳ 2 | `hagane` starts at `main` and casts what it asks for, once for each choice of types | the eleven programs cast to the same source as before |
-| ⏳ 3 | functions that take types, methods, and files beside the one named | a program of two files with a generic function |
+| ✅ 2 | `hagane` starts at `main` and casts what it asks for, once for each choice of types | the eleven programs cast to the same source as before |
+| ✅ 3 | functions that take types, methods, and files beside the one named | a program of two files with a generic function |
 | ⏳ 4 | Blood's own library, cast from its source: bytes, text, parts of a list | `lz4` and `smhasher3-hash` |
 | ⏳ 5 | `f32`, tuples, maps | `ray-tracer`, `order-book` |
 

@@ -17,7 +17,7 @@ use("tsugiki/tanzou", [:runs_here?])
 use("tsugiki/touketsu", %i[reached tried valued written])
 use("tsugiki/yado", %i[given host_word])
 use("umu", %i[from_nil value_or])
-use("yuketsu/hagane", [:cast])
+use("yuketsu/hagane", [:cast_from])
 use("yuketsu/hasei", %i[derive filled])
 use("yuketsu/hon", %i[index packed shelf value_or_none])
 
@@ -994,7 +994,12 @@ def main(args)
       )
     )
   elsif first(args) == "cast"
-    write_stdout(cast(read_file(args[1])))
+    write_stdout(
+      cast_from(
+        items(read_file(args[1])),
+        finder(config, beside(config, opened(config, "-"), args[1]))
+      )
+    )
     0
   elsif first(args) == "freeze"
     freeze(
