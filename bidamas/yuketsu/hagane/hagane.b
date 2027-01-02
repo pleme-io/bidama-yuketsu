@@ -1991,30 +1991,8 @@ end
 matched: a `match`, its arms asked in order.
 """
 def matched(e, env, sink, c)
-  if e.e.k == :call and path_name(e.e.f) == "std.sys.Env.arg"
-    at = low(first(e.e.args), env, :whole, c)
-    some = find(e.arms, (a) -> a.pattern.k == :call)
-    none = find(e.arms, (a) -> a.pattern.k == :variant)
-    x = first(some.pattern.args).n
-    own = fresh_name(c, x)
-    inner = cons([x, {name: own, t: :str}], env)
-    both(
-      at.pre,
-      [
-        choice(
-          call("kiban/given?", [at.n]),
-          cons(
-            [sym("let"), sym(own), sym("Str"), call("kiban/given", [at.n])],
-            chosen(some.body, inner, sink, c)
-          ),
-          chosen(none.body, env, sink, c)
-        )
-      ]
-    )
-  else
-    v = held_still(low(e.e, env, nil, c), c)
-    both(v.pre, armed(e.arms, v, env, sink, c))
-  end
+  v = held_still(low(e.e, env, nil, c), c)
+  both(v.pre, armed(e.arms, v, env, sink, c))
 end
 
 def armed(arms, v, env, sink, c)
@@ -4325,6 +4303,23 @@ test "a type that takes others is made once for each of them"
   assert contains?(text, "record pair_u8_side(one: Int, two: Int)")
   assert contains?(text, "record pair_bool_bool(one: Bool, two: Bool)")
   assert contains?(text, "record option_pair_bool_bool(tag: Int")
+end
+
+test "an argument asked for is an option like any other, however it is opened"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(i: u64) -> str { match std.sys.Env.arg(i) { .Some(v) => v, _ => \"none\" } }",
+        "fn g(i: u64) -> str { let .Some(v) = std.sys.Env.arg(i) else { return \"none\" }",
+        " v }",
+        "fn h() -> u64 { let k: u64 = 0u64",
+        " while std.sys.Env.arg(k) is .Some(_) { k = k + 1u64 }",
+        " k }"
+      ]
+    )
+  )
+  assert length(split(text, "yuketsu_argument(")) == 5
+  assert contains?(text, "option_str(1, given(i))")
 end
 
 test "a guard is asked with what its pattern names, and the arms after it are still tried"
