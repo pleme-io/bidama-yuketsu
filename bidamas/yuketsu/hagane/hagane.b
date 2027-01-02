@@ -2249,7 +2249,10 @@ def called(e, env, want, c)
       metal(first(e.targs), c)
     end
     filled(second(e.args), first(e.args), env, asked, true, c)
-  elsif member?(path, %w[Vec.new Vec.with_capacity])
+  elsif member?(
+    path,
+    %w[Vec.new Vec.with_capacity std.buf.new std.buf.with_capacity]
+  )
     args = map((a) -> as_whole(low(a, env, :whole, c)), e.args or [])
     t = if empty?(e[:targs] or [])
       item_of(want)
@@ -2953,6 +2956,20 @@ def method_of(e, env, want, c)
     {**o, n: call("equal?", [call("count", [o.n]), 0]), t: :bool}
   elsif m == "is_empty" and o.t == :str
     {**o, n: call("equal?", [call("length", [o.n]), 0]), t: :bool}
+  elsif m == "truncate" and (listed?(o.t) or o.t == :bytes)
+    most = as_whole(low(first(args), env, :whole, c))
+    sides = in_turn([o, most], c)
+    {
+      pre: both(
+        both(sides[0].pre, sides[1].pre),
+        changed(e.f.o, call("retsu/slice", [sides[0].n, 0, sides[1].n]), env, c)
+      ),
+      n: 0,
+      t: :unit
+    }
+  elsif m == "reserve" and (listed?(o.t) or o.t == :bytes)
+    spare = as_whole(low(first(args), env, :whole, c))
+    {pre: both(o.pre, spare.pre), n: 0, t: :unit}
   elsif m == "clear" and (listed?(o.t) or o.t == :str)
     none = if o.t == :str
       {str: ""}
@@ -3598,13 +3615,42 @@ def placed_at(place, spots)
   end
 end
 
+@doc """
+counted: a `for` as a counter that goes up: over numbers, or over where the items of a list stand. A turn that leaves early keeps the counter below its end, so an `else` is taken where the end was reached.
+"""
 def counted(s, env, c)
-  if s.source.k != :range
-    unsteeled("a `for` over a #{s.source.k}")
+  if s[:edits] == true
+    unsteeled("a `for` that changes its items")
   end
+  walk = if s.source.k == :range
+    numbered(s, env, c)
+  else
+    walked(s, env, c)
+  end
+  at = sym(walk.at)
+  turns = looped(
+    walk.asked,
+    [[sym("set"), at, call("+", [at, 1])]],
+    append(walk.lets, block(s.body.body, walk.env, NOWHERE, c))
+  )
+  after = if s[:other] != nil
+    [choice(walk.asked, [], block(s.other.body, env, NOWHERE, c))]
+  else
+    []
+  end
+  append(
+    append(walk.pre, [[sym("let"), at, sym("Int"), walk.from], turns]),
+    after
+  )
+end
+
+@doc """
+numbered: the walk of a `for` over numbers. One whose body gives its name another value counts under a name of its own.
+"""
+def numbered(s, env, c)
   from = as_whole(low(s.source.l, env, :whole, c))
   to = as_whole(low(s.source.r, env, :whole, c))
-  i = fresh_name(c, s.pattern.n)
+  at = fresh_name(c, s.pattern.n)
   steady = s.source.r.k == :num or
     s.source.r.k == :id and not member?(s.source.r.n, c.touched)
   stop = if steady
@@ -3620,18 +3666,63 @@ def counted(s, env, c)
   else
     kind_of(s.source.r, env, c)
   end
-  inner = cons([s.pattern.n, {name: i, t: kind}], env)
-  append(
-    append(append(from.pre, to.pre), stop.lets),
-    [
-      [sym("let"), sym(i), sym("Int"), from.n],
-      looped(
-        call("<", [sym(i), stop.n]),
-        [[sym("set"), sym(i), call("+", [sym(i), 1])]],
-        block(s.body.body, inner, NOWHERE, c)
-      )
-    ]
+  asked = call(
+    if s.source[:closed] == true
+      "<="
+    else
+      "<"
+    end,
+    [sym(at), stop.n]
   )
+  so = if member?(s.pattern.n, touched(s.body.body))
+    bound([[s.pattern.n, sym(at), kind]], env, c)
+  else
+    {env: cons([s.pattern.n, {name: at, t: kind}], env), lets: []}
+  end
+  {
+    pre: append(append(from.pre, to.pre), stop.lets),
+    at:,
+    from: from.n,
+    asked:,
+    env: so.env,
+    lets: so.lets
+  }
+end
+
+@doc """
+walked: the walk of a `for` over a list, by where its items stand. Blood lets no body change the list it walks, so it is read where it is.
+"""
+def walked(s, env, c)
+  xs = low(s.source, env, nil, c)
+  if not listed?(xs.t)
+    unsteeled("a `for` over a #{s.source.k}")
+  end
+  seen = held_still(xs, c)
+  at = fresh_name(c, "at")
+  item = call("nth", [sym(at), seen.n])
+  kind = if xs.t == :bytes
+    :byte
+  else
+    item_of(xs.t)
+  end
+  one = if s.pattern.k == :id
+    {pre: [], n: item}
+  else
+    held_still({pre: [], n: item, t: kind}, c)
+  end
+  so = fits(s.pattern, one.n, kind, c)
+  if so.conds != []
+    unsteeled("a `for` whose pattern may not fit")
+  end
+  names = bound(so.binds, env, c)
+  {
+    pre: seen.pre,
+    at:,
+    from: 0,
+    asked: call("<", [sym(at), call("count", [seen.n])]),
+    env: names.env,
+    lets: append(one.pre, names.lets)
+  }
 end
 
 @doc """
@@ -4408,6 +4499,83 @@ test "the second of two questions is asked where `&&` heard yes, and where `||` 
   asks = [[sym("act"), 1], [sym("set"), sym("so"), sym("b")]]
   assert way("&&") == choice(sym("so"), asks, [])
   assert way("||") == choice(sym("so"), [], asks)
+end
+
+test "a list is cut to its first items and keeps what it has when asked for more, and room for more changes nothing"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(n: u64) -> u64 { let xs: buf<u64> = std.buf.new<u64>()",
+        " xs.reserve(n)",
+        " xs.push(n)",
+        " xs.truncate(n)",
+        " xs.len }"
+      ]
+    )
+  )
+  assert contains?(text, "slice(xs")
+  assert contains?(text, "0, n)")
+  assert not contains?(text, "reserve")
+end
+
+test "a closed range is walked to its last number, and an open one is not"
+  text = fn(dots)
+    said_of(
+      "fn f(n: u64) -> u64 { let s: u64 = 0; for i in 0#{dots}n { s += i }; s }"
+    )
+  end
+  assert contains?(text("..="), "<= n")
+  assert not contains?(text(".."), "<= n")
+end
+
+test "the `else` of a `for` is taken where the walk reached its end"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(n: u64) -> u64 { let s: u64 = 0",
+        " for i in 0..n { if i == 7 { break }",
+        " s += i } else { s += 1000 }",
+        " s }"
+      ]
+    )
+  )
+  assert contains?(text, "1000")
+end
+
+test "a body that gives the name of its `for` another value changes that turn alone"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(n: u64) -> u64 { let s: u64 = 0",
+        " for i in 0..n { i = i + 5",
+        " s += i }",
+        " s }"
+      ]
+    )
+  )
+  assert contains?(text, "i_v1")
+end
+
+test "a `for` over a list names each item, and its parts where the pattern does"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(xs: Vec<u64>) -> u64 { let s: u64 = 0",
+        " for x in xs { s += x }",
+        " s }",
+        "fn g(ps: Vec<(u64, u64)>) -> u64 { let s: u64 = 0",
+        " for (a, b) in ps { s += a * b }",
+        " s }"
+      ]
+    )
+  )
+  assert contains?(text, "count(xs)")
+  assert contains?(text, "xs[at")
+  assert contains?(
+    told_why("fn f(xs: Vec<u64>) { for x in mut xs { x = 1 } }"),
+    "a `for` that changes its items"
+  )
+  assert contains?(told_why("fn f(n: u64) { for x in n { } }"), "a `for` over")
 end
 
 test "the bits of a number turned keep to the bits its kind has"
