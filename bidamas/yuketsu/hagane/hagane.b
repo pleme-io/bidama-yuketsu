@@ -4631,10 +4631,33 @@ def outs_of(f, c)
   append(own, map((p) -> param_kind(f, p, c), filter(lent?, f.params)))
 end
 
+@doc """
+kind_word: one of blue's types as part of a name.
+
+    kind_word([{sym: "List"}, {sym: "u8"}]) #=> "list_u8"
+    kind_word({sym: "%root/vec_u8_or_error"}) #=> "vec_u8_or_error"
+"""
+def kind_word(ty)
+  if list?(ty)
+    join(map(kind_word, ty), "_")
+  else
+    downcase(last(split(ty.sym, "/")))
+  end
+end
+
+@doc """
+outs_named: what a function gives back, each with its name and its type: its answer, then each thing lent to it. An answer is named by its kind, so that a field of one name holds one kind in every record.
+"""
 def outs_named(f, c)
   lent = map((p) -> own_name(p.name), filter(lent?, f.params))
   outs = outs_of(f, c)
-  names = append(take(length(outs) - length(lent), ["answer__0"]), lent)
+  names = append(
+    map(
+      (i) -> "answer_#{kind_word(blue_type(outs[i]))}__0",
+      range(length(outs) - length(lent))
+    ),
+    lent
+  )
   map((i) -> [names[i], blue_type(outs[i])], range(length(outs)))
 end
 
