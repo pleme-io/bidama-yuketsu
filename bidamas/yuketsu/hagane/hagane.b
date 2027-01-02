@@ -665,9 +665,9 @@ OURS = %w[
 ]
 
 @doc """
-own_name: a Blood name as the blue source spells it.
+own_name: a Blood name, or one of the cast's own, as the blue source spells it.
 
-    map(own_name, %w[start end _i]) #=> ["start", "n_end", "n_i"]
+    map(own_name, ["start", "end", "_i", "its value"]) #=> ["start", "n_end", "n_i", "its_value"]
 """
 def own_name(n)
   if starts_with?(n, "_")
@@ -675,19 +675,31 @@ def own_name(n)
   elsif member?(n, OURS)
     "n_#{n}"
   else
-    n
+    join(split(n, " "), "_")
   end
 end
 
+@doc """
+fresh_name: a name no other in this function and no definition is spelled as.
+
+    fresh_name({used: cell(["its_value", "its_value_v1"]), globals: []}, "its value") #=> "its_value_v2"
+"""
 def fresh_name(c, n)
-  used = cell_get(c.used)
-  at = length(filter((x) -> x == n, used))
-  cell_put(c.used, cons(n, used))
-  own = own_name(n)
-  if at == 0 and not member?(own, c.globals)
+  name = unspelled(own_name(n), 0, append(cell_get(c.used), c.globals))
+  cell_put(c.used, cons(name, cell_get(c.used)))
+  name
+end
+
+def unspelled(own, at, taken)
+  name = if at == 0
     own
   else
     "#{own}_v#{at}"
+  end
+  if member?(name, taken)
+    unspelled(own, at + 1, taken)
+  else
+    name
   end
 end
 
@@ -914,10 +926,7 @@ def low_bin(e, env, want, c)
   if joined != nil
     l = low(e.l, env, :bool, c)
     r = low(e.r, env, :bool, c)
-    if r.pre != []
-      unsteeled("a step inside `#{e.op}`")
-    end
-    {pre: l.pre, n: call(joined, [l.n, r.n]), t: :bool}
+    joined_up(e.op, l, r, c)
   else
     asked = if compared.nil?
       want
@@ -932,6 +941,35 @@ def low_bin(e, env, want, c)
     else
       {**worked(e.op, l, r), pre:}
     end
+  end
+end
+
+@doc """
+joined_up: two questions as one, by `&&` or `||`. The steps of the second are taken only where the first leaves it to be asked.
+
+    joined_up("&&", {pre: [], n: {sym: "a"}, t: :bool}, {pre: [], n: {sym: "b"}, t: :bool}, {used: cell([])}) #=> {pre: [], n: [{sym: "and"}, {sym: "a"}, {sym: "b"}], t: :bool}
+"""
+def joined_up(op, l, r, c)
+  if empty?(r.pre)
+    {pre: l.pre, n: call(pair_value(op, JOINED), [l.n, r.n]), t: :bool}
+  else
+    own = sym(fresh_name(c, "so"))
+    asks = append(r.pre, [[sym("set"), own, r.n]])
+    {
+      pre: append(
+        l.pre,
+        [
+          [sym("let"), own, blue_type(:bool), l.n],
+          if op == "&&"
+            choice(own, asks, [])
+          else
+            choice(own, [], asks)
+          end
+        ]
+      ),
+      n: own,
+      t: :bool
+    }
   end
 end
 
@@ -1376,6 +1414,8 @@ def low(e, env, want, c)
     elsif e.op == "-" and (v.t == :float or member?(v.t, SIGNED)) or
         e.op == "-" and number?(v.n)
       negated(v)
+    elsif e.op == "~" and member?(v.t, INTS)
+      flipped(v)
     else
       unsteeled("`#{e.op}` here")
     end
@@ -1584,6 +1624,29 @@ def item_of(want)
   if map?(want) and want[:list] != nil
     want.list
   end
+end
+
+@doc """
+flipped: a number with each of its bits the other way, in the bits its kind has.
+
+    flipped({pre: [], n: {sym: "a"}, t: :byte}) #=> {pre: [], n: [{sym: "bit_xor"}, {sym: "a"}, 255], t: :byte}
+"""
+def flipped(v)
+  wide = member?(v.t, %i[bits whole])
+  all = if wide or member?(v.t, SIGNED)
+    -1
+  else
+    second(pair_value(v.t, ENDS))
+  end
+  {
+    **v,
+    n: call("bit_xor", [v.n, all]),
+    t: if wide
+      :bits
+    else
+      v.t
+    end
+  }
 end
 
 def negated(v)
@@ -1852,10 +1915,11 @@ def asked_of(e, env, c)
   elsif e.k == :bin and e.op == "&&"
     l = asked_of(e.l, env, c)
     r = asked_of(e.r, append(map(seen_as, l.binds), env), c)
-    if r.pre != []
+    if r.pre != [] and r.binds != []
       unsteeled("a step inside `&&`")
     end
-    {pre: l.pre, n: call("and", [l.n, r.n]), binds: append(l.binds, r.binds)}
+    so = joined_up("&&", l, r, c)
+    {pre: so.pre, n: so.n, binds: append(l.binds, r.binds)}
   else
     v = low(e, env, :bool, c)
     {pre: v.pre, n: v.n, binds: []}
@@ -3694,7 +3758,7 @@ def procedure(f, c0)
     give_up: give,
     catcher: nil,
     again: nil,
-    used: cell(map((p) -> p.name, f.params)),
+    used: cell(map((p) -> own_name(p.name), f.params)),
     touched: distinct(touched(f.body))
   }
   append(
@@ -4320,6 +4384,63 @@ test "an argument asked for is an option like any other, however it is opened"
   )
   assert length(split(text, "yuketsu_argument(")) == 5
   assert contains?(text, "option_str(1, given(i))")
+end
+
+test "a question with steps of its own is asked only where the one before it leaves it to be"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(a: u64, xs: Vec<u64>) -> bool { a > 1 && { let b = xs[a]; b > 2 } }",
+        "fn g(a: u64, xs: Vec<u64>) -> bool { a > 1 || { let b = xs[a]; b > 2 } }",
+        "fn h(a: u64, xs: Vec<u64>) -> u64 { if a > 1 && { let b = xs[a]; b > 2 } { return 7 }",
+        " 0 }"
+      ]
+    )
+  )
+  assert contains?(text, "so__s")
+  assert length(split(text, "xs[a]")) == 4
+end
+
+test "the second of two questions is asked where `&&` heard yes, and where `||` heard no"
+  a = {pre: [], n: sym("a"), t: :bool}
+  b = {pre: [[sym("act"), 1]], n: sym("b"), t: :bool}
+  way = (op) -> last(joined_up(op, a, b, {used: cell([]), globals: []}).pre)
+  asks = [[sym("act"), 1], [sym("set"), sym("so"), sym("b")]]
+  assert way("&&") == choice(sym("so"), asks, [])
+  assert way("||") == choice(sym("so"), [], asks)
+end
+
+test "the bits of a number turned keep to the bits its kind has"
+  text = said_of(
+    join_lines(
+      [
+        "fn a(n: u8) -> u8 { ~n }",
+        "fn b(n: u32) -> u32 { ~n }",
+        "fn c(n: i32) -> i32 { ~n }",
+        "fn d(m: u64, n: u64) -> u64 { m & ~(1u64 << n) }"
+      ]
+    )
+  )
+  assert contains?(text, "bit_xor(n, 255)")
+  assert contains?(text, "bit_xor(n, 4294967295)")
+  assert contains?(text, "bit_xor(n, -1)")
+end
+
+test "names of the cast's own are spelled as blue's and never as a name the program has"
+  text = said_of(
+    join_lines(
+      [
+        "fn g(n: u64) -> Option<u64> { if n > 1 { return .Some(n) }",
+        " .None }",
+        "fn f(its_value: u64) -> u64 { let end = its_value + 1; let n_end = its_value + 2; (g(end) ?? 7) + end + n_end + its_value }"
+      ]
+    )
+  )
+  assert not contains?(text, "its value")
+  assert contains?(text, "its_value_v1")
+  assert contains?(text, "n_end_v1")
+  asked = said_of("fn f(end: u64) -> u64 { let n_end = end + 2; n_end * end }")
+  assert contains?(asked, "n_end_v1")
 end
 
 test "a guard is asked with what its pattern names, and the arms after it are still tried"
