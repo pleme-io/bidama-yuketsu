@@ -14,6 +14,7 @@ use(
     converted
     exact
     flip_bits
+    float_div
     fused
     of_bits
     saturating
@@ -96,7 +97,7 @@ def float_lane(op, t, a, b)
   elsif op == "*"
     a * b
   else
-    yuketsu::miyaku::float_div(a, b)
+    float_div(a, b)
   end
   converted("f64", t, r)
 end

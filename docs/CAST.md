@@ -39,6 +39,7 @@ One part decides what Blood means, and two parts write it down.
 | ✅ 5 | failures as values: `fail`, `try`, `catch`, `fails`, `??` | a program of every kind of failure prints what Blood's build prints, on the VM and compiled |
 | ✅ 6 | a part of a list, `xs[a..b]`, with no copy; the clock; the arguments a program is given; tuples | `smhasher3-hash` prints what Blood's build prints, compiled |
 | ✅ 7 | files, `defer` and `errdefer`, and a loop that is a value | a program of each prints what Blood's build prints, compiled |
+| ✅ 7a | a part lent to be changed (`slice_mut`), the raw words on a buffer, numbers packed into bytes, text made of bytes, `sort` of whole numbers | a program of each prints what Blood's build prints, on the VM and compiled |
 | ⏳ 8 | many lanes at once (`simd`) | `lz4` |
 | ⏳ 9 | `f32`, maps | `ray-tracer`, `order-book` |
 
@@ -64,6 +65,30 @@ needed after `hagane`.
 | who owns that | `kuzushi`, so every language that casts to blue has it, and Go's slices are next |
 | a write through a part | Blood refuses it in the source, so no program that casts asks for one |
 | a part that is kept | becomes a list of its own, where it is kept |
+| a part lent to be changed, `xs.slice_mut(a, b)` | a name for the place: a write through it is a write to `xs` at `a + i`, held to `b - a`. Handed to a function, the part goes in and what comes back is put where it was |
+| why that is sound | Blood lets no one else touch `xs` while the loan lasts |
+
+## Blood's own memory (step 7a)
+
+Blood's library fills raw buffers. Here a list is the buffer, so the words on
+one are written again in plain Blood (`SAID`) and cast like any other function.
+
+| Blood | The form |
+|---|---|
+| `v.items`, `Vec { items: b }` | the list itself |
+| `std.buf.get`, `set`, `push`, `copy_from_slice`, … | the same on the list |
+| `push_u32_le`, `store_u64_le`, … | a byte at a time |
+| `std.bytes.to_str` | `text_reach`, which reads the bytes where they stand, then `text_of` |
+| `cap()` | ⚠️ the list's length, as Blood's own VM has it |
+| `sort` of structs or floats | ❌ refused: Blood's own algorithm reads addresses |
+
+## Floats
+
+Blood divides by zero, has a zero below zero and writes `1e16`. blue's `/`
+refuses a zero and writes a float another way, so a cast asks for IEEE 754's
+words: `haba::float_div`, `haba::float_rem` and `shousuu::spelled`. Until
+2027-01-02 the cast used blue's own, and a program that met one of these got
+another answer.
 
 ## Files and `defer` (step 7)
 

@@ -80,12 +80,14 @@ LOST = "a name whose value was refused"
 BRANCHES = %i[block if match provide try]
 
 QUIET_LAYERS = %w[
+  Arena
   std.mem.Arena
   std.sys.Host
   std.sys.SystemClock
   std.sys.SystemEnv
   std.sys.SystemFs
   std.sys.SystemStdio
+  std.tasks.PoolTasks
 ]
 
 COMPARED = [%w[== equal?], %w[!= not=], %w[< <], %w[<= <=], %w[> >], %w[>= >=]]
@@ -130,9 +132,14 @@ ASKED = [
 ]
 
 @doc """
-OPENED: what a program may ask of a file, in the order it is written: the word, what it takes and what it answers.
+OPENED: what a program may ask of a file or of its bytes, in the order it is written: the word, what it takes and what it answers.
 """
 OPENED = [
+  [
+    "yuketsu.text_reach",
+    {word: "kiban/text_reach", takes: [{list: :byte}], t: :whole}
+  ],
+  ["yuketsu.text_of", {word: "kiban/text_of", takes: [{list: :byte}], t: :str}],
   ["yuketsu.opened", {word: "kiban/opened", takes: %i[str int], t: :int}],
   ["yuketsu.opened_size", {word: "kiban/opened_size", takes: [:int], t: :int}],
   [
@@ -165,6 +172,54 @@ TOLD = [
 RESAID: library functions written for Blood's own memory (a buffer grown, then filled where it is), and the ones in SAID that say the same with what every list has.
 """
 RESAID = [
+  %w[yuketsu.put_back yuketsu.put_back],
+  %w[std.raw_str_view yuketsu.text_of],
+  %w[std.bytes.to_str yuketsu.to_str],
+  %w[std.bytes.validate_utf8 yuketsu.validated],
+  %w[std.bytes.store_u16_le yuketsu.store_u16_le],
+  %w[std.bytes.store_u32_le yuketsu.store_u32_le],
+  %w[std.bytes.store_u64_le yuketsu.store_u64_le],
+  %w[std.bytes.store_u16_le_slice yuketsu.store_u16_le],
+  %w[std.bytes.store_u32_le_slice yuketsu.store_u32_le],
+  %w[std.bytes.store_u64_le_slice yuketsu.store_u64_le],
+  %w[std.Vec.cap yuketsu.cap],
+  %w[std.buf.new yuketsu.buf_new],
+  %w[std.buf.filled yuketsu.buf_filled],
+  %w[std.buf.len yuketsu.buf_len],
+  %w[std.buf.get yuketsu.buf_get],
+  %w[std.buf.set yuketsu.buf_set],
+  %w[std.buf.swap yuketsu.buf_swap],
+  %w[std.buf.push yuketsu.buf_push],
+  %w[std.buf.pop yuketsu.buf_pop],
+  %w[std.buf.truncate yuketsu.buf_truncate],
+  %w[std.buf.copy_from_slice yuketsu.buf_copy],
+  %w[std.buf.copy_from_str yuketsu.buf_copy_text],
+  %w[std.buf.copy_within yuketsu.buf_move],
+  %w[std.buf.slice_u8 yuketsu.buf_part],
+  %w[std.buf.slice yuketsu.buf_part],
+  %w[std.grow_u8 yuketsu.grow_u8],
+  %w[std.grow yuketsu.grow],
+  %w[std.truncate_len_raw yuketsu.buf_truncate],
+  %w[std.text_into_str yuketsu.text_into],
+  %w[std.u16.swap_bytes yuketsu.swapped16],
+  %w[std.u32.swap_bytes yuketsu.swapped32],
+  %w[std.u64.swap_bytes yuketsu.swapped64],
+  %w[std.u64.to_f64 yuketsu.to_float],
+  %w[std.u8.black_box yuketsu.same],
+  %w[std.u16.black_box yuketsu.same],
+  %w[std.u32.black_box yuketsu.same],
+  %w[std.u64.black_box yuketsu.same],
+  %w[std.i8.black_box yuketsu.same],
+  %w[std.i16.black_box yuketsu.same],
+  %w[std.i32.black_box yuketsu.same],
+  %w[std.i64.black_box yuketsu.same],
+  %w[std.f64.black_box yuketsu.same],
+  %w[std.Vec.reserve yuketsu.reserve],
+  %w[std.Vec.resize_u8 yuketsu.resize_u8],
+  %w[std.Vec.push_u16_le yuketsu.push_u16_le],
+  %w[std.Vec.push_u24_le yuketsu.push_u24_le],
+  %w[std.Vec.push_u32_le yuketsu.push_u32_le],
+  %w[std.Vec.push_u64_le yuketsu.push_u64_le],
   %w[std.Vec.push_hex yuketsu.push_hex],
   %w[std.os.args yuketsu.args],
   %w[std.sys.Env.arg yuketsu.argument],
@@ -182,6 +237,113 @@ RESAID = [
 SAID = unlines(
   [
     "namespace yuketsu",
+    "pub fn validated(b: [u8]) fails { std.Malformed } {",
+    "  let at: u64 = yuketsu.text_reach(b)",
+    "  if at < b.len() { let _ = std.bytes.utf8_step(b, at)? }",
+    "}",
+    "pub fn to_str(b: [u8]) -> str fails { std.Malformed } {",
+    "  yuketsu.validated(b)?",
+    "  yuketsu.text_of(b)",
+    "}",
+    "pub fn store_u16_le(mut b: [u8], at: u64, v: u16) {",
+    "  b[at + 1u64] = ((v >> 8u16) & 255u16).to_u8()",
+    "  b[at] = (v & 255u16).to_u8()",
+    "}",
+    "pub fn store_u32_le(mut b: [u8], at: u64, v: u32) {",
+    "  b[at + 3u64] = ((v >> 24u32) & 255u32).to_u8()",
+    "  b[at + 2u64] = ((v >> 16u32) & 255u32).to_u8()",
+    "  b[at + 1u64] = ((v >> 8u32) & 255u32).to_u8()",
+    "  b[at] = (v & 255u32).to_u8()",
+    "}",
+    "pub fn store_u64_le(mut b: [u8], at: u64, v: u64) {",
+    "  b[at + 7u64] = ((v >> 56u64) & 255u64).to_u8()",
+    "  b[at + 6u64] = ((v >> 48u64) & 255u64).to_u8()",
+    "  b[at + 5u64] = ((v >> 40u64) & 255u64).to_u8()",
+    "  b[at + 4u64] = ((v >> 32u64) & 255u64).to_u8()",
+    "  b[at + 3u64] = ((v >> 24u64) & 255u64).to_u8()",
+    "  b[at + 2u64] = ((v >> 16u64) & 255u64).to_u8()",
+    "  b[at + 1u64] = ((v >> 8u64) & 255u64).to_u8()",
+    "  b[at] = (v & 255u64).to_u8()",
+    "}",
+    "pub fn cap<T>(v: Vec<T>) -> u64 { v.len() }",
+    "pub fn reserve<T>(mut v: Vec<T>, spare: u64) {}",
+    "pub fn resize_u8(mut v: Vec<u8>, size: u64, fill: u8) {",
+    "  v.truncate(size)",
+    "  while v.len() < size { v.push(fill) }",
+    "}",
+    "pub fn push_u16_le(mut v: Vec<u8>, x: u16) {",
+    "  v.push((x & 255u16).to_u8())",
+    "  v.push(((x >> 8u16) & 255u16).to_u8())",
+    "}",
+    "pub fn push_u24_le(mut v: Vec<u8>, x: u32) {",
+    "  v.push((x & 255u32).to_u8())",
+    "  v.push(((x >> 8u32) & 255u32).to_u8())",
+    "  v.push(((x >> 16u32) & 255u32).to_u8())",
+    "}",
+    "pub fn push_u32_le(mut v: Vec<u8>, x: u32) {",
+    "  yuketsu.push_u24_le(mut v, x & 16777215u32)",
+    "  v.push(((x >> 24u32) & 255u32).to_u8())",
+    "}",
+    "pub fn push_u64_le(mut v: Vec<u8>, x: u64) {",
+    "  yuketsu.push_u32_le(mut v, (x & 4294967295u64).to_u32())",
+    "  yuketsu.push_u32_le(mut v, (x >> 32u64).to_u32())",
+    "}",
+    "pub fn buf_new<T>() -> Vec<T> { Vec.new() }",
+    "pub fn buf_filled<T>(n: u64, move x: T) -> Vec<T> { [x; n] }",
+    "pub fn buf_len<T>(b: Vec<T>) -> u64 { b.len() }",
+    "pub fn buf_get<T>(b: Vec<T>, i: u64) -> T { b[i] }",
+    "pub fn buf_set<T>(mut b: Vec<T>, i: u64, move x: T) { b[i] = x }",
+    "pub fn buf_swap<T>(mut b: Vec<T>, i: u64, j: u64) {",
+    "  let x: T = b[i]",
+    "  b[i] = b[j]",
+    "  b[j] = x",
+    "}",
+    "pub fn buf_push<T>(mut b: Vec<T>, move x: T) { b.push(x) }",
+    "pub fn buf_pop<T>(mut b: Vec<T>) -> T {",
+    "  let x: T = b[b.len() - 1u64]",
+    "  b.truncate(b.len() - 1u64)",
+    "  x",
+    "}",
+    "pub fn buf_truncate<T>(mut b: Vec<T>, size: u64) { b.truncate(size) }",
+    "pub fn buf_copy<T>(mut b: Vec<T>, at: u64, xs: [T], from: u64, count: u64) {",
+    "  for i in 0u64..count { b[at + i] = xs[from + i] }",
+    "}",
+    "pub fn buf_copy_text(mut b: Vec<u8>, at: u64, s: str, from: u64, count: u64) {",
+    "  for i in 0u64..count { b[at + i] = s.byte(from + i) }",
+    "}",
+    "pub fn buf_move<T>(mut b: Vec<T>, at: u64, from: u64, count: u64) {",
+    "  if at <= from {",
+    "    for i in 0u64..count { b[at + i] = b[from + i] }",
+    "  } else {",
+    "    for i in 0u64..count { b[at + count - 1u64 - i] = b[from + count - 1u64 - i] }",
+    "  }",
+    "}",
+    "pub fn buf_part<T>(b: Vec<T>, from: u64, to: u64) -> [T] { b[from..to] }",
+    "pub fn grow_u8(mut b: Vec<u8>, used: u64, size: u64) {",
+    "  while b.len() < size { b.push(0u8) }",
+    "}",
+    "pub fn grow<T>(mut b: Vec<T>, used: u64, size: u64) {}",
+    "pub fn text_into(b: Vec<u8>, size: u64) -> str { yuketsu.text_of(b[0u64..size]) }",
+    "pub fn swapped16(x: u16) -> u16 { (x >> 8u16) | ((x & 255u16) << 8u16) }",
+    "pub fn swapped32(x: u32) -> u32 {",
+    "  (x >> 24u32) | ((x >> 8u32) & 65280u32) | ((x & 65280u32) << 8u32) | ((x & 255u32) << 24u32)",
+    "}",
+    "pub fn swapped64(x: u64) -> u64 {",
+    "  let low: u32 = yuketsu.swapped32((x & 4294967295u64).to_u32())",
+    "  let high: u32 = yuketsu.swapped32((x >> 32u64).to_u32())",
+    "  (low.to_u64() << 32u64) | high.to_u64()",
+    "}",
+    "pub fn to_float(x: u64) -> f64 {",
+    "  if x < 9223372036854775808u64 { x.to_i64().to_f64() } else { ((x >> 1u64) | (x & 1u64)).to_i64().to_f64() * 2.0f64 }",
+    "}",
+    "pub fn same<T>(x: T) -> T { x }",
+    "pub fn put_back<T>(mut all: Vec<T>, at: u64, part: [T]) {",
+    "  let i: u64 = 0u64",
+    "  while i < part.len() {",
+    "    all[at + i] = part[i]",
+    "    i = i + 1u64",
+    "  }",
+    "}",
     "pub fn push_hex(mut v: Vec<u8>, x: u64, width: u64, case: std.enc.Case) {",
     "  let need: u64 = if x == 0u64 { 1u64 } else { (67u64 - x.leading_zeros()) / 4u64 }",
     "  let n: u64 = if width > need { width } else { need }",
@@ -844,6 +1006,11 @@ def suffix_of(s)
   )
 end
 
+@doc """
+LEAST: the least Int, which blue has no number for.
+"""
+LEAST = call("-", [-9_223_372_036_854_775_807, 1])
+
 def number(s, want)
   bare = downcase(join(split(s, "_"), ""))
   hex = starts_with?(bare, "0x")
@@ -867,7 +1034,11 @@ def number(s, want)
   else
     n = number_bits(digits)
     plain(
-      n,
+      if n < -9_223_372_036_854_775_807
+        LEAST
+      else
+        n
+      end,
       if n < 0 and kind == :whole
         :bits
       else
@@ -1003,8 +1174,7 @@ def arith(op, l, r, t)
     if op == "%"
       call("tsugiki/haba/rem_in", [l, r])
     else
-      ends = pair_value(t, ENDS) or
-        [call("-", [-9_223_372_036_854_775_807, 1]), 9_223_372_036_854_775_807]
+      ends = pair_value(t, ENDS) or [LEAST, 9_223_372_036_854_775_807]
       call("tsugiki/haba/div_in", [ends[0], ends[1], l, r])
     end
   elsif op == "/"
@@ -1171,6 +1341,8 @@ def worked(op, l, r)
     moved(op, l, r)
   elsif any
     unsigned(op, l, r)
+  elsif l.t == :float and pair_value(op, QUOTIENTS) != nil
+    plain(call(pair_value(op, QUOTIENTS), [l.n, r.n]), :float)
   elsif member?(op, %w[+ - * / %])
     plain(
       arith(
@@ -1190,11 +1362,18 @@ def worked(op, l, r)
   end
 end
 
+@doc """
+QUOTIENTS: what is worked out of two floats as IEEE 754 has it, where a zero on the right has an answer.
+"""
+QUOTIENTS = [%w[/ tsugiki/haba/float_div], %w[% tsugiki/haba/float_rem]]
+
 def as_text(v)
   if map?(v.t)
     unsteeled("text made of a value with parts")
   elsif v.t == :bits
     call("tsugiki/haba/show_u64", [v.n])
+  elsif v.t == :float
+    call("tsugiki/shousuu/spelled", [v.n])
   else
     v.n
   end
@@ -1274,8 +1453,38 @@ end
 def made(e, env, want, c)
   way = way_at(e.of, want, c) or way_at(e.of, metal(told(e, env, c), c), c)
   if way.nil?
+    of_items(e, env, want, c)
+  else
+    made_way(way, e, env, c)
+  end
+end
+
+@doc """
+of_items: a `Vec` or `Bytes` made of the list it holds, which here is all it is.
+"""
+def of_items(e, env, want, c)
+  if not member?(path_name(e.of), %w[Vec std.Vec std.bytes.Bytes])
     unsteeled("a value of #{path_name(e.of)}")
   end
+  f = first(e.fields)
+  v = low(
+    if f[:e].nil?
+      {k: :id, n: f.name}
+    else
+      f.e
+    end,
+    env,
+    want,
+    c
+  )
+  if path_name(e.of) == "std.bytes.Bytes"
+    {**v, t: :bytes}
+  else
+    v
+  end
+end
+
+def made_way(way, e, env, c)
   given = map(
     fn(f)
       if not member?(f.k, %i[field label])
@@ -1800,8 +2009,10 @@ def flipped(v)
 end
 
 def negated(v)
-  n = if map?(v.n) and v.n[:flt] != nil
+  n = if map?(v.n) and v.n[:flt] != nil and v.n.flt != 0.0
     {flt: -v.n.flt}
+  elsif v.t == :float
+    call("*", [{flt: -1.0}, v.n])
   elsif integer?(v.n)
     -v.n
   else
@@ -1942,6 +2153,14 @@ def fielded(e, env, want, c)
 end
 
 def fielded_of(o, e, c)
+  if e.n == "items" and listed?(o.t)
+    o
+  else
+    sized_or_read(o, e, c)
+  end
+end
+
+def sized_or_read(o, e, c)
   if e.n == "len" and member?(o.t, %i[bytes str])
     {
       pre: o.pre,
@@ -2493,7 +2712,14 @@ def called(e, env, want, c)
     filled(second(e.args), first(e.args), env, asked, true, c)
   elsif member?(
     path,
-    %w[Vec.new Vec.with_capacity std.buf.new std.buf.with_capacity]
+    %w[
+      Vec.new
+      Vec.with_capacity
+      std.Vec.new
+      std.Vec.with_capacity
+      std.buf.new
+      std.buf.with_capacity
+    ]
   )
     args = map((a) -> as_whole(low(a, env, :whole, c)), e.args or [])
     t = if empty?(e[:targs] or [])
@@ -2637,6 +2863,14 @@ def machine(d, args, env, c)
     low({k: :variant, n: BUILT_FOR[0]}, env, metal(d.ret, c), c)
   elsif word == "target_os"
     plain(BUILT_FOR[1], :byte)
+  elsif pair_value(word, WRAPPED) != nil or
+      member?(word, %w[rotate_left rotate_right])
+    method_of(
+      {f: {k: :field, o: first(args), n: word}, args: rest(args)},
+      env,
+      nil,
+      c
+    )
   else
     machined(d, word, args, env, c)
   end
@@ -2885,19 +3119,20 @@ def asked_for(word, args, types, env, want, c)
       type_told(want, c)
     )
   end
-  {
-    f: cast_once(full, d, at.vars, c),
-    args: map(
-      fn(a)
-        if a.k == :low and a[:was] != nil
-          a.was
-        else
-          a
-        end
-      end,
-      at.args
-    )
-  }
+  {f: cast_once(full, d, at.vars, c), args: map(unread, at.args)}
+end
+
+@doc """
+unread: an argument as it stood before its type was worked out.
+
+    unread({k: :low, was: {k: :low, was: {k: :id, n: "a"}}}) #=> {k: :id, n: "a"}
+"""
+def unread(a)
+  if a.k == :low and a[:was] != nil
+    unread(a.was)
+  else
+    a
+  end
 end
 
 @doc """
@@ -3049,15 +3284,140 @@ def filled(x, count, env, asked, count_first, c)
 end
 
 @doc """
+LENT: the methods that lend a list, or a part of it, to be changed where it is.
+"""
+LENT = %w[slice_mut slice_u8_mut view_of_mut]
+
+LENT_BY_NAME = %w[std.buf.slice_mut std.buf.slice_u8_mut vec_slice_mut_raw]
+
+def window_at(place, env)
+  own = if place.k == :id
+    local(env, place.n)
+  end
+  if own != nil
+    own[:window]
+  end
+end
+
+@doc """
+lending: the list a form lends to be changed, and from where to where, or nil. Blood lets no one else touch the list while the loan lasts, so a part lent is the list itself, moved along.
+
+    lending({k: :call, f: {k: :field, n: "view_of_mut", o: {k: :id, n: "v"}}, args: []}) #=> {place: {k: :id, n: "v"}, ends: []}
+    lending({k: :id, n: "v"}) #=> nil
+"""
+def lending(e)
+  if e.k == :call and member?(path_name(e.f), LENT_BY_NAME)
+    {place: first(e.args).e, ends: rest(e.args)}
+  elsif e.k == :call and e.f.k == :field and member?(e.f.n, LENT)
+    {place: e.f.o, ends: e.args or []}
+  end
+end
+
+@doc """
+lent_as: a name for what a form lends: the steps that hold its two ends to the list, and the name's own line in the env.
+"""
+def lent_as(name, loan, env, c)
+  v = low(loan.place, env, nil, c)
+  if not listed?(v.t)
+    unsteeled("a loan of what is no list")
+  end
+  all = call("count", [v.n])
+  ends = in_turn(map((e) -> as_whole(low(e, env, :whole, c)), loan.ends), c)
+  if empty?(ends)
+    from = 0
+    size = fresh_name(c, "#{name} size")
+    steps = [[sym("let"), sym(size), sym("Int"), all]]
+  else
+    at = fresh_name(c, "#{name} from")
+    to = fresh_name(c, "#{name} to")
+    size = fresh_name(c, "#{name} size")
+    from = sym(at)
+    steps = [
+      [sym("let"), sym(at), sym("Int"), ends[0].n],
+      [sym("let"), sym(to), sym("Int"), ends[1].n],
+      [
+        sym("act"),
+        call(
+          "kiban/sure",
+          [all_so([call("<=", [sym(at), sym(to)]), call("<=", [sym(to), all])])]
+        )
+      ],
+      [sym("let"), sym(size), sym("Int"), call("-", [sym(to), sym(at)])]
+    ]
+  end
+  {
+    steps: append(v.pre, append(flat_map(ends, (x) -> x.pre), steps)),
+    line: [
+      name,
+      {
+        name:,
+        node: call("retsu/slice", [v.n, from, sym(size)]),
+        t: v.t,
+        window: {place: loan.place, from:, size: sym(size)}
+      }
+    ]
+  }
+end
+
+@doc """
+put_back: a list a loan ended as, put where it was lent from.
+"""
+def put_back(loan, v, env, c)
+  item = item_of(v.t) or :byte
+  args = [
+    {k: :mut, e: loan.place},
+    typed_as({pre: [], n: loan.from, t: :whole}, c),
+    typed_as(v, c)
+  ]
+  asked = asked_for(
+    resaid("yuketsu.put_back", c),
+    args,
+    [type_told(item, c)],
+    env,
+    :unit,
+    c
+  )
+  called_own(asked, env, c).pre
+end
+
+@doc """
+typed_as: a value already cast, as an argument whose type Blood's own reader is told.
+"""
+def typed_as(v, c)
+  {k: :low, r: [nil, type_told(v.t, c)], was: {k: :known, v:}}
+end
+
+@doc """
 changed: a place given a new value, as the step that does it: a name, a field of one, or an item of either.
 """
 def changed(place, value, env, c)
-  if place.k == :id
-    own = local(env, place.n)
+  own = if place.k == :id
+    local(env, place.n)
+  end
+  within = if place.k == :index
+    window_at(place.o, env)
+  end
+  if own != nil and own[:window] != nil
+    put_back(own.window, {pre: [], n: value, t: own.t}, env, c)
+  elsif place.k == :id
     if own.nil?
       unsteeled("a change to #{place.n}")
     end
     [[sym("set"), sym(own.name), value]]
+  elsif within != nil
+    i = as_whole(low(place.i, env, :whole, c))
+    at = {k: :known, v: {pre: [], n: call("+", [within.from, i.n]), t: :whole}}
+    both(
+      append(
+        i.pre,
+        [[sym("act"), call("kiban/sure", [call("<", [i.n, within.size])])]]
+      ),
+      changed({k: :index, o: within.place, i: at}, value, env, c)
+    )
+  elsif place.k == :field and
+      place.n == "items" and
+      listed?(low(place.o, env, nil, c).t)
+    changed(place.o, value, env, c)
   elsif place.k == :index
     i = as_whole(low(place.i, env, :whole, c))
     if place.o.k == :id
@@ -3181,7 +3541,28 @@ def method_of(e, env, want, c)
   m = e.f.n
   o = low(e.f.o, env, nil, c)
   args = e.args or []
-  if m == "len" and map?(o.t) and o.t[:list] != nil or
+  if e.f.o.k == :field and
+      e.f.o.n == "items" and
+      listed?(o.t) and
+      pair_value("std.buf.#{m}", RESAID) != nil
+    me = if member?(m, %w[get len slice slice_u8])
+      e.f.o
+    else
+      {k: :mut, e: e.f.o}
+    end
+    worded(
+      "std.buf.#{m}",
+      cons(me, args),
+      if member?(m, %w[copy_from_str slice_u8])
+        []
+      else
+        [type_told(item_of(o.t) or :byte, c)]
+      end,
+      env,
+      want,
+      c
+    )
+  elsif m == "len" and map?(o.t) and o.t[:list] != nil or
       m == "len" and o.t == :bytes
     {**o, n: call("count", [o.n]), t: :whole}
   elsif m == "len" and o.t == :str
@@ -3346,6 +3727,15 @@ def method_of(e, env, want, c)
   elsif m == "reserve" and (listed?(o.t) or o.t == :bytes)
     spare = as_whole(low(first(args), env, :whole, c))
     {pre: both(o.pre, spare.pre), n: 0, t: :unit}
+  elsif member?(m, %w[sort sort_unstable]) and
+      listed?(o.t) and
+      empty?(args) and
+      member?(item_of(o.t), INTS)
+    {
+      pre: both(o.pre, changed(e.f.o, in_order(o.n, o.t.list), env, c)),
+      n: 0,
+      t: :unit
+    }
   elsif m == "clear" and (listed?(o.t) or o.t == :str)
     none = if o.t == :str
       {str: ""}
@@ -3374,8 +3764,12 @@ def method_of(e, env, want, c)
       t: :unit
     }
   else
-    f = yuketsu::utsusu::method_fn(c.o, type_told(o.t, c), m) or
+    found = yuketsu::utsusu::method_fn(c.o, type_told(o.t, c), m)
+    f = if found.nil? or itself?(found, c)
       own_word(o.t, m, c)
+    else
+      found
+    end
     d = if f != nil
       get(yuketsu::utsusu::tables(c.o, :fns), f)
     end
@@ -3399,6 +3793,22 @@ def method_of(e, env, want, c)
 end
 
 @doc """
+in_order: a list of numbers, the least first. Two equal numbers are one and the same, so any sort is the stable one; a u64 is set in the order of an Int by turning its highest bit, and turned back.
+"""
+def in_order(xs, kind)
+  if kind == :bits
+    turned_high(call("junjo/sort", [turned_high(xs)]))
+  else
+    call("junjo/sort", [xs])
+  end
+end
+
+def turned_high(xs)
+  x = sym("_word")
+  call("map", [[sym("lambda"), [x], call("bit_xor", [x, LEAST])], xs])
+end
+
+@doc """
 own_word: the function a number's own type gives a name, as `std.u64.leading_zeros`, or nil.
 """
 def own_word(kind, m, c)
@@ -3409,7 +3819,22 @@ def own_word(kind, m, c)
       c.ns,
       "std.#{pair_value(kind, NAMED)}.#{m}"
     )
+  else
+    find(
+      map((s) -> "#{s}.#{m}", yuketsu::utsusu::sources_of(type_told(kind, c))),
+      (k) -> not itself?(k, c) and yuketsu::utsusu::holds?(c.o, :fns, k)
+    )
   end
+end
+
+@doc """
+itself?: whether a word is the function being cast. A `Vec` and a part of one are both lists here, so where a `Vec`'s method asks the same of its items, the part's method is meant.
+
+    itself?("std.Vec.sort", {me: {was: "std.Vec.sort"}}) #=> true
+    itself?("std.slice.sort", {me: {was: "std.Vec.sort"}}) #=> false
+"""
+def itself?(word, c)
+  c[:me] != nil and c.me[:was] == word
 end
 
 def lent?(p)
@@ -3452,6 +3877,34 @@ def called_own(asked, env, c)
 end
 
 def called_plain(asked, env, c)
+  loans = map(
+    fn(a)
+      if a.k == :mut and lending(a.e) != nil
+        name = fresh_name(c, "lent")
+        {
+          **lent_as(name, lending(a.e), env, c),
+          a: {k: :mut, e: {k: :id, n: name}}
+        }
+      else
+        {steps: [], line: nil, a:}
+      end
+    end,
+    asked.args
+  )
+  lines = filter((x) -> x != nil, map((x) -> x.line, loans))
+  if empty?(lines)
+    called_bare(asked, env, c)
+  else
+    out = called_bare(
+      {**asked, args: map((x) -> x.a, loans)},
+      append(lines, env),
+      c
+    )
+    {**out, pre: both(flat_map(loans, (x) -> x.steps), out.pre)}
+  end
+end
+
+def called_bare(asked, env, c)
   f = asked.f
   given = map(
     fn(i)
@@ -3907,6 +4360,9 @@ def statement(s, env, c)
       []
     end
     {steps: append(append(v.pre, other), so.lets), env: so.env}
+  elsif k == :let and lending(s.value) != nil
+    so = lent_as(s.pattern.n, lending(s.value), env, c)
+    {steps: so.steps, env: cons(so.line, env)}
   elsif k == :let
     t = metal_at(s[:type], "#{c.me.name}/#{s.pattern.n}", c)
     own = fresh_name(c, s.pattern.n)
@@ -4749,6 +5205,21 @@ def said_by(body)
   cast(join_lines(["namespace a", "", body]))
 end
 
+def said_beside(body, far)
+  seen = cell(false)
+  cast_from(
+    items(join_lines(["namespace a", "", body])),
+    fn(k)
+      if contains?(k, ":std.") and not cell_get(seen)
+        cell_put(seen, true)
+        items(join_lines(["namespace std", "", far]))
+      else
+        []
+      end
+    end
+  )
+end
+
 def before?(text, one, other)
   parts = split(text, one)
   count(parts) > 1 and contains?(last(parts), other)
@@ -5047,6 +5518,11 @@ test "an assert may be the last thing a function does"
     said_by("fn f(n: u64) { assert n > 3u64 }"),
     join_lines(["sure((n > 3))", "0"])
   )
+end
+
+test "a list by its whole name and an arena by its short one are the same words"
+  out = said_by("fn f() -> u64 { provide { Arena } { let b = std.Vec.with_capacity<u64>(8u64) b.push(3u64) b[0] } }")
+  assert contains?(out, "room(8)")
 end
 
 test "a byte of a text is asked of its bytes"
@@ -5962,4 +6438,147 @@ test "what a program lacks is listed whole, each with the function that asks"
   assert map((x) -> x.at, found) == %w[a.f a.f a.g]
   assert contains?(found[0].why, "std.no.such")
   assert contains?(found[1].why, "std.no.other")
+end
+
+test "a part lent to be changed is changed in its list, held to the part, and handed on from where it starts"
+  text = said_by(
+    join_lines(
+      [
+        "fn bump(mut xs: [u64]) { xs[0] = 1u64 }",
+        "fn f(mut v: Vec<u64>) -> u64 {",
+        "  let m = v.slice_mut(1u64, 4u64)",
+        "  m[2u64] = 70u64",
+        "  bump(mut m)",
+        "  bump(mut v.slice_mut(3u64, 5u64))",
+        "  m.len()",
+        "}"
+      ]
+    )
+  )
+  assert contains?(text, "sure((2 < m_size__s3))")
+  assert contains?(text, "update_at(v, (m_from__s1 + 2), 70)")
+  assert contains?(
+    text,
+    "yuketsu_put_back_u64(v__s4, m_from__s1, bump(slice(v__s4, m_from__s1, m_size__s3)))"
+  )
+  assert contains?(text, "yuketsu_put_back_u64(v__s5, lent_from__s6, bump(")
+  assert contains?(text, "(m_to__s2 <= count(v))")
+end
+
+test "what a list holds is the list, and the words on it are said in Blood"
+  text = said_beside(
+    join_lines(
+      [
+        "fn of(b: buf<u8>) -> Vec<u8> { Vec { items: b } }",
+        "fn f(mut v: Vec<u64>, b: buf<u8>) -> u64 {",
+        "  v.items.set(1u64, 5u64)",
+        "  let m = std.buf.slice_mut(mut v.items, 0u64, 2u64)",
+        "  m[1u64] = 3u64",
+        "  v.items.get(0u64) + of(b).len()",
+        "}"
+      ]
+    ),
+    join_lines(
+      [
+        "pub struct Vec<T> { items: buf<T> }",
+        "pub fn buf.set<T>(mut b: buf<T>, i: u64, x: T) {}",
+        "pub fn buf.get<T>(b: buf<T>, i: u64) -> T { b[i] }"
+      ]
+    )
+  )
+  assert contains?(text, "def of(b: List(Int)) -> List(Int)")
+  assert contains?(text, "yuketsu_buf_set_u64(v, 1, 5)")
+  assert contains?(text, "b__s1 = update_at(b, i, x)")
+  assert contains?(text, "(m_from__s2 + 1), 3)")
+  assert contains?(text, "def yuketsu_buf_get_u64(b: List(Int), i: Int) -> Int")
+end
+
+test "a number goes into a list of bytes a byte at a time, and the list is filled up to a size"
+  text = said_beside(
+    "fn f(mut b: Vec<u8>, x: u32) { b.push_u32_le(x); b.resize_u8(14u64, 33u8) }",
+    join_lines(
+      [
+        "pub fn Vec.push_u32_le(mut v: Vec<u8>, x: u32) {}",
+        "pub fn Vec.resize_u8(mut v: Vec<u8>, n: u64, x: u8) {}"
+      ]
+    )
+  )
+  assert contains?(text, "byte(bit_and(shift_right(x, 24), 255))")
+  assert contains?(text, "yuketsu_push_u24_le(v, bit_and(x, 16777215))")
+  assert contains?(text, "v__s1 = slice(v, 0, size)")
+  assert contains?(text, "(count(v) < size)")
+end
+
+test "bytes are text where all of them are, and what is no text fails where the library says it does"
+  text = said_beside(
+    "fn f(b: [u8]) -> str fails { std.Malformed } { std.bytes.to_str(b)? }",
+    join_lines(
+      [
+        "pub struct Malformed { at: u64 }",
+        "pub fn bytes.to_str(b: [u8]) -> str fails { Malformed } { \"\" }",
+        "pub fn bytes.utf8_step(b: [u8], i: u64) -> u64 fails { Malformed } { fail Malformed { at: i } }"
+      ]
+    )
+  )
+  assert contains?(text, "text_reach(b)")
+  assert contains?(text, "= text_of(b)")
+  assert contains?(text, "std_bytes_utf8_step(b, at__s2)")
+  assert contains?(text, "if (at__s2 < count(b))")
+end
+
+test "a u64 is turned byte for byte, and a full one is a float of its size"
+  text = said_beside(
+    "fn f(x: u64) -> f64 { let y: u64 = 9223372036854775808u64; (x ^ y).swap_bytes().black_box().to_f64() }",
+    join_lines(
+      [
+        "pub fn u64.swap_bytes(x: u64) -> u64 { x }",
+        "pub fn u64.black_box(x: u64) -> u64 { x }",
+        "pub fn u64.to_f64(x: u64) -> f64 { 0.0f64 }"
+      ]
+    )
+  )
+  assert contains?(
+    text,
+    "yuketsu_to_float(yuketsu_same_u64(yuketsu_swapped64(bit_xor(x, y__s1))))"
+  )
+  assert contains?(text, "y__s1 = (-9223372036854775807 - 1)")
+  assert contains?(
+    text,
+    "bit_or(shift_right_logical(x, 1), bit_and(x, 1)) * 2.0"
+  )
+end
+
+test "a word of a type that wraps is the same word asked of its first argument"
+  text = said_beside(
+    "fn f(x: u32) -> u32 { std.u32.rotate_left(std.u32.wrapping_add(x, 7u32), 3u32) }",
+    join_lines(
+      [
+        "pub fn u32.rotate_left(x: u32, n: u32) -> u32 = @intrinsic(\"rotate_left\");",
+        "pub fn u32.wrapping_add(x: u32, y: u32) -> u32 = @intrinsic(\"wrapping_add\");"
+      ]
+    )
+  )
+  assert text ==
+    said_by("fn f(x: u32) -> u32 { x.wrapping_add(7u32).rotate_left(3u32) }")
+end
+
+test "whole numbers are put in order by size, full ones too"
+  text = said_by("fn f(mut v: Vec<u32>, mut w: Vec<u64>) { v.sort(); w.push(18446744073709551615u64); w.sort_unstable() }")
+  assert contains?(text, "= sort(v)")
+  assert contains?(text, "sort(map(")
+  assert contains?(text, "bit_xor(")
+end
+
+test "floats are divided, turned about and written as IEEE 754 and Blood have them"
+  text = said_by("fn f(a: f64, b: f64) -> str { let c = -a / b % 2.0f64; let z = -0.0f64; let q = c + z; \"${q}\" }")
+  assert contains?(text, "float_rem(float_div((-1.0 * a), b), 2.0)")
+  assert contains?(text, "(-1.0 * 0.0)")
+  assert contains?(text, "spelled(q")
+end
+
+test "a pool of tasks may be named, and is nothing by itself"
+  assert contains?(
+    said_by("fn f() -> bool { provide { std.tasks.PoolTasks } { true } }"),
+    "true"
+  )
 end

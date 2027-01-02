@@ -19,7 +19,6 @@ use(
     add_in
     add_u64
     below
-    below_zero?
     bit_count
     bits_of
     chosen_float
@@ -29,6 +28,7 @@ use(
     exact
     fit
     flip_bits
+    float_div
     float_rem
     leading
     less_num
@@ -1955,23 +1955,6 @@ def merged(op, a, b)
   end
 end
 
-@doc """
-float_div: a quotient as IEEE 754 has it: a division by zero is an infinity, or not a number.
-
-    float_div(1.0, 2.0) #=> 0.5
-"""
-def float_div(a, b)
-  if b != 0.0
-    a / b
-  elsif a == 0.0 or a != a
-    INFINITE - INFINITE
-  elsif below_zero?(a) != below_zero?(b)
-    -INFINITE
-  else
-    INFINITE
-  end
-end
-
 def ensured(r, checks, what)
   map((f) -> assert_true(f(r), what), checks)
   r
@@ -2346,10 +2329,6 @@ end
 
 test "mul_high"
   assert mul_high(64, -1, -1) == -2
-end
-
-test "float_div"
-  assert float_div(1.0, 2.0) == 0.5
 end
 
 test "merged"
