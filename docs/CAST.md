@@ -31,8 +31,8 @@ takes one away.
 
 | | Step | Done when |
 |---|---|---|
-| ✅ | enums, `Option`, `Result`, types that take others, guards, `?` | Blood's own build, blue on the VM and blue compiled print the same |
-| ⏳ 1 | `target` split out of `user_call`; nothing else changes | every test of `utsusu` still passes |
+| ✅ 0 | enums, `Option`, `Result`, types that take others, guards, `?` | Blood's own build, blue on the VM and blue compiled print the same |
+| ✅ 1 | `target` split out of `user_call`; nothing else changes | every test of `utsusu` still passes |
 | ⏳ 2 | `hagane` starts at `main` and casts what it asks for, once for each choice of types | the eleven programs cast to the same source as before |
 | ⏳ 3 | functions that take types, methods, and files beside the one named | a program of two files with a generic function |
 | ⏳ 4 | Blood's own library, cast from its source: bytes, text, parts of a list | `lz4` and `smhasher3-hash` |

@@ -3752,7 +3752,10 @@ def every_argument(d, f, args)
   )
 end
 
-def user_call(c, env, f0, args, targs, want)
+@doc """
+target: what a call means: the function f and its definition d, vars for its type variables, the arguments as they are passed, the type each place wants and the type it answers. Whoever writes the call down, for the VM or for the compiler, asks here.
+"""
+def target(c, env, f0, args, targs, want)
   f = meant(c, f0, length(args))
   d = get(tables(c, :fns), f)
   all = every_argument(d, f, args)
@@ -3805,22 +3808,36 @@ def user_call(c, env, f0, args, targs, want)
   )
   settled = told_by_closures(c, env, d, told_or(read[0], hoped), read[1])
   vars = settled[0]
-  wants = map((q) -> settle(c, d.ns, q.type, vars), d.params)
-  ret = settle(c, d.ns, d.ret, vars)
+  {
+    f:,
+    d:,
+    vars:,
+    args: settled[1],
+    wants: map((q) -> settle(c, d.ns, q.type, vars), d.params),
+    ret: settle(c, d.ns, d.ret, vars)
+  }
+end
+
+def user_call(c, env, f0, args, targs, want)
+  at = target(c, env, f0, args, targs, want)
+  d = at.d
+  vars = at.vars
+  wants = at.wants
+  ret = at.ret
   worked = worked_out(c, d, vars)
   form = if worked != nil
     worked
-  elsif gives_out?(c, env, d, settled[1])
+  elsif gives_out?(c, env, d, at.args)
     intrinsic_call(
       d.body.name,
       [type_text(ret), type_text(first(wants))],
-      [place_of(c, env, bare(first(settled[1])))]
+      [place_of(c, env, bare(first(at.args)))]
     )
   else
     passed(
       c,
       env,
-      settled[1],
+      at.args,
       wants,
       map((q) -> q.mode, d.params),
       fn(xs)
@@ -3850,16 +3867,16 @@ def user_call(c, env, f0, args, targs, want)
             end
           )
         else
-          cons(wanted_at(c, f, vars), xs)
+          cons(wanted_at(c, at.f, vars), xs)
         end
       end
     )
   end
-  cell_put(c.fallible, fails?(d) and not quiet_within?(c, d, settled[1]))
+  cell_put(c.fallible, fails?(d) and not quiet_within?(c, d, at.args))
   note_fails(c, d, vars)
   [
     if gives_address?(d)
-      laid_out(c, env, settled[1], form)
+      laid_out(c, env, at.args, form)
     else
       form
     end,
