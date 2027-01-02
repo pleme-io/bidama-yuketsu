@@ -82,6 +82,7 @@ BRANCHES = %i[block if match provide try]
 QUIET_LAYERS = %w[
   std.mem.Arena
   std.sys.Host
+  std.sys.SystemClock
   std.sys.SystemEnv
   std.sys.SystemFs
   std.sys.SystemStdio
@@ -2115,6 +2116,13 @@ def called(e, env, want, c)
       ),
       n: 0,
       t: steel.t
+    }
+  elsif path == "std.sys.Clock.now" and empty?(e.args)
+    at = fresh_name(c, "now")
+    {
+      pre: [[sym("let"), sym(at), sym("Int"), call("kiban/clock", [])]],
+      n: sym(at),
+      t: :whole
     }
   elsif asked_word != nil
     args = in_turn(map((a) -> as_whole(low(a, env, :whole, c)), e.args), c)
@@ -4614,6 +4622,13 @@ test "a function that says it may fail, and never does, answers as any other"
   )
   assert contains?(out, "def calm(n: Int) -> Int")
   assert contains?(out, "def over(n: Int) -> Int")
+end
+
+test "the clock is read where it is asked, as often as it is asked"
+  out = said_by("fn f(n: u64) -> u64 { provide { std.sys.SystemClock } { let a = std.sys.Clock.now(); let b = std.sys.Clock.now(); b - a + n } }")
+  assert count(split(out, "clock")) == 4
+  refused = told_why("fn f() -> u8 { provide { std.sys.Loud } { 0u8 } }")
+  assert contains?(refused, "the layer std.sys.Loud")
 end
 
 test "a catch hears each failure by its type, and an arm that leaves a loop leaves it"
