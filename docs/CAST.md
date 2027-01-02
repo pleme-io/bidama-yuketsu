@@ -24,8 +24,7 @@ One part decides what Blood means, and two parts write it down.
 | which definitions a program needs | the list `utsusu::wanted_at` keeps | both |
 | how a value is held | `miyaku` for the VM, `hagane` for the compiler | one each |
 
-`hagane` has its own small copy of the first three today. Each step below
-takes one away.
+`hagane` had its own small copy of the first three. Steps 1 to 3 took them away.
 
 ## Steps
 
