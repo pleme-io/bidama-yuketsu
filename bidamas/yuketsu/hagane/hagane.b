@@ -262,7 +262,7 @@ def metal(written_type, c)
     :bool
   elsif t.n == "str"
     :str
-  elsif t.n == "()"
+  elsif t.n == "()" and empty?(t[:a] or [])
     :unit
   elsif t[:bytes] == true
     :bytes
@@ -313,6 +313,17 @@ def shape_of(t, c)
   d = get(yuketsu::utsusu::tables(c.o, :types), t.n)
   if held != nil
     held
+  elsif t.n == "()"
+    kept_shape(
+      key,
+      short_key({**t, n: "tuple"}),
+      {
+        k: :struct,
+        fields: map((i) -> {name: "p#{i}", type: t.a[i]}, range(length(t.a)))
+      },
+      t,
+      c
+    )
   elsif d.nil? or not member?(d.k, %i[enum struct])
     unsteeled("the type #{key}")
   else
@@ -1110,6 +1121,43 @@ def made(e, env, want, c)
 end
 
 @doc """
+tied: a tuple, held as a record of its parts p0, p1 and on. Its type is the one its place wants, or the one its parts have.
+"""
+def tied(xs, env, want, c)
+  asked = pair_value(key_of(want), cell_get(c.shapes))
+  kind = if asked != nil and asked.type.n == "()"
+    want
+  else
+    parts = map((x) -> type_told(low(x, env, nil, c).t, c), xs)
+    if any?(nil?, parts)
+      unsteeled("a tuple whose part nothing says the type of")
+    end
+    metal({n: "()", a: parts}, c)
+  end
+  shape = pair_value(key_of(kind), cell_get(c.shapes))
+  built(
+    {key: shape.key, shape:, at: nil, kind:, parts: shape.fields},
+    map((i) -> ["p#{i}", xs[i]], range(length(xs))),
+    env,
+    c
+  )
+end
+
+@doc """
+part_name: a field as its record calls it: the part 0 of a tuple is p0.
+
+    part_name("0") #=> "p0"
+    part_name("len") #=> "len"
+"""
+def part_name(n)
+  if contains?("0123456789", substring(n, 0, 1))
+    "p#{n}"
+  else
+    n
+  end
+end
+
+@doc """
 way_at: the type a path builds and the variant of it, where it names one. A variant written with no type is of the type its place wants; a type that takes others is the one its place wants too.
 """
 def way_at(e, want, c)
@@ -1379,6 +1427,8 @@ def low(e, env, want, c)
     }
   elsif k == :fill
     filled(e.x, e.count, env, item_of(want), false, c)
+  elsif k == :tuple
+    tied(e.xs, env, want, c)
   elsif k == :make
     made(e, env, want, c)
   elsif k == :variant
@@ -1647,13 +1697,13 @@ def fielded_of(o, e, c)
     unsteeled("the field #{e.n} of something with no fields")
   else
     shape = pair_value(o.t.rec, cell_get(c.shapes))
-    f = find(shape.fields, (f) -> f.name == e.n)
+    f = find(shape.fields, (f) -> f.name == part_name(e.n))
     if f.nil?
       unsteeled("the field #{e.n} of #{o.t.rec}")
     end
     {
       pre: o.pre,
-      n: [sym("blue-field"), o.n, {kw: e.n}],
+      n: [sym("blue-field"), o.n, {kw: f.name}],
       t: part_kind(o.t.rec, f, c)
     }
   end
@@ -2045,6 +2095,23 @@ def fits(p, n, t, c)
     }
   elsif k == :id
     {conds: [], binds: [[p.n, n, t]]}
+  elsif k == :tuple
+    parts = pair_value(key_of(t), cell_get(c.shapes)).fields
+    inner = map(
+      fn(i)
+        fits(
+          p.xs[i],
+          [sym("blue-field"), n, {kw: parts[i].name}],
+          part_kind(key_of(t), parts[i], c),
+          c
+        )
+      end,
+      range(length(p.xs))
+    )
+    {
+      conds: flat_map(inner, (x) -> x.conds),
+      binds: flat_map(inner, (x) -> x.binds)
+    }
   elsif k == :call or k == :make or k == :variant or k == :field
     way = known_way(
       if k == :call
@@ -2663,7 +2730,7 @@ def changed(place, value, env, c)
       fn(f)
         [
           f.name,
-          if f.name == place.n
+          if f.name == part_name(place.n)
             value
           else
             [sym("blue-field"), o.n, {kw: f.name}]
@@ -4622,6 +4689,26 @@ test "a function that says it may fail, and never does, answers as any other"
   )
   assert contains?(out, "def calm(n: Int) -> Int")
   assert contains?(out, "def over(n: Int) -> Int")
+end
+
+test "a tuple is a record of its parts, made, taken apart, read by place and changed"
+  out = cast(
+    join_lines(
+      [
+        "namespace m",
+        "fn two(a: u64) -> (u64, bool) { (a, true) }",
+        "fn f() -> u64 { let (x, y) = two(1u64)",
+        " let p = two(2u64)",
+        " p.0 = 7u64",
+        " if y { x } else { p.0 } }",
+        "fn g(p: (u64, bool)) -> u64 { match p { (0u64, _) => 1u64, (n, true) => n, _ => 9u64 } }"
+      ]
+    )
+  )
+  assert contains?(out, "p0") and contains?(out, "p1")
+  assert not contains?(out, "tuple_form")
+  refused = told_why("fn f() { let p = (1u64, .None) }")
+  assert contains?(refused, "the variant None where nothing says its type")
 end
 
 test "the clock is read where it is asked, as often as it is asked"
