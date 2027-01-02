@@ -136,20 +136,26 @@ end
 snake: a Blood type's name as blue writes a name.
 
     snake("TreeNode") #=> "tree_node"
+    snake("Option<u8>") #=> "option_u8"
 """
 def snake(name)
+  plain_name = replace(
+    replace(replace(replace(name, ", ", "_"), "<", "_"), ">", ""),
+    ".",
+    "_"
+  )
   join(
     map(
       fn(i)
-        ch = substring(name, i, i + 1)
+        ch = substring(plain_name, i, i + 1)
         low = downcase(ch)
-        if low != ch and i > 0
+        if low != ch and i > 0 and substring(plain_name, i - 1, i) != "_"
           "_#{low}"
         else
           low
         end
       end,
-      range(length(name))
+      range(length(plain_name))
     ),
     ""
   )
@@ -174,10 +180,29 @@ def metal(t, c)
     {list: metal(first(t.a), c)}
   elsif n == "std.bytes.Bytes"
     :bytes
-  elsif pair_value(n, c.types) != nil
-    {rec: n}
   else
-    unsteeled("the type #{n}")
+    key = type_key(t)
+    own = pair_value(key, c.types)
+    if own.nil?
+      unsteeled("the type #{key}")
+    elsif own[:picks] != nil
+      {pick: key}
+    else
+      {rec: key}
+    end
+  end
+end
+
+@doc """
+type_key: a Blood type as one text, what it is made of included.
+
+    type_key({n: "Option", a: [{n: "u8", a: []}]}) #=> "Option<u8>"
+"""
+def type_key(t)
+  if empty?(t[:a] or [])
+    t.n
+  else
+    "#{t.n}<#{join(map(type_key, t.a), ", ")}>"
   end
 end
 
@@ -187,7 +212,7 @@ blue_type: that type as blue's own.
     blue_type({list: :float}) #=> [{sym: "List"}, {sym: "Float"}]
 """
 def blue_type(t)
-  if t == :unit or member?(t, INTS)
+  if t == :unit or member?(t, INTS) or map?(t) and t[:pick] != nil
     sym("Int")
   elsif t == :float
     sym("Float")
@@ -538,7 +563,9 @@ def kind_of(e, env, c)
     else
       kind_of(e.l, env, c) or kind_of(e.r, env, c)
     end
-  elsif member?(e.k, BRANCHES)
+  elsif member?(e.k, BRANCHES) or
+      e.k == :variant or
+      e.k == :call and e.f.k == :variant
     nil
   else
     low(e, env, nil, c).t
@@ -556,12 +583,13 @@ def arith(op, l, r, t)
     end
     call(op, [l, r])
   elsif member?(t, SIGNED) and member?(op, %w[/ %])
-    word = if op == "/"
-      "kiban/quotient"
+    if op == "%"
+      call("tsugiki/haba/rem_in", [l, r])
     else
-      "kiban/left_over"
+      ends = pair_value(t, ENDS) or
+        [call("-", [-9_223_372_036_854_775_807, 1]), 9_223_372_036_854_775_807]
+      call("tsugiki/haba/div_in", [ends[0], ends[1], l, r])
     end
-    within(call(word, [l, r]), t, t)
   elsif op == "/"
     call("floor", [call("/", [l, r])])
   elsif op == "%"
@@ -719,7 +747,9 @@ def worked(op, l, r)
 end
 
 def as_text(v)
-  if v.t == :bits
+  if map?(v.t)
+    unsteeled("text made of a value with parts")
+  elsif v.t == :bits
     call("tsugiki/haba/show_u64", [v.n])
   else
     v.n
@@ -756,50 +786,165 @@ def record_node(name, given, c)
   call("%root/#{snake(name)}", map((f) -> pair_value(f.name, given), fields))
 end
 
-def made(e, env, c)
-  path = path_name(e.of)
-  name = owner_of(path, c)
-  fields = pair_value(name, c.types).fields
+def made(e, env, want, c)
+  way = way_at(e.of, want, c)
   given = map(
     fn(f)
       if not member?(f.k, %i[field label])
         unsteeled("`..` in a value")
       end
-      t = metal(find(fields, (own) -> own.name == f.name).type, c)
-      value = if f[:e].nil?
-        {k: :id, n: f.name}
-      else
-        f.e
-      end
-      [f.name, met(low(value, env, t, c), t, ".#{name}.#{f.name}", c)]
+      [
+        f.name,
+        if f[:e].nil?
+          {k: :id, n: f.name}
+        else
+          f.e
+        end
+      ]
     end,
     e.fields
   )
-  {
-    pre: flat_map(given, (g) -> second(g).pre),
-    n: record_node(name, map((g) -> [first(g), second(g).n], given), c),
-    t: {rec: name}
-  }
+  built(way, given, env, c)
 end
 
 @doc """
-owner_of: the type a path builds: itself, or the enum whose one full variant it names.
+way_at: the type a path builds and the variant of it, where it names one. A variant written with no type is of the type its place wants; a type that takes others is the one its place wants too.
 """
-def owner_of(path, c)
-  full = find(
-    c.types,
-    (p) -> first(p) == path or "#{first(p)}.#{second(p)[:full]}" == path
-  )
-  if full.nil?
-    unsteeled("a value of #{path}")
+def way_at(e, want, c)
+  asked = if map?(want)
+    want[:rec] or want[:pick]
   end
-  first(full)
+  found = if e.k == :variant
+    if asked.nil?
+      unsteeled("the variant #{e.n} where nothing says its type")
+    end
+    [asked, e.n]
+  else
+    path = path_name(e)
+    whole = pair_value(path, c.types)
+    head = if e.k == :field
+      path_name(e.o)
+    end
+    if whole != nil and whole[:fields] != nil and not varied?(whole)
+      [path, nil]
+    elsif head != nil and pair_value(head, c.types) != nil
+      [head, e.n]
+    elsif head != nil and asked != nil and starts_with?(asked, "#{head}<")
+      [asked, e.n]
+    elsif asked != nil and starts_with?(asked, "#{path}<")
+      [asked, nil]
+    end
+  end
+  if found != nil
+    shape = pair_value(first(found), c.types)
+    ways = ways_of(shape)
+    at = if second(found) != nil
+      find(range(length(ways)), (i) -> ways[i].name == second(found))
+    end
+    if second(found).nil? or at != nil
+      {
+        key: first(found),
+        shape:,
+        at:,
+        parts: if at.nil?
+          shape.fields
+        else
+          ways[at].parts
+        end
+      }
+    end
+  end
 end
 
-def emptied(path, c)
-  p = find(c.types, (p) -> "#{first(p)}.#{second(p)[:empty]}" == path)
-  if p != nil
-    first(p)
+def varied?(shape)
+  shape[:picks] != nil or shape[:ways] != nil or shape[:full] != nil
+end
+
+@doc """
+ways_of: a type's variants in their order, each with its parts.
+"""
+def ways_of(shape)
+  if shape[:picks] != nil
+    map((n) -> {name: n, parts: []}, shape.picks)
+  elsif shape[:ways] != nil
+    shape.ways
+  elsif shape[:full] != nil
+    [{name: shape.full, parts: shape.fields}, {name: shape.empty, parts: []}]
+  else
+    []
+  end
+end
+
+def slot_of(part)
+  part[:slot] or part.name
+end
+
+@doc """
+built: a value of the type and variant at way, from its parts by name.
+"""
+def built(way, given, env, c)
+  low_parts = map(
+    fn(g)
+      part = find(way.parts, (x) -> x.name == first(g))
+      if part.nil?
+        unsteeled("the part #{first(g)} of #{way.key}")
+      end
+      t = metal(part.type, c)
+      [
+        slot_of(part),
+        met(low(second(g), env, t, c), t, ".#{way.key}.#{part.name}", c)
+      ]
+    end,
+    given
+  )
+  nodes = map((g) -> [first(g), second(g).n], low_parts)
+  pre = flat_map(low_parts, (g) -> second(g).pre)
+  if way.shape[:picks] != nil
+    plain(way.at, {pick: way.key})
+  elsif way.shape[:ways] != nil
+    {
+      pre:,
+      n: call(
+        "%root/#{snake(way.key)}",
+        map(
+          fn(f)
+            if f.name == "tag"
+              way.at
+            else
+              own = pair_value(f.name, nodes)
+              if own.nil?
+                nothing_of(blue_type(metal(f.type, c)), c.records)
+              else
+                own
+              end
+            end
+          end,
+          way.shape.fields
+        )
+      ),
+      t: {rec: way.key}
+    }
+  elsif way.at == 1
+    plain([], {rec: way.key})
+  else
+    {pre:, n: record_node(way.key, nodes, c), t: {rec: way.key}}
+  end
+end
+
+@doc """
+is_way: what a value must hold to be of the variant at way, or nothing where there is no other.
+"""
+def is_way(way, n)
+  if way.shape[:picks] != nil
+    [call("equal?", [n, way.at])]
+  elsif way.shape[:ways] != nil
+    [call("equal?", [[sym("blue-field"), n, {kw: "tag"}], way.at])]
+  elsif way.at == 1
+    [[sym("blue-field"), n, {kw: "nil?"}]]
+  elsif way.at == 0 and way.shape[:empty] != nil
+    [call("not", [[sym("blue-field"), n, {kw: "nil?"}]])]
+  else
+    []
   end
 end
 
@@ -871,18 +1016,65 @@ def low(e, env, want, c)
       }
     }
   elsif k == :make
-    made(e, env, c)
+    made(e, env, want, c)
+  elsif k == :variant
+    built(known_way(e, want, c), [], env, c)
   elsif k == :call
     called(e, env, want, c)
+  elsif k == :is
+    so = asked_of(e, env, c)
+    {pre: so.pre, n: so.n, t: :bool}
   elsif k == :ask
     if falling(e.e) != nil
       unsteeled("`?` on a word whose failure leaves the function")
     end
-    low(e.e, env, want, c)
+    passed_on(low(e.e, env, nil, c), env, c)
   elsif member?(k, BRANCHES)
     held(e, env, want, c)
   else
     unsteeled("`#{k}` as a value")
+  end
+end
+
+@doc """
+passed_on: `?` on a value: what an Option or a Result holds, or the function left with what it lacks. Any other value cannot fail and is itself.
+"""
+def passed_on(v, env, c)
+  key = if map?(v.t)
+    v.t[:rec]
+  end
+  good = if key.nil?
+    nil
+  elsif starts_with?(key, "Option<")
+    %w[Some None]
+  elsif starts_with?(key, "Result<")
+    %w[Ok Err]
+  end
+  if good.nil?
+    v
+  else
+    so = held_still(v, c)
+    yes = known_way({k: :variant, n: good[0]}, v.t, c)
+    no = known_way({k: :variant, n: good[1]}, v.t, c)
+    part = (way) -> [sym("blue-field"), so.n, {kw: slot_of(way.parts[0])}]
+    left = if empty?(no.parts)
+      {k: :variant, n: good[1]}
+    else
+      {k: :call, f: {k: :variant, n: good[1]}, args: [{k: :id, n: "its fault"}]}
+    end
+    away = if empty?(no.parts)
+      env
+    else
+      cons(["its fault", {node: part(no), t: metal(no.parts[0].type, c)}], env)
+    end
+    {
+      pre: append(
+        so.pre,
+        [choice(all_so(is_way(yes, so.n)), [], returned(left, away, c))]
+      ),
+      n: part(yes),
+      t: metal(yes.parts[0].type, c)
+    }
   end
 end
 
@@ -933,12 +1125,12 @@ end
 def named(n, env, c)
   own = local(env, n)
   held = pair_value(n, c.consts)
-  if own != nil
+  if own != nil and own[:node] != nil
+    plain(own.node, own.t)
+  elsif own != nil
     plain(sym(own.name), own.t)
   elsif held != nil
     plain(sym("%root/#{n}"), held)
-  elsif emptied(n, c) != nil
-    plain([], {rec: emptied(n, c)})
   else
     unsteeled("the name #{n}")
   end
@@ -946,25 +1138,85 @@ end
 
 def fielded(e, env, c)
   path = path_name(e)
-  if path != nil and emptied(path, c) != nil
-    plain([], {rec: emptied(path, c)})
+  way = if path != nil and local(env, root_of(e)).nil?
+    way_at(e, nil, c)
+  end
+  if way != nil
+    built(way, [], env, c)
   else
-    o = low(e.o, env, nil, c)
-    if not map?(o.t) or o.t[:rec].nil?
-      unsteeled("the field #{e.n} of something with no fields")
-    end
+    fielded_of(low(e.o, env, nil, c), e, c)
+  end
+end
+
+def fielded_of(o, e, c)
+  if map?(o.t) and o.t[:list] != nil and e.n == "len"
+    {pre: o.pre, n: call("count", [o.n]), t: :whole}
+  elsif not map?(o.t) or o.t[:rec].nil?
+    unsteeled("the field #{e.n} of something with no fields")
+  else
     f = find(pair_value(o.t.rec, c.types).fields, (f) -> f.name == e.n)
+    if f.nil?
+      unsteeled("the field #{e.n} of #{o.t.rec}")
+    end
     {pre: o.pre, n: [sym("blue-field"), o.n, {kw: e.n}], t: metal(f.type, c)}
   end
+end
+
+def known_way(e, want, c)
+  way = way_at(e, want, c)
+  if way.nil?
+    unsteeled("the variant #{e.n}")
+  end
+  way
+end
+
+@doc """
+choice_type: the type a choice answers, told by its ways: each is worked out and thrown away. A number written bare takes the type of the ways beside it.
+"""
+def choice_type(e, env, c)
+  heard = cell([])
+  chosen(
+    e,
+    env,
+    {want: nil, give: (_n) -> [], heard:},
+    {**c, used: cell(cell_get(c.used)), found: cell([])}
+  )
+  told = reverse(cell_get(heard))
+  sure_of = find(told, (h) -> not h.bare) or first_or_nil(told)
+  if sure_of.nil?
+    unsteeled("a choice whose type nothing says")
+  end
+  sure_of.t
+end
+
+def first_or_nil(xs)
+  if empty?(xs)
+    nil
+  else
+    first(xs)
+  end
+end
+
+def bare?(e)
+  e.k == :num and suffix_of(e.s).nil? or
+    e.k == :paren and bare?(e.e) or
+    e.k == :un and bare?(e.e) or
+    e.k == :bin and bare?(e.l) and bare?(e.r)
+end
+
+def listened(e, env, sink, c)
+  t = low(e, env, nil, c).t rescue nil
+  if t != nil
+    cell_put(sink.heard, cons({t:, bare: bare?(e)}, cell_get(sink.heard)))
+  end
+  []
 end
 
 @doc """
 held: a choice as a value: a name the choice gives its answer to.
 """
-def held(e, env, want, c)
-  if want.nil?
-    unsteeled("a choice whose type nothing says")
-  end
+def held(e, env, asked, c)
+  want = asked or choice_type(e, env, c)
   x = fresh_name(c, "held")
   {
     pre: cons(
@@ -997,13 +1249,17 @@ def chosen(e, env, sink, c)
   elsif k == :paren
     chosen(e.e, env, sink, c)
   elsif k == :if
-    asked = low(e.c, env, :bool, c)
+    asked = asked_of(e.c, env, c)
     no = if e[:no].nil?
       silent(sink)
     else
       chosen(e.no, env, sink, c)
     end
-    both(asked.pre, [choice(asked.n, chosen(e.yes, env, sink, c), no)])
+    so = bound(asked.binds, env, c)
+    both(
+      asked.pre,
+      [choice(asked.n, both(so.lets, chosen(e.yes, so.env, sink, c)), no)]
+    )
   elsif k == :provide
     map(
       fn(l)
@@ -1020,9 +1276,82 @@ def chosen(e, env, sink, c)
     matched(e, env, sink, c)
   elsif member?(k, %i[break continue return])
     statement(e, env, c).steps
+  elsif sink[:heard] != nil
+    listened(e, env, sink, c)
   else
     given_to(sink, low(e, env, sink.want, c), c)
   end
+end
+
+@doc """
+asked_of: a question, which may name parts of what it asks (`x is .Some(v) && v > 1`): the steps before it, the question as one value, and the names it gives.
+"""
+def asked_of(e, env, c)
+  if e.k == :paren
+    asked_of(e.e, env, c)
+  elsif e.k == :is
+    v = held_still(low(e.l, env, nil, c), c)
+    so = fits(e.r, v.n, v.t, c)
+    {pre: v.pre, n: all_so(so.conds), binds: so.binds}
+  elsif e.k == :bin and e.op == "&&"
+    l = asked_of(e.l, env, c)
+    r = asked_of(e.r, append(map(seen_as, l.binds), env), c)
+    if r.pre != []
+      unsteeled("a step inside `&&`")
+    end
+    {pre: l.pre, n: call("and", [l.n, r.n]), binds: append(l.binds, r.binds)}
+  else
+    v = low(e, env, :bool, c)
+    {pre: v.pre, n: v.n, binds: []}
+  end
+end
+
+def seen_as(b)
+  [first(b), {node: second(b), t: third(b)}]
+end
+
+def all_so(conds)
+  if empty?(conds)
+    sym("#t")
+  else
+    reduce((a, b) -> call("and", [a, b]), first(conds), rest(conds))
+  end
+end
+
+@doc """
+held_still: a value under a name, so it is worked out once however often it is asked.
+"""
+def held_still(v, c)
+  if map?(v.n) and v.n[:sym] != nil
+    v
+  else
+    x = fresh_name(c, "asked")
+    {
+      pre: append(v.pre, [[sym("let"), sym(x), blue_type(v.t), v.n]]),
+      n: sym(x),
+      t: v.t
+    }
+  end
+end
+
+@doc """
+bound: the names a pattern gives, each a step, and what the names hold from there on.
+"""
+def bound(binds, env, c)
+  reduce(
+    fn(acc, b)
+      own = fresh_name(c, first(b))
+      {
+        env: cons([first(b), {name: own, t: third(b)}], acc.env),
+        lets: append(
+          acc.lets,
+          [[sym("let"), sym(own), blue_type(third(b)), second(b)]]
+        )
+      }
+    end,
+    {env:, lets: []},
+    binds
+  )
 end
 
 def choice(c, yes, no)
@@ -1030,7 +1359,9 @@ def choice(c, yes, no)
 end
 
 def silent(sink)
-  if sink.want == :unit
+  if sink[:heard] != nil
+    []
+  elsif sink.want == :unit
     give = sink.give
     give(0)
   else
@@ -1115,10 +1446,7 @@ def matched(e, env, sink, c)
       ]
     )
   else
-    v = low(e.e, env, nil, c)
-    if v.n[:sym].nil?
-      unsteeled("a `match` on something with no name")
-    end
+    v = held_still(low(e.e, env, nil, c), c)
     both(v.pre, armed(e.arms, v, env, sink, c))
   end
 end
@@ -1129,37 +1457,31 @@ def armed(arms, v, env, sink, c)
   end
   arm = first(arms)
   asked = fits(arm.pattern, v.n, v.t, c)
-  named_in = reduce(
-    fn(acc, b)
-      own = fresh_name(c, first(b))
-      {
-        env: cons([first(b), {name: own, t: third(b)}], acc.env),
-        lets: append(
-          acc.lets,
-          [[sym("let"), sym(own), blue_type(third(b)), second(b)]]
-        )
-      }
+  guard = if arm[:guard] != nil
+    asked_of(arm.guard, append(map(seen_as, asked.binds), env), c)
+  end
+  if guard != nil and guard.pre != []
+    unsteeled("a step inside a guard")
+  end
+  conds = if guard.nil?
+    asked.conds
+  else
+    append(asked.conds, [guard.n])
+  end
+  so = bound(
+    if guard.nil?
+      asked.binds
+    else
+      append(asked.binds, guard.binds)
     end,
-    {env:, lets: []},
-    asked.binds
+    env,
+    c
   )
-  way = both(named_in.lets, chosen(arm.body, named_in.env, sink, c))
-  if empty?(asked.conds)
-    way
-  elsif length(arms) == 1
+  way = both(so.lets, chosen(arm.body, so.env, sink, c))
+  if empty?(conds) or length(arms) == 1 and guard.nil?
     way
   else
-    [
-      choice(
-        reduce(
-          (a, b) -> call("and", [a, b]),
-          first(asked.conds),
-          rest(asked.conds)
-        ),
-        way,
-        armed(rest(arms), v, env, sink, c)
-      )
-    ]
+    [choice(all_so(conds), way, armed(rest(arms), v, env, sink, c))]
   end
 end
 
@@ -1167,39 +1489,86 @@ end
 fits: what a pattern asks of a value, and the names it gives to its parts.
 """
 def fits(p, n, t, c)
-  path = path_name(p)
-  if p.k == :id and emptied(p.n, c).nil?
-    {conds: [], binds: [[p.n, n, t]]}
-  elsif p.k == :rest or p.k == :all
+  k = p.k
+  if k == :rest or k == :all or k == :id and p.n == "_"
     {conds: [], binds: []}
-  elsif path != nil and emptied(path, c) != nil
-    {conds: [[sym("blue-field"), n, {kw: "nil?"}]], binds: []}
-  elsif p.k == :make
-    name = owner_of(path_name(p.of), c)
-    own = pair_value(name, c.types)
-    inner = map(
-      fn(f)
-        if f.k == :rest
-          {conds: [], binds: []}
-        else
-          part = [sym("blue-field"), n, {kw: f.name}]
-          of = metal(find(own.fields, (x) -> x.name == f.name).type, c)
-          fits(f[:e] or {k: :id, n: f.name}, part, of, c)
-        end
+  elsif k == :paren
+    fits(p.e, n, t, c)
+  elsif k == :num or k == :bool or k == :str or k == :un
+    {conds: [call("equal?", [n, low(p, [], t, c).n])], binds: []}
+  elsif k == :bin and p.op == "|"
+    l = fits(p.l, n, t, c)
+    r = fits(p.r, n, t, c)
+    if l.binds != [] or r.binds != []
+      unsteeled("a name given by one of several patterns")
+    end
+    {conds: [call("or", [all_so(l.conds), all_so(r.conds)])], binds: []}
+  elsif k == :range
+    at = (x) -> {n: low(x, [], t, c).n, t:}
+    from = if p.l != nil
+      [weighed(">=", {n:, t:}, at(p.l))]
+    end
+    to = if p.r != nil
+      [
+        weighed(
+          if p.closed
+            "<="
+          else
+            "<"
+          end,
+          {n:, t:},
+          at(p.r)
+        )
+      ]
+    end
+    {conds: append(from or [], to or []), binds: []}
+  elsif k == :id and pair_value(p.n, c.consts) != nil
+    {conds: [call("equal?", [n, sym("%root/#{p.n}")])], binds: []}
+  elsif k == :id
+    {conds: [], binds: [[p.n, n, t]]}
+  elsif k == :call or k == :make or k == :variant or k == :field
+    way = known_way(
+      if k == :call
+        p.f
+      elsif k == :make
+        p.of
+      else
+        p
       end,
-      p.fields
+      t,
+      c
     )
-    asked = if own[:empty] != nil
-      [call("not", [[sym("blue-field"), n, {kw: "nil?"}]])]
+    given = if k == :call
+      map((i) -> [way.parts[i].name, p.args[i]], range(length(p.args)))
+    elsif k == :make
+      map(
+        (f) -> [f.name, f[:e] or {k: :id, n: f.name}],
+        filter((f) -> f.k != :rest, p.fields)
+      )
     else
       []
     end
+    inner = map(
+      fn(g)
+        part = find(way.parts, (x) -> x.name == first(g))
+        if part.nil?
+          unsteeled("the part #{first(g)} of #{way.key}")
+        end
+        fits(
+          second(g),
+          [sym("blue-field"), n, {kw: slot_of(part)}],
+          metal(part.type, c),
+          c
+        )
+      end,
+      given
+    )
     {
-      conds: append(asked, flat_map(inner, (x) -> x.conds)),
+      conds: append(is_way(way, n), flat_map(inner, (x) -> x.conds)),
       binds: flat_map(inner, (x) -> x.binds)
     }
   else
-    unsteeled("the pattern #{p.k}")
+    unsteeled("the pattern #{k}")
   end
 end
 
@@ -1207,8 +1576,18 @@ def called(e, env, want, c)
   path = path_name(e.f)
   fun = pair_value(path, c.fns)
   steel = pair_value(path, STEEL)
+  way = if e.f.k == :variant or path != nil and local(env, root_of(e.f)).nil?
+    way_at(e.f, want, c)
+  end
   if fun != nil
     called_own(fun, e, env, c)
+  elsif way != nil and length(way.parts) == length(e.args)
+    built(
+      way,
+      map((i) -> [way.parts[i].name, e.args[i]], range(length(e.args))),
+      env,
+      c
+    )
   elsif steel != nil
     args = map((a) -> low(a, env, nil, c), e.args)
     {
@@ -1614,15 +1993,35 @@ statement: one statement as steps, and the names in reach after it.
 """
 def statement(s, env, c)
   k = s.k
-  if k == :let
+  if k == :let and s.pattern.k != :id
+    v = held_still(
+      low(
+        s.value,
+        env,
+        if s[:type] != nil
+          metal(s.type, c)
+        end,
+        c
+      ),
+      c
+    )
+    asked = fits(s.pattern, v.n, v.t, c)
+    so = bound(asked.binds, env, c)
+    other = if s[:other] != nil
+      [choice(all_so(asked.conds), [], block(s.other.body, env, NOWHERE, c))]
+    elsif asked.conds != []
+      unsteeled("a `let` that may not fit")
+    else
+      []
+    end
+    {steps: append(append(v.pre, other), so.lets), env: so.env}
+  elsif k == :let
     t = if s[:type] != nil
       metal(s.type, c)
     end
     own = fresh_name(c, s.pattern.n)
     if member?(s.value.k, BRANCHES)
-      if t.nil?
-        unsteeled("#{s.pattern.n}: a choice whose type nothing says")
-      end
+      t = t or choice_type(s.value, env, c)
       ty = blue_type(t)
       {
         steps: cons(
@@ -1658,8 +2057,9 @@ def statement(s, env, c)
   elsif member?(k, %i[break continue])
     {steps: [[sym(to_s(k))]], env:}
   elsif k == :while
-    asked = low(s.c, env, :bool, c)
-    body = block(s.body.body, env, NOWHERE, c)
+    asked = asked_of(s.c, env, c)
+    so = bound(asked.binds, env, c)
+    body = both(so.lets, block(s.body.body, so.env, NOWHERE, c))
     {
       steps: if empty?(asked.pre)
         [looped(asked.n, [], body)]
@@ -1829,7 +2229,33 @@ def procedure(f, c0)
 end
 
 @doc """
-shaped: a struct or an enum as this level holds one: its fields, and for an enum the variant with nothing in it. An enum of one full variant and at most one empty one is a record or nil.
+PRELUDE: the types every Blood file has.
+"""
+PRELUDE = [
+  {
+    k: :enum,
+    name: "Option",
+    params: ["T"],
+    variants: [
+      {name: "None", fields: []},
+      {name: "Some", fields: [{name: "0", type: {n: "T", a: []}}]}
+    ]
+  },
+  {
+    k: :enum,
+    name: "Result",
+    params: %w[T E],
+    variants: [
+      {name: "Ok", fields: [{name: "0", type: {n: "T", a: []}}]},
+      {name: "Err", fields: [{name: "0", type: {n: "E", a: []}}]}
+    ]
+  }
+]
+
+@doc """
+shaped: a struct or an enum as this level holds one. An enum whose variants carry nothing is a small number (picks). One of a single full variant with named parts and at most one empty one is a record or nil. Any other is one record: a tag, and slots its variants share, each slot for parts of one type.
+
+    shaped({k: :enum, variants: [{name: "A", fields: []}, {name: "B", fields: []}]}) #=> {picks: ["A", "B"]}
 """
 def shaped(item)
   if item.k == :struct
@@ -1837,18 +2263,129 @@ def shaped(item)
   else
     full = filter((v) -> length(v[:fields] or []) > 0, item.variants)
     bare = filter((v) -> length(v[:fields] or []) == 0, item.variants)
-    if length(full) != 1 or length(bare) > 1
-      unsteeled("the enum #{item.name}")
+    if empty?(full)
+      {picks: map((v) -> v.name, item.variants)}
+    elsif length(full) == 1 and
+        length(bare) < 2 and
+        full[0].fields[0].name != "0"
+      {
+        fields: full[0].fields,
+        full: full[0].name,
+        empty: if empty?(bare)
+          nil
+        else
+          bare[0].name
+        end
+      }
+    else
+      slotted(item.variants)
     end
-    {
-      fields: full[0].fields,
-      full: full[0].name,
-      empty: if empty?(bare)
-        nil
+  end
+end
+
+def slotted(variants)
+  ways = map(
+    fn(v)
+      fields = v[:fields] or []
+      keys = map((f) -> type_key(f.type), fields)
+      {
+        name: v.name,
+        parts: map(
+          fn(i)
+            nth_of = length(filter((k) -> k == keys[i], take(i, keys)))
+            {
+              name: fields[i].name,
+              type: fields[i].type,
+              slot: "#{snake(keys[i])}__#{nth_of}"
+            }
+          end,
+          range(length(fields))
+        )
+      }
+    end,
+    variants
+  )
+  slots = distinct(
+    map(
+      (p) -> {name: p.slot, type: {n: p.type.n, a: p.type[:a] or []}},
+      flat_map(ways, (w) -> w.parts)
+    )
+  )
+  {fields: cons({name: "tag", type: {n: "i64", a: []}}, slots), ways:}
+end
+
+@doc """
+instances: the types the program makes of a type that takes others, each once, by its key.
+"""
+def instances(its, generic)
+  found = distinct(flat_map(its, (x) -> types_in(x, generic)))
+  instances_from(found, [], generic)
+end
+
+def instances_from(asked, done, generic)
+  fresh = filter((t) -> pair_value(type_key(t), done).nil?, asked)
+  if empty?(fresh)
+    done
+  else
+    made_now = map(
+      (t) -> [type_key(t), filled_in(pair_value(t.n, generic), t.a)],
+      fresh
+    )
+    instances_from(
+      distinct(flat_map(map(second, made_now), (x) -> types_in(x, generic))),
+      append(done, made_now),
+      generic
+    )
+  end
+end
+
+def types_in(x, generic)
+  if list?(x)
+    flat_map(x, (y) -> types_in(y, generic))
+  elsif map?(x)
+    own = if string?(x[:n]) and
+        list?(x[:a]) and
+        x[:a] != [] and
+        pair_value(x.n, generic) != nil
+      [{n: x.n, a: x.a}]
+    else
+      []
+    end
+    append(own, flat_map(map_entries(x), (kv) -> types_in(second(kv), generic)))
+  else
+    []
+  end
+end
+
+@doc """
+filled_in: a type with each type it takes put where its name stood.
+"""
+def filled_in(item, given)
+  names = map(
+    fn(p)
+      if string?(p)
+        p
       else
-        bare[0].name
+        p.name
       end
-    }
+    end,
+    item.params
+  )
+  put_types(
+    {**item, params: []},
+    map((i) -> [names[i], given[i]], range(length(names)))
+  )
+end
+
+def put_types(x, given)
+  if list?(x)
+    map((y) -> put_types(y, given), x)
+  elsif not map?(x)
+    x
+  elsif string?(x[:n]) and empty?(x[:a] or []) and pair_value(x.n, given) != nil
+    pair_value(x.n, given)
+  else
+    each_field((y) -> put_types(y, given), x)
   end
 end
 
@@ -1878,7 +2415,7 @@ end
 
 def sized_forms(its, keys)
   found = cell([])
-  forms = forms_with(settled_types(its, keys), found)
+  forms = forms_with(settled_types(its, keys), found, keys)
   more = distinct(append(keys, cell_get(found)))
   if length(more) == length(keys)
     forms
@@ -1887,9 +2424,33 @@ def sized_forms(its, keys)
   end
 end
 
-def forms_with(its, found)
+def sized_parts(p, keys)
+  item = second(p)
+  if item.k == :struct
+    {**item, fields: field_sizes(item.fields, first(p), keys)}
+  else
+    {
+      **item,
+      variants: map(
+        (v) -> {**v, fields: field_sizes(v[:fields] or [], first(p), keys)},
+        item.variants
+      )
+    }
+  end
+end
+
+def forms_with(its, found, keys)
   of = (k) -> filter((i) -> i.k == k, its)
-  types = map((i) -> [i.name, shaped(i)], append(of(:struct), of(:enum)))
+  own = append(of(:struct), of(:enum))
+  takes = (i) -> not empty?(i[:params] or [])
+  generic = map((i) -> [i.name, i], append(PRELUDE, filter(takes, own)))
+  types = append(
+    map((i) -> [i.name, shaped(i)], filter((i) -> not takes(i), own)),
+    map(
+      (p) -> [first(p), shaped(sized_parts(p, keys))],
+      instances(its, generic)
+    )
+  )
   fns = of(:fn)
   ns = map((i) -> i.ns, its)
   c1 = {
@@ -1905,7 +2466,10 @@ def forms_with(its, found)
     ns:
   }
   c2 = {**c1, consts: map((k) -> [k.name, metal(k.type, c1)], of(:const))}
-  records = map((p) -> record_form(p, c2), types)
+  records = map(
+    (p) -> record_form(p, c2),
+    filter((p) -> second(p)[:picks].nil?, types)
+  )
   c = {**c2, records:}
   given = map(
     (f) -> tuple_form(fun_name(f.name), outs_named(f, c)),
@@ -2047,11 +2611,11 @@ end
 test "a number that may lie below nothing is cut toward nothing when it is divided"
   assert contains?(
     said_by("fn f(a: i64, b: i64) -> i64 { a / b }"),
-    "quotient(a, b)"
+    "9223372036854775807, a, b)"
   )
   assert contains?(
     said_by("fn f(a: i32, b: i32) -> i32 { a % b }"),
-    "fits(left_over(a, b), -2147483648, 2147483647)"
+    "rem_in(a, b)"
   )
   assert contains?(said_by("fn f(a: u64, b: u64) -> u64 { a % b }"), "a % b")
 end
@@ -2182,4 +2746,178 @@ test "a Blood name that is a word of blue's own is given another"
   )
   assert contains?(out, "def f(n_end: Int, n_list: List(Int))")
   assert contains?(out, "n_count__s1 = count(n_list)")
+end
+
+SHAPES = unlines(
+  [
+    "enum Side { Bid, Ask }",
+    "enum Shape { Dot, Circle(f64), Box { w: f64, h: f64 } }",
+    "enum Tree { Leaf, Node { left: i64, right: i64 } }",
+    "struct Pair<A, B> { one: A, two: B }"
+  ]
+)
+
+def said_of(body)
+  said_by("#{SHAPES}#{body}")
+end
+
+def why_of(body)
+  told_why("#{SHAPES}#{body}")
+end
+
+test "an enum that carries nothing is a small number, and a comparison of two is one of numbers"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(s: Side) -> Side { match s { Side.Bid => .Ask, .Ask => Side.Bid } }",
+        "fn g(a: Side) -> bool { a == .Ask }"
+      ]
+    )
+  )
+  assert contains?(text, "def f(s: Int) -> Int")
+  assert contains?(text, "s == 0")
+  assert contains?(text, "a == 1")
+  assert not contains?(text, "record side")
+end
+
+test "an enum whose variants carry parts is one record with a tag, its parts shared by type"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(r: f64) -> Shape { Shape.Circle(r) }",
+        "fn g(s: Shape) -> f64 { match s { .Dot => 0.0, .Circle(r) => r, .Box { w, h: tall } => w * tall } }",
+        "fn k() -> Shape { Shape.Dot }"
+      ]
+    )
+  )
+  assert contains?(text, "record shape(tag: Int, f64__0: Float, f64__1: Float)")
+  assert contains?(text, "shape(1, r, 0.0)")
+  assert contains?(text, "shape(0, 0.0, 0.0)")
+  assert contains?(text, "s.tag == 1")
+  assert contains?(why_of("fn f() -> Shape { Shape.Round }"), "Shape")
+end
+
+test "an enum of one full variant and one empty is a record or nil"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(t: Tree) -> i64 { match t { .Leaf => 0, .Node { left, .. } => left } }",
+        "fn g() -> Tree { .Leaf }"
+      ]
+    )
+  )
+  assert contains?(text, "t.nil?")
+  assert not contains?(text, "tree(tag")
+end
+
+test "a type that takes others is made once for each of them"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(a: u8) -> Pair<u8, Side> { Pair { one: a, two: .Ask } }",
+        "fn g(a: bool) -> Option<Pair<bool, bool>> { .Some(Pair { one: a, two: a }) }"
+      ]
+    )
+  )
+  assert contains?(text, "record pair_u8_side(one: Int, two: Int)")
+  assert contains?(text, "record pair_bool_bool(one: Bool, two: Bool)")
+  assert contains?(text, "record option_pair_bool_bool(tag: Int")
+end
+
+test "a guard is asked with what its pattern names, and the arms after it are still tried"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(n: i64) -> i64 { match n { 1 | 2 => 7, m if m > 9 => m, _ => 0 } }",
+        "fn g(s: Shape) -> i64 { match s { .Circle(r) if r > 1.0 => 1, .Circle(_) => 2, _ => 3 } }"
+      ]
+    )
+  )
+  assert contains?(text, "(n == 1) or (n == 2)")
+  assert contains?(text, "n > 9")
+  assert contains?(text, "s.f64__0 > 1.0")
+  assert contains?(
+    why_of("fn f(n: i64) -> i64 { match n { a | b => 1, _ => 0 } }"),
+    "one of several patterns"
+  )
+  assert contains?(
+    why_of("fn f(n: i64) -> i64 { match n { m if m > 9 => m } }"),
+    "no arm"
+  )
+end
+
+test "a question may name what it finds, in an if, a while and a let"
+  text = said_of(
+    join_lines(
+      [
+        "fn one(n: u8) -> Option<u8> { if n > 3u8 { return .Some(n) }",
+        " .None }",
+        "fn f(n: u8) -> u64 { if one(n) is .Some(v) && v > 4u8 { v.to_u64() } else { 0 } }",
+        "fn g(n: u8) -> u64 { let .Some(v) = one(n) else { return 1 }",
+        " v.to_u64() }",
+        "fn h(n: u8) -> u64 { let mut k = 0u64",
+        " while one(n) is .Some(_) { k = k + 1",
+        " if k > 3 { break } }",
+        " k }"
+      ]
+    )
+  )
+  assert contains?(text, "tag == 1")
+  assert contains?(text, "u8__0 > 4")
+  assert contains?(
+    why_of(join_lines(["fn f(n: u8) -> u8 { let .Some(v) = .None", " v }"])),
+    "nothing says its type"
+  )
+  assert contains?(
+    why_of(
+      join_lines(["fn f(o: Option<u8>) -> u8 { let .Some(v) = o", " v }"])
+    ),
+    "may not fit"
+  )
+end
+
+test "a failure asked about with ? leaves the function with it"
+  text = said_of(
+    join_lines(
+      [
+        "fn cut(a: i64, b: i64) -> Result<i64, Side> { if b == 0 { return .Err(.Ask) }",
+        " .Ok(a / b) }",
+        "fn f(a: i64) -> Result<f64, Side> { let q = cut(a, 2)?",
+        " .Ok(q.to_f64()) }",
+        "fn o(a: Option<i64>) -> Option<bool> { let v = a?",
+        " .Some(v > 0) }"
+      ]
+    )
+  )
+  assert contains?(text, "result_f64_side(1, 0.0, ")
+  assert contains?(text, "option_bool(0, false)")
+end
+
+test "a choice takes its type from its ways, a bare number from the way beside it"
+  text = said_of(
+    join_lines(
+      [
+        "fn f(a: f64, b: bool) -> f64 { let x = if b { a } else { 1.5 }",
+        " x }",
+        "fn g(a: u8, b: bool) -> u8 { let x = if b { 1 } else { a }",
+        " x }"
+      ]
+    )
+  )
+  assert contains?(text, "def f(a: Float, b: Bool) -> Float")
+  assert contains?(
+    why_of(
+      join_lines(
+        [
+          "fn f(b: bool) -> i64 { let x = if b { return 1 } else { return 2 }",
+          " x }"
+        ]
+      )
+    ),
+    "nothing says"
+  )
+end
+
+test "text is not made of a value with parts"
+  assert contains?(why_of("fn f(s: Side) -> str { \"$s\" }"), "with parts")
 end

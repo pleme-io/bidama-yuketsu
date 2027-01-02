@@ -25,6 +25,7 @@ export YUKETSU_LIBRARY__DIR=$PWD/blood/std          # the switch: unset, nothing
 export YUKETSU_LIBRARY__LAYERS=$PWD/layers
 blue run main.b - FILE                          # run the tests of a file
 blue run main.b run - FILE ARGS                 # run a program
+blue run main.b cast FILE > out.b               # the same program as blue source, to compile
 blue run main.b freeze - FILE OUT               # write it as a blue program
 ```
 

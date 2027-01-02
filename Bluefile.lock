@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "bluefile_b3": "b3:dba4675a042097de656931fddb8f40f7df67936d5c608f7dd390f8fbe2b8f8b3",
+  "bluefile_b3": "b3:6b6932d0e0f3aa8a68e348e4cb7d0cc0bb8422403a5a090bca2ce0ce750f9bbd",
   "manifest": {
     "schema": 1,
     "name": "bidama-yuketsu",
@@ -10,6 +10,10 @@
     "sources": {
       "bidama-kikaigo": {
         "url": "github:pleme-io/bidama-kikaigo",
+        "dir": "bidamas"
+      },
+      "bidama-kuzushi": {
+        "url": "github:pleme-io/bidama-kuzushi",
         "dir": "bidamas"
       },
       "bidama-tsugiki": {
@@ -51,6 +55,12 @@
       "rev": "a08b1be090546e4f1b72b8e4dfccf74ac8b434e7",
       "narHash": "sha256-srV9Vof6T3zlpypjjBahVjcOpcwDvPURdrqtAmHYm8s=",
       "storePath": "/nix/store/dxnv8pr22gf9akgjd9gzaxgp7aiji4b6-source"
+    },
+    "bidama-kuzushi": {
+      "url": "github:pleme-io/bidama-kuzushi",
+      "rev": "c36627bc35a0670f5b7ceff28cb724f65837193c",
+      "narHash": "sha256-JfcHz+9PrV8AeJhMLfilI6XfUMx4ouELe+STgRWlwxc=",
+      "storePath": "/nix/store/zjd0y0rmqixzxv7l4hpraqm0axja8gh0-source"
     },
     "bidama-tsugiki": {
       "url": "github:pleme-io/bidama-tsugiki",
