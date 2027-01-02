@@ -34,8 +34,33 @@ One part decides what Blood means, and two parts write it down.
 | ✅ 1 | `target` split out of `user_call`; nothing else changes | every test of `utsusu` still passes |
 | ✅ 2 | `hagane` starts at `main` and casts what it asks for, once for each choice of types | the eleven programs cast to the same source as before |
 | ✅ 3 | functions that take types, methods, and files beside the one named | a program of two files with a generic function |
-| ⏳ 4 | Blood's own library, cast from its source: bytes, text, parts of a list | `lz4` and `smhasher3-hash` |
-| ⏳ 5 | `f32`, tuples, maps | `ray-tracer`, `order-book` |
+| ✅ 4 | the system layers a program is given, and the list words `clear`, `clone`, `is_empty` and `push_*` | a program that uses each prints what Blood's build prints |
+| ⏳ 5 | failures as values: `fail`, `try`, `catch`, `fails` | 64 benchmark files name a failure |
+| ⏳ 6 | a part of a list, `xs[a..b]`, with no copy | 48 benchmark files take one; then `smhasher3-hash` |
+| ⏳ 7 | the machine's words of Blood's library, files and arguments | `lz4` |
+| ⏳ 8 | `f32`, tuples, maps | `ray-tracer`, `order-book` |
+
+## Failures (step 5)
+
+A function that can fail answers a record: a tag, the answer, and the parts of
+each failure it names. That is the form an enum has already, so nothing new is
+needed after `hagane`.
+
+| Blood | The form |
+|---|---|
+| `fail E { at: 3 }` | answers the record with the tag of `E` |
+| `f()?` | asks the tag; where it is a failure, answers it as this function's own |
+| `try { … } catch { E { at } => … }` | the same question, answered by the arm that names `E` |
+| a function that names no failure | keeps its plain answer |
+
+## A part of a list (step 6)
+
+| Question | Answer |
+|---|---|
+| what it is | the list, where the part begins and how long it is: three values, no copy |
+| which function takes one | each function is cast once for a whole list and once for a part, by what it is given, as it is for types |
+| who owns it | `kuzushi`, since Go's slices are the same thing |
+| what it needs of the compiler | `take` and `drop` where a part is kept as a list of its own (`truncate`, `pop`) |
 
 ## Rules
 

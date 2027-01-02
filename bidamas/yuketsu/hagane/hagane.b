@@ -78,7 +78,13 @@ SIGNED = %i[i16 i32 i8 int]
 
 BRANCHES = %i[block if match provide try]
 
-QUIET_LAYERS = %w[std.sys.SystemEnv std.sys.SystemStdio std.mem.Arena]
+QUIET_LAYERS = %w[
+  std.mem.Arena
+  std.sys.Host
+  std.sys.SystemEnv
+  std.sys.SystemFs
+  std.sys.SystemStdio
+]
 
 COMPARED = [%w[== equal?], %w[!= not=], %w[< <], %w[<= <=], %w[> >], %w[>= >=]]
 
@@ -1851,7 +1857,7 @@ def called(e, env, want, c)
     plain([sym("list")], :bytes)
   elsif path == "std.sys.Stdio.write_out"
     v = low(first(e.args), env, nil, c)
-    word = if v.t == :bytes
+    word = if v.t == :bytes or v.t == {list: :byte}
       "kiban/put_bytes"
     else
       "kiban/put_text"
@@ -2200,6 +2206,19 @@ def turned(n, from, to)
   end
 end
 
+PUSHED = [["push_byte", :byte], ["push_i64", :int], ["push_u64", :whole]]
+
+def listed?(kind)
+  kind == :bytes or map?(kind) and kind[:list] != nil
+end
+
+@doc """
+pointed?: whether a value is one of the program's own types, whose `clone` may be a function of its own.
+"""
+def pointed?(kind)
+  map?(kind) and key_of(kind) != nil
+end
+
 def method(e, env, want, c)
   m = e.f.n
   o = low(e.f.o, env, nil, c)
@@ -2289,12 +2308,30 @@ def method(e, env, want, c)
       n: 0,
       t: :unit
     }
-  elsif member?(m, %w[push_byte push_str]) and o.t == :bytes
-    v = low(first(args), env, nil, c)
+  elsif m == "clone" and empty?(args) and not pointed?(o.t)
+    o
+  elsif m == "is_empty" and listed?(o.t)
+    {**o, n: call("equal?", [call("count", [o.n]), 0]), t: :bool}
+  elsif m == "is_empty" and o.t == :str
+    {**o, n: call("equal?", [call("length", [o.n]), 0]), t: :bool}
+  elsif m == "clear" and (listed?(o.t) or o.t == :str)
+    none = if o.t == :str
+      {str: ""}
+    else
+      [sym("list")]
+    end
+    {pre: both(o.pre, changed(e.f.o, none, env, c)), n: 0, t: :unit}
+  elsif member?(m, %w[push_byte push_bytes push_i64 push_str push_u64]) and
+      (o.t == :bytes or o.t == {list: :byte})
+    v = low(first(args), env, pair_value(m, PUSHED), c)
     more = if m == "push_byte"
       [sym("list"), v.n]
-    else
+    elsif m == "push_bytes"
+      v.n
+    elsif m == "push_str"
       call("text_bytes", [v.n])
+    else
+      call("text_bytes", [call("concat", [as_text(v), {str: ""}])])
     end
     {
       pre: both(
@@ -3437,4 +3474,30 @@ test "a program takes what it asks for from other files, once for each choice of
   assert contains?(text, "def two_far_same_bool(x: Bool)")
   assert length(split(text, "def two_far_same_u64")) == 2
   assert not contains?(text, "unused")
+end
+
+test "a list of bytes grows by bytes, text and numbers, is emptied, and is asked whether it holds any"
+  text = said_by(
+    join_lines(
+      [
+        "fn f(n: u64) -> bool {",
+        "  let out: Vec<u8> = []",
+        "  out.push_str(\"n=\")",
+        "  out.push_u64(n)",
+        "  let kept = out.clone()",
+        "  out.clear()",
+        "  out.push_bytes(kept)",
+        "  kept.is_empty()",
+        "}"
+      ]
+    )
+  )
+  assert contains?(text, "text_bytes(\"n=\")")
+  assert contains?(text, "(count(kept__s4) == 0)")
+end
+
+test "a list of bytes goes out as bytes"
+  text = said_by("fn f() -> u8 { provide { std.sys.Host } { let b: Vec<u8> = [65u8] try { std.sys.Stdio.write_out(b.view_of())? 0u8 } catch { _ => 1u8 } } }")
+  assert contains?(text, "put_bytes(")
+  assert not contains?(text, "put_text(")
 end
