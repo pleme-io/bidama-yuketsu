@@ -4,19 +4,20 @@ hagane (鋼, steel): a Blood program as blue source that compiles to machine cod
     cast("namespace a\nfn twice(n: i64) -> i64 { n * 2 }") #=> "def twice(n: Int) -> Int\n(n * 2)\nend\n"
 """
 
+use("junjo", [:sort_by])
 use("kuzushi/front", [:pair_value])
 use("kuzushi/steps", %i[nothing_of tuple_form tuple_name unstepped])
 use("kuzushi/written", [:written])
 use("moji", [:substring])
-use("retsu", %i[first flat_map rest])
+use("retsu", %i[first flat_map last rest])
 use("tsugiki/haba", [:number_bits])
 use("yuketsu/kumu", [:items])
+use("yuketsu/utsusu")
 
 @doc """
 KINDS: Blood's numbers and the kind each is held as.
 """
 KINDS = [
-  ["bits64", :bits],
   ["f64", :float],
   ["i16", :i16],
   ["i32", :i32],
@@ -162,35 +163,167 @@ def snake(name)
 end
 
 @doc """
-metal: a Blood type as this level holds it: :whole (never below nothing), :bits (a u64 of any size), :int, a narrower number (ENDS), :float, :bool, :str, :bytes, :unit, {list: t}, or {rec: NAME}.
+metal: a Blood type as this level holds it: :whole (never below nothing), :bits (a u64 of any size), :int, a narrower number (ENDS), :float, :bool, :str, :bytes, :unit, {list: t}, {pick: KEY, name: n} or {rec: KEY, name: n}.
 
-    metal({n: "Vec", a: [{n: "u64"}]}, {types: []}) #=> {list: :whole}
+    metal({n: "Vec", a: [{n: "u64", a: []}]}, started([], (_k) -> [], [])) #=> {list: :whole}
 """
-def metal(t, c)
-  n = t.n
-  if pair_value(n, KINDS) != nil
-    pair_value(n, KINDS)
-  elsif n == "bool"
-    :bool
-  elsif n == "str"
-    :str
-  elsif n == "()"
-    :unit
-  elsif member?(n, LISTS)
-    {list: metal(first(t.a), c)}
-  elsif n == "std.bytes.Bytes"
-    :bytes
+def metal(written_type, c)
+  t = if pair_value(written_type.n, KINDS) != nil
+    written_type
   else
-    key = type_key(t)
-    own = pair_value(key, c.types)
-    if own.nil?
-      unsteeled("the type #{key}")
-    elsif own[:picks] != nil
-      {pick: key}
+    yuketsu::utsusu::settle(c.o, c.ns, written_type, c.vars)
+  end
+  if t.nil?
+    unsteeled("the type #{type_key(written_type)}")
+  elsif pair_value(t.n, KINDS) != nil
+    pair_value(t.n, KINDS)
+  elsif t.n == "bool"
+    :bool
+  elsif t.n == "str"
+    :str
+  elsif t.n == "()"
+    :unit
+  elsif t[:bytes] == true
+    :bytes
+  elsif t.n == "Vec"
+    {list: widened(metal(first(t.a), c), "[]", c)}
+  else
+    shape = shape_of(t, c)
+    if shape[:picks] != nil
+      {pick: shape.key, name: shape.name}
     else
-      {rec: key}
+      {rec: shape.key, name: shape.name}
     end
   end
+end
+
+@doc """
+widened: the kind of a place, :bits where a number of any size was found to land there.
+
+    widened(:whole, "f/n", {keys: ["f/n"]}) #=> :bits
+"""
+def widened(kind, at, c)
+  if (kind.nil? or kind == :whole) and member?(at, c.keys)
+    :bits
+  elsif map?(kind) and kind[:list] != nil
+    {list: widened(kind.list, "[]", c)}
+  else
+    kind
+  end
+end
+
+def metal_at(t, at, c)
+  kind = if t != nil
+    metal(t, c)
+  end
+  widened(kind, at, c)
+end
+
+def part_kind(key, part, c)
+  metal_at(part.type, ".#{key}.#{part.name}", c)
+end
+
+@doc """
+shape_of: how a struct or an enum is held, worked out the first time a program names it with these types. Its record is written down after those it holds.
+"""
+def shape_of(t, c)
+  key = type_key(t)
+  held = pair_value(key, cell_get(c.shapes))
+  d = get(yuketsu::utsusu::tables(c.o, :types), t.n)
+  if held != nil
+    held
+  elsif d.nil? or not member?(d.k, %i[enum struct])
+    unsteeled("the type #{key}")
+  else
+    names = map(
+      fn(p)
+        if string?(p)
+          p
+        else
+          p.name
+        end
+      end,
+      d[:params] or []
+    )
+    inside = {
+      **c,
+      ns: d.ns,
+      vars: reduce(
+        (m, i) -> assoc(m, names[i], t.a[i]),
+        {},
+        range(length(names))
+      )
+    }
+    shape = {
+      **shaped(told_parts(d, inside), key),
+      key:,
+      type: t,
+      name: free_name(
+        snake(short_key(t)),
+        snake(key),
+        map(second, cell_get(c.shapes))
+      )
+    }
+    cell_put(c.shapes, cons([key, shape], cell_get(c.shapes)))
+    if shape[:picks].nil?
+      form = record_form(shape, c)
+      cell_put(c.records, append(cell_get(c.records), [form]))
+    end
+    shape
+  end
+end
+
+def told_parts(d, c)
+  tell = fn(fields)
+    map(
+      fn(f)
+        t = yuketsu::utsusu::settle(c.o, c.ns, f.type, c.vars)
+        if t.nil?
+          unsteeled("the type #{type_key(f.type)}")
+        end
+        {name: f.name, type: t}
+      end,
+      fields
+    )
+  end
+  if d.k == :struct
+    {k: :struct, fields: tell(d.fields)}
+  else
+    {
+      k: :enum,
+      variants: map(
+        (v) -> {name: v.name, fields: tell(v[:fields] or [])},
+        d.variants
+      )
+    }
+  end
+end
+
+@doc """
+free_name: the short name, or the long one where another already has it.
+
+    free_name("pair", "lib_pair", [{name: "pair"}]) #=> "lib_pair"
+"""
+def free_name(short, long, taken)
+  if any?((x) -> x.name == short, taken)
+    long
+  else
+    short
+  end
+end
+
+@doc """
+short_key: a type as one text with the last word of each name.
+
+    short_key({n: "std.Option", a: [{n: "u8", a: []}]}) #=> "Option<u8>"
+"""
+def short_key(t)
+  type_key(
+    {
+      n: last(split(t.n, ".")),
+      a: map((x) -> {n: short_key(x), a: []}, t[:a] or [])
+    }
+  )
 end
 
 @doc """
@@ -225,7 +358,7 @@ def blue_type(t)
   elsif t[:list] != nil
     [sym("List"), blue_type(t.list)]
   else
-    sym("%root/#{snake(t.rec)}")
+    sym("%root/#{t.name}")
   end
 end
 
@@ -369,7 +502,7 @@ end
 LISTS = %w[Vec buf]
 
 @doc """
-met: a value where its place is of type t. A u64 of any size that lands in one held as never past the largest Int is told by the place's name, so the place is made one that holds it (settled_types) and the program is cast again.
+met: a value where its place is of type t. A u64 of any size that lands in one held as never past the largest Int is told by the place's name, so the place is made one that holds it (widened) and the program is cast again.
 """
 def met(v, t, at, c)
   if v.t == :bits and t == :whole
@@ -388,98 +521,6 @@ def as_whole(v)
     {**v, n: call("kiban/whole", [v.n]), t: :whole}
   else
     v
-  end
-end
-
-BITS64 = {n: "bits64", a: []}
-
-def each_field(f, x)
-  reduce((m, kv) -> assoc(m, kv[0], f(kv[1])), {}, map_entries(x))
-end
-
-def any_size(t, at, keys)
-  if member?(at, keys) and (t.nil? or member?(t.n, %w[u64 usize]))
-    BITS64
-  else
-    t
-  end
-end
-
-def listed_sizes(x, keys)
-  if list?(x)
-    map((y) -> listed_sizes(y, keys), x)
-  elsif not map?(x)
-    x
-  elsif member?("[]", keys) and
-      member?(x[:n], LISTS) and
-      list?(x[:a]) and
-      length(x.a) == 1 and
-      member?(x.a[0][:n], %w[u64 usize])
-    {**x, a: [BITS64]}
-  else
-    each_field((y) -> listed_sizes(y, keys), x)
-  end
-end
-
-@doc """
-settled_types: a parsed file with the type of each named place that holds a u64 of any size written so.
-"""
-def settled_types(its, keys)
-  map(
-    fn(i)
-      own = listed_sizes(i, keys)
-      if i.k == :fn
-        {
-          **own,
-          params: map(
-            (p) -> {**p, type: any_size(p.type, "#{i.name}/#{p.name}", keys)},
-            own.params
-          ),
-          ret: any_size(own.ret, "#{i.name}#", keys),
-          body: let_sizes(own.body, i.name, keys)
-        }
-      elsif i.k == :const
-        {**own, type: any_size(own.type, i.name, keys)}
-      elsif i.k == :struct
-        {**own, fields: field_sizes(own.fields, i.name, keys)}
-      elsif i.k == :enum
-        {
-          **own,
-          variants: map(
-            fn(v)
-              if v[:fields].nil?
-                v
-              else
-                {**v, fields: field_sizes(v.fields, i.name, keys)}
-              end
-            end,
-            own.variants
-          )
-        }
-      else
-        own
-      end
-    end,
-    its
-  )
-end
-
-def field_sizes(fields, name, keys)
-  map((f) -> {**f, type: any_size(f.type, ".#{name}.#{f.name}", keys)}, fields)
-end
-
-def let_sizes(x, me, keys)
-  if list?(x)
-    map((y) -> let_sizes(y, me, keys), x)
-  elsif not map?(x)
-    x
-  else
-    inner = each_field((y) -> let_sizes(y, me, keys), x)
-    if x[:k] == :let and x[:pattern] != nil and string?(x.pattern[:n])
-      {**inner, type: any_size(x[:type], "#{me}/#{x.pattern.n}", keys)}
-    else
-      inner
-    end
   end
 end
 
@@ -782,12 +823,18 @@ def texted(parts, env, c)
 end
 
 def record_node(name, given, c)
-  fields = pair_value(name, c.types).fields
-  call("%root/#{snake(name)}", map((f) -> pair_value(f.name, given), fields))
+  shape = pair_value(name, cell_get(c.shapes))
+  call(
+    "%root/#{shape.name}",
+    map((f) -> pair_value(f.name, given), shape.fields)
+  )
 end
 
 def made(e, env, want, c)
-  way = way_at(e.of, want, c)
+  way = way_at(e.of, want, c) or way_at(e.of, metal(told(e, env, c), c), c)
+  if way.nil?
+    unsteeled("a value of #{path_name(e.of)}")
+  end
   given = map(
     fn(f)
       if not member?(f.k, %i[field label])
@@ -811,9 +858,7 @@ end
 way_at: the type a path builds and the variant of it, where it names one. A variant written with no type is of the type its place wants; a type that takes others is the one its place wants too.
 """
 def way_at(e, want, c)
-  asked = if map?(want)
-    want[:rec] or want[:pick]
-  end
+  asked = key_of(want)
   found = if e.k == :variant
     if asked.nil?
       unsteeled("the variant #{e.n} where nothing says its type")
@@ -821,22 +866,18 @@ def way_at(e, want, c)
     [asked, e.n]
   else
     path = path_name(e)
-    whole = pair_value(path, c.types)
-    head = if e.k == :field
-      path_name(e.o)
+    whole = named_type(path, want, e, c)
+    head = if e.k == :field and whole.nil?
+      named_type(path_name(e.o), want, e.o, c)
     end
-    if whole != nil and whole[:fields] != nil and not varied?(whole)
-      [path, nil]
-    elsif head != nil and pair_value(head, c.types) != nil
+    if whole != nil
+      [whole, nil]
+    elsif head != nil
       [head, e.n]
-    elsif head != nil and asked != nil and starts_with?(asked, "#{head}<")
-      [asked, e.n]
-    elsif asked != nil and starts_with?(asked, "#{path}<")
-      [asked, nil]
     end
   end
   if found != nil
-    shape = pair_value(first(found), c.types)
+    shape = pair_value(first(found), cell_get(c.shapes))
     ways = ways_of(shape)
     at = if second(found) != nil
       find(range(length(ways)), (i) -> ways[i].name == second(found))
@@ -846,8 +887,9 @@ def way_at(e, want, c)
         key: first(found),
         shape:,
         at:,
+        kind: kind_named(shape),
         parts: if at.nil?
-          shape.fields
+          shape[:fields] or []
         else
           ways[at].parts
         end
@@ -856,8 +898,44 @@ def way_at(e, want, c)
   end
 end
 
-def varied?(shape)
-  shape[:picks] != nil or shape[:ways] != nil or shape[:full] != nil
+def key_of(kind)
+  if map?(kind)
+    kind[:rec] or kind[:pick]
+  end
+end
+
+def kind_named(shape)
+  if shape[:picks] != nil
+    {pick: shape.key, name: shape.name}
+  else
+    {rec: shape.key, name: shape.name}
+  end
+end
+
+@doc """
+named_type: the key of the struct or enum a path names, or nil. One that takes types is the one written beside it, or the one its place wants.
+"""
+def named_type(path, want, e, c)
+  full = if path != nil
+    yuketsu::utsusu::resolve(c.o, :types, c.ns, path)
+  end
+  d = if full != nil
+    get(yuketsu::utsusu::tables(c.o, :types), full)
+  end
+  asked = key_of(want)
+  if d.nil?
+    nil
+  elsif d.k == :type
+    key_of(metal(d.type, {**c, ns: d.ns}))
+  elsif not member?(d.k, %i[enum struct])
+    nil
+  elsif empty?(d[:params] or [])
+    key_of(metal({n: full, a: []}, c))
+  elsif not empty?(e[:targs] or [])
+    key_of(metal({n: full, a: e.targs}, c))
+  elsif asked != nil and starts_with?(asked, "#{full}<")
+    asked
+  end
 end
 
 @doc """
@@ -889,7 +967,7 @@ def built(way, given, env, c)
       if part.nil?
         unsteeled("the part #{first(g)} of #{way.key}")
       end
-      t = metal(part.type, c)
+      t = part_kind(way.key, part, c)
       [
         slot_of(part),
         met(low(second(g), env, t, c), t, ".#{way.key}.#{part.name}", c)
@@ -900,12 +978,12 @@ def built(way, given, env, c)
   nodes = map((g) -> [first(g), second(g).n], low_parts)
   pre = flat_map(low_parts, (g) -> second(g).pre)
   if way.shape[:picks] != nil
-    plain(way.at, {pick: way.key})
+    plain(way.at, way.kind)
   elsif way.shape[:ways] != nil
     {
       pre:,
       n: call(
-        "%root/#{snake(way.key)}",
+        "%root/#{way.shape.name}",
         map(
           fn(f)
             if f.name == "tag"
@@ -913,7 +991,7 @@ def built(way, given, env, c)
             else
               own = pair_value(f.name, nodes)
               if own.nil?
-                nothing_of(blue_type(metal(f.type, c)), c.records)
+                nothing_of(blue_type(metal(f.type, c)), cell_get(c.records))
               else
                 own
               end
@@ -922,12 +1000,12 @@ def built(way, given, env, c)
           way.shape.fields
         )
       ),
-      t: {rec: way.key}
+      t: way.kind
     }
   elsif way.at == 1
-    plain([], {rec: way.key})
+    plain([], way.kind)
   else
-    {pre:, n: record_node(way.key, nodes, c), t: {rec: way.key}}
+    {pre:, n: record_node(way.key, nodes, c), t: way.kind}
   end
 end
 
@@ -1045,9 +1123,9 @@ def passed_on(v, env, c)
   end
   good = if key.nil?
     nil
-  elsif starts_with?(key, "Option<")
+  elsif starts_with?(key, "std.Option<")
     %w[Some None]
-  elsif starts_with?(key, "Result<")
+  elsif starts_with?(key, "std.Result<")
     %w[Ok Err]
   end
   if good.nil?
@@ -1065,7 +1143,10 @@ def passed_on(v, env, c)
     away = if empty?(no.parts)
       env
     else
-      cons(["its fault", {node: part(no), t: metal(no.parts[0].type, c)}], env)
+      cons(
+        ["its fault", {node: part(no), t: part_kind(no.key, no.parts[0], c)}],
+        env
+      )
     end
     {
       pre: append(
@@ -1073,7 +1154,7 @@ def passed_on(v, env, c)
         [choice(all_so(is_way(yes, so.n)), [], returned(left, away, c))]
       ),
       n: part(yes),
-      t: metal(yes.parts[0].type, c)
+      t: part_kind(yes.key, yes.parts[0], c)
     }
   end
 end
@@ -1122,15 +1203,46 @@ def all_of?(span, xs)
     )
 end
 
+@doc """
+const_of: the constant a path names, worked out the first time the program asks for it, or nil. Its own value is asked for first, so each is written after those it reads.
+"""
+def const_of(path, c)
+  full = yuketsu::utsusu::resolve(c.o, :consts, c.ns, path)
+  held = if full != nil
+    pair_value(full, cell_get(c.consts))
+  end
+  if full.nil? or held != nil
+    held
+  else
+    d = get(yuketsu::utsusu::tables(c.o, :consts), full)
+    inside = {**c, ns: d.ns, vars: {}}
+    name = free_name(
+      d.name,
+      replace(full, ".", "_"),
+      map(second, cell_get(c.consts))
+    )
+    kind = metal_at(d.type, name, inside)
+    v = met(low(d.value, [], kind, inside), kind, name, inside)
+    if v.pre != []
+      unsteeled("the constant #{full}, which takes steps")
+    end
+    it = {name:, kind:, of: d, form: [sym("define"), sym("%root/#{name}"), v.n]}
+    cell_put(c.consts, append(cell_get(c.consts), [[full, it]]))
+    it
+  end
+end
+
 def named(n, env, c)
   own = local(env, n)
-  held = pair_value(n, c.consts)
+  held = if own.nil?
+    const_of(n, c)
+  end
   if own != nil and own[:node] != nil
     plain(own.node, own.t)
   elsif own != nil
     plain(sym(own.name), own.t)
   elsif held != nil
-    plain(sym("%root/#{n}"), held)
+    plain(sym("%root/#{held.name}"), held.kind)
   else
     unsteeled("the name #{n}")
   end
@@ -1138,11 +1250,17 @@ end
 
 def fielded(e, env, c)
   path = path_name(e)
-  way = if path != nil and local(env, root_of(e)).nil?
+  far = path != nil and local(env, root_of(e)).nil?
+  way = if far
     way_at(e, nil, c)
   end
-  if way != nil
+  held = if far and way.nil?
+    const_of(path, c)
+  end
+  if way != nil and way.at != nil
     built(way, [], env, c)
+  elsif held != nil
+    plain(sym("%root/#{held.name}"), held.kind)
   else
     fielded_of(low(e.o, env, nil, c), e, c)
   end
@@ -1154,11 +1272,16 @@ def fielded_of(o, e, c)
   elsif not map?(o.t) or o.t[:rec].nil?
     unsteeled("the field #{e.n} of something with no fields")
   else
-    f = find(pair_value(o.t.rec, c.types).fields, (f) -> f.name == e.n)
+    shape = pair_value(o.t.rec, cell_get(c.shapes))
+    f = find(shape.fields, (f) -> f.name == e.n)
     if f.nil?
       unsteeled("the field #{e.n} of #{o.t.rec}")
     end
-    {pre: o.pre, n: [sym("blue-field"), o.n, {kw: e.n}], t: metal(f.type, c)}
+    {
+      pre: o.pre,
+      n: [sym("blue-field"), o.n, {kw: e.n}],
+      t: part_kind(o.t.rec, f, c)
+    }
   end
 end
 
@@ -1224,7 +1347,7 @@ def held(e, env, asked, c)
         sym("let"),
         sym(x),
         blue_type(want),
-        nothing_of(blue_type(want), c.records)
+        nothing_of(blue_type(want), cell_get(c.records))
       ],
       chosen(e, env, {want:, give: (n) -> [[sym("set"), sym(x), n]]}, c)
     ),
@@ -1522,8 +1645,11 @@ def fits(p, n, t, c)
       ]
     end
     {conds: append(from or [], to or []), binds: []}
-  elsif k == :id and pair_value(p.n, c.consts) != nil
-    {conds: [call("equal?", [n, sym("%root/#{p.n}")])], binds: []}
+  elsif k == :id and const_of(p.n, c) != nil
+    {
+      conds: [call("equal?", [n, sym("%root/#{const_of(p.n, c).name}")])],
+      binds: []
+    }
   elsif k == :id
     {conds: [], binds: [[p.n, n, t]]}
   elsif k == :call or k == :make or k == :variant or k == :field
@@ -1557,7 +1683,7 @@ def fits(p, n, t, c)
         fits(
           second(g),
           [sym("blue-field"), n, {kw: slot_of(part)}],
-          metal(part.type, c),
+          part_kind(way.key, part, c),
           c
         )
       end,
@@ -1574,14 +1700,11 @@ end
 
 def called(e, env, want, c)
   path = path_name(e.f)
-  fun = pair_value(path, c.fns)
   steel = pair_value(path, STEEL)
   way = if e.f.k == :variant or path != nil and local(env, root_of(e.f)).nil?
     way_at(e.f, want, c)
   end
-  if fun != nil
-    called_own(fun, e, env, c)
-  elsif way != nil and length(way.parts) == length(e.args)
+  if way != nil and length(way.parts) == length(e.args)
     built(
       way,
       map((i) -> [way.parts[i].name, e.args[i]], range(length(e.args))),
@@ -1653,17 +1776,220 @@ def called(e, env, want, c)
     {pre: append(v.pre, [[sym("act"), call(word, [v.n])]]), n: 0, t: :unit}
   elsif member?(path, %w[std.text.push_u64 std.text.push_i64])
     grown(first(e.args).e, second(e.args), env, c)
-  elsif path != nil and starts_with?(path, "std.f64.")
+  elsif path != nil and member?(path, ["std.f64.sqrt"])
     method(
       {**e, f: {k: :field, o: first(e.args), n: e.f.n}, args: rest(e.args)},
       env,
       want,
       c
     )
+  elsif path != nil and local(env, root_of(e.f)).nil?
+    fun = function_named(path, e, env, want, c)
+    if fun != nil
+      called_own(asked_for(fun.word, e.args, fun.types, env, want, c), env, c)
+    elsif e.f.k == :field and const_of(path_name(e.f.o), c) != nil
+      method(e, env, want, c)
+    else
+      unsteeled("the call #{path}")
+    end
   elsif e.f.k == :field
     method(e, env, want, c)
   else
-    unsteeled("the call #{path}")
+    unsteeled("the call of a #{e.f.k}")
+  end
+end
+
+@doc """
+function_named: the function a path calls and the types written beside it, or nil: one the path names, or one a type or a trait gives.
+"""
+def function_named(path, e, env, want, c)
+  full = yuketsu::utsusu::resolve(c.o, :fns, c.ns, path)
+  if full != nil
+    {
+      word: full,
+      types: yuketsu::utsusu::asked_types(c.o, told_env(env, c), e, path, full)
+    }
+  elsif contains?(path, ".")
+    given = yuketsu::utsusu::static_fn(
+      c.o,
+      told_env(env, c),
+      e,
+      path,
+      type_told(want, c)
+    )
+    if given != nil and given.word != nil
+      {
+        word: given.word,
+        types: yuketsu::utsusu::self_types(
+          c.o,
+          given,
+          yuketsu::utsusu::targs_types(c.o, told_env(env, c), e)
+        )
+      }
+    end
+  end
+end
+
+@doc """
+told: the Blood type of an expression, asked of the part that lowers Blood for the VM.
+"""
+def told(e, env, c)
+  t = yuketsu::utsusu::low(c.o, told_env(env, c), e, nil)[1]
+  if t.nil?
+    unsteeled("a #{e.k} whose type nothing says")
+  end
+  yuketsu::utsusu::sized(t)
+end
+
+def told_env(env, c)
+  reduce(
+    fn(m, kv)
+      if get(m, first(kv)).nil?
+        assoc(
+          m,
+          first(kv),
+          {s: sym(first(kv)), t: type_told(second(kv).t, c), box: false}
+        )
+      else
+        m
+      end
+    end,
+    {
+      "#ns" => c.ns,
+      "#vars" => c.vars,
+      "#fails" => [],
+      "#hops" => cell(false),
+      "#leaves" => cell(false),
+      "#states" => []
+    },
+    env
+  )
+end
+
+NAMED = [
+  [:bits, "u64"],
+  [:bool, "bool"],
+  [:byte, "u8"],
+  [:float, "f64"],
+  [:i16, "i16"],
+  [:i32, "i32"],
+  [:i8, "i8"],
+  [:int, "i64"],
+  [:str, "str"],
+  [:u16, "u16"],
+  [:u32, "u32"],
+  [:unit, "()"],
+  [:whole, "u64"]
+]
+
+@doc """
+type_told: the Blood type a kind was made from.
+
+    type_told({list: :byte}, {}).a[0].n #=> "u8"
+"""
+def type_told(kind, c)
+  if kind.nil?
+    nil
+  elsif kind == :bytes
+    {n: "Vec", a: [{n: "u8", a: []}], bytes: true}
+  elsif not map?(kind)
+    {n: pair_value(kind, NAMED), a: []}
+  elsif kind[:list] != nil
+    {n: "Vec", a: [type_told(kind.list, c)]}
+  else
+    pair_value(key_of(kind), cell_get(c.shapes)).type
+  end
+end
+
+@doc """
+asked_for: the function a call means, for the types it is called with, put on the list of those to cast, and its arguments in the order of its places.
+"""
+def asked_for(word, args, types, env, want, c)
+  full = yuketsu::utsusu::meant(c.o, word, length(args))
+  d = get(yuketsu::utsusu::tables(c.o, :fns), full)
+  at = if empty?(d.tparams or [])
+    {
+      vars: yuketsu::utsusu::self_bound(d, {}, c.o),
+      args: yuketsu::utsusu::every_argument(d, full, args)
+    }
+  else
+    yuketsu::utsusu::target(
+      c.o,
+      told_env(env, c),
+      full,
+      args,
+      types,
+      type_told(want, c)
+    )
+  end
+  {
+    f: cast_once(full, d, at.vars, c),
+    args: map(
+      fn(a)
+        if a.k == :low and a[:was] != nil
+          a.was
+        else
+          a
+        end
+      end,
+      at.args
+    )
+  }
+end
+
+@doc """
+cast_once: a function for one choice of types, by one name of its own however often it is asked for.
+"""
+def cast_once(full, d, vars, c)
+  types = map((p) -> get(vars, p), d.tparams or [])
+  if any?((t) -> t.nil?, types)
+    unsteeled("the types `#{full}` is called with")
+  end
+  key = type_key({n: full, a: types})
+  held = pair_value(key, cell_get(c.asked))
+  if held != nil
+    held
+  elsif d.body.nil? or d.body.k == :intrinsic
+    unsteeled("the machine's word #{full}")
+  else
+    long = snake(key)
+    short = if member?(d.ns, c.own_ns)
+      replace(short_name(d, types), ".", "_")
+    else
+      long
+    end
+    f = {
+      **d,
+      was: d.name,
+      name: free_name(short, long, map(second, cell_get(c.asked))),
+      vars:
+    }
+    cell_put(c.asked, append(cell_get(c.asked), [[key, f]]))
+    f
+  end
+end
+
+def short_name(d, types)
+  if empty?(types)
+    d.name
+  else
+    "#{d.name}_#{join(map((t) -> snake(short_key(t)), types), "_")}"
+  end
+end
+
+def seen_from(f, c)
+  {**c, ns: f.ns, vars: f.vars}
+end
+
+def param_kind(f, p, c)
+  metal_at(p.type, "#{f.name}/#{p.name}", seen_from(f, c))
+end
+
+def answer_kind(f, c)
+  if f.ret.nil?
+    :unit
+  else
+    metal_at(f.ret, "#{f.name}#", seen_from(f, c))
   end
 end
 
@@ -1690,7 +2016,7 @@ def changed(place, value, env, c)
     end
   elsif place.k == :field
     o = low(place.o, env, nil, c)
-    fields = pair_value(o.t.rec, c.types).fields
+    fields = pair_value(o.t.rec, cell_get(c.shapes)).fields
     given = map(
       fn(f)
         [
@@ -1755,11 +2081,12 @@ def turned(n, from, to)
   end
 end
 
-def method(e, env, _want, c)
+def method(e, env, want, c)
   m = e.f.n
   o = low(e.f.o, env, nil, c)
   args = e.args or []
-  if m == "len" and map?(o.t)
+  if m == "len" and map?(o.t) and o.t[:list] != nil or
+      m == "len" and o.t == :bytes
     {**o, n: call("count", [o.n]), t: :whole}
   elsif m == "len" and o.t == :str
     {**o, n: call("length", [o.n]), t: :whole}
@@ -1816,7 +2143,8 @@ def method(e, env, _want, c)
     else
       {**o, n: turned(o.n, o.t, to), t: to}
     end
-  elsif m == "view_of"
+  elsif m == "view_of" and
+      (o.t == :bytes or o.t == :str or map?(o.t) and o.t[:list] != nil)
     o
   elsif m == "push" and map?(o.t) and o.t[:list] != nil
     v = met(low(first(args), env, o.t.list, c), o.t.list, "[]", c)
@@ -1858,7 +2186,30 @@ def method(e, env, _want, c)
       t: :unit
     }
   else
-    unsteeled("the method #{m}")
+    f = yuketsu::utsusu::method_fn(c.o, type_told(o.t, c), m)
+    d = if f != nil
+      get(yuketsu::utsusu::tables(c.o, :fns), f)
+    end
+    if d.nil?
+      unsteeled("the method #{m}")
+    end
+    me = if not empty?(d.params) and lent?(first(d.params))
+      {k: :mut, e: e.f.o}
+    else
+      e.f.o
+    end
+    called_own(
+      asked_for(
+        f,
+        cons(me, args),
+        yuketsu::utsusu::targs_types(c.o, told_env(env, c), e),
+        env,
+        want,
+        c
+      ),
+      env,
+      c
+    )
   end
 end
 
@@ -1867,13 +2218,13 @@ def lent?(p)
 end
 
 def outs_of(f, c)
-  ret = metal(f.ret, c)
+  ret = answer_kind(f, c)
   own = if ret == :unit
     []
   else
     [ret]
   end
-  append(own, map((p) -> metal(p.type, c), filter(lent?, f.params)))
+  append(own, map((p) -> param_kind(f, p, c), filter(lent?, f.params)))
 end
 
 def outs_named(f, c)
@@ -1897,25 +2248,28 @@ end
 @doc """
 called_own: a call of the program's own function. What it changed comes back beside its answer, and each is put where it came from.
 """
-def called_own(f, e, env, c)
+def called_own(asked, env, c)
+  f = asked.f
   args = map(
     fn(i)
-      a = e.args[i]
-      if a.k == :mut
-        t = metal(f.params[i].type, c)
-        met(low(a.e, env, nil, c), t, "#{f.name}/#{f.params[i].name}", c)
+      a = asked.args[i]
+      t = param_kind(f, f.params[i], c)
+      v = if a.k == :mut
+        low(a.e, env, nil, c)
+      elsif a.k == :within
+        low(a.e, [], t, seen_from(f, c))
       else
-        t = metal(f.params[i].type, c)
-        met(low(a, env, t, c), t, "#{f.name}/#{f.params[i].name}", c)
+        low(a, env, t, c)
       end
+      met(v, t, "#{f.name}/#{f.params[i].name}", c)
     end,
     range(length(f.params))
   )
   pre = flat_map(args, (a) -> a.pre)
   node = call(fun_name(f.name), map((a) -> a.n, args))
   outs = outs_of(f, c)
-  ret = metal(f.ret, c)
-  places = map((a) -> a.e, filter((a) -> a.k == :mut, e.args or []))
+  ret = answer_kind(f, c)
+  places = map((a) -> a.e, filter((a) -> a.k == :mut, asked.args))
   if empty?(places)
     if ret == :unit
       {pre: append(pre, [[sym("act"), node]]), n: 0, t: :unit}
@@ -2016,16 +2370,14 @@ def statement(s, env, c)
     end
     {steps: append(append(v.pre, other), so.lets), env: so.env}
   elsif k == :let
-    t = if s[:type] != nil
-      metal(s.type, c)
-    end
+    t = metal_at(s[:type], "#{c.me.name}/#{s.pattern.n}", c)
     own = fresh_name(c, s.pattern.n)
     if member?(s.value.k, BRANCHES)
       t = t or choice_type(s.value, env, c)
       ty = blue_type(t)
       {
         steps: cons(
-          [sym("let"), sym(own), ty, nothing_of(ty, c.records)],
+          [sym("let"), sym(own), ty, nothing_of(ty, cell_get(c.records))],
           chosen(
             s.value,
             env,
@@ -2158,7 +2510,7 @@ def returned(e, env, c)
   if e.nil?
     give(0)
   else
-    chosen(e, env, {want: metal(c.me.ret, c), give:, at: "#{c.me.name}#"}, c)
+    chosen(e, env, {want: answer_kind(c.me, c), give:, at: "#{c.me.name}#"}, c)
   end
 end
 
@@ -2185,10 +2537,10 @@ end
 procedure: a Blood function as one `(steps …)` form.
 """
 def procedure(f, c0)
-  ret = metal(f.ret, c0)
+  ret = answer_kind(f, c0)
   muts = filter(lent?, f.params)
   env = map(
-    (p) -> [p.name, {name: own_name(p.name), t: metal(p.type, c0)}],
+    (p) -> [p.name, {name: own_name(p.name), t: param_kind(f, p, c0)}],
     f.params
   )
   give = fn(n)
@@ -2209,6 +2561,8 @@ def procedure(f, c0)
   end
   c = {
     **c0,
+    ns: f.ns,
+    vars: f.vars,
     me: f,
     give:,
     used: cell(map((p) -> p.name, f.params)),
@@ -2219,7 +2573,7 @@ def procedure(f, c0)
       sym("steps"),
       sym(fun_name(f.name)),
       map(
-        (p) -> [sym(own_name(p.name)), blue_type(metal(p.type, c))],
+        (p) -> [sym(own_name(p.name)), blue_type(param_kind(f, p, c))],
         f.params
       ),
       answer_type(f, c)
@@ -2229,35 +2583,11 @@ def procedure(f, c0)
 end
 
 @doc """
-PRELUDE: the types every Blood file has.
-"""
-PRELUDE = [
-  {
-    k: :enum,
-    name: "Option",
-    params: ["T"],
-    variants: [
-      {name: "None", fields: []},
-      {name: "Some", fields: [{name: "0", type: {n: "T", a: []}}]}
-    ]
-  },
-  {
-    k: :enum,
-    name: "Result",
-    params: %w[T E],
-    variants: [
-      {name: "Ok", fields: [{name: "0", type: {n: "T", a: []}}]},
-      {name: "Err", fields: [{name: "0", type: {n: "E", a: []}}]}
-    ]
-  }
-]
+shaped: a struct or an enum as this level holds one. An enum whose variants carry nothing is a small number (picks). One that holds itself, of a single full variant and at most one empty one, is a record or nil. Any other is one record: a tag, and slots its variants share, each slot for parts of one type.
 
-@doc """
-shaped: a struct or an enum as this level holds one. An enum whose variants carry nothing is a small number (picks). One of a single full variant with named parts and at most one empty one is a record or nil. Any other is one record: a tag, and slots its variants share, each slot for parts of one type.
-
-    shaped({k: :enum, variants: [{name: "A", fields: []}, {name: "B", fields: []}]}) #=> {picks: ["A", "B"]}
+    shaped({k: :enum, variants: [{name: "A", fields: []}, {name: "B", fields: []}]}, "E") #=> {picks: ["A", "B"]}
 """
-def shaped(item)
+def shaped(item, key)
   if item.k == :struct
     {fields: item.fields}
   else
@@ -2267,7 +2597,7 @@ def shaped(item)
       {picks: map((v) -> v.name, item.variants)}
     elsif length(full) == 1 and
         length(bare) < 2 and
-        full[0].fields[0].name != "0"
+        any?((f) -> type_key(f.type) == key, full[0].fields)
       {
         fields: full[0].fields,
         full: full[0].name,
@@ -2296,7 +2626,7 @@ def slotted(variants)
             {
               name: fields[i].name,
               type: fields[i].type,
-              slot: "#{snake(keys[i])}__#{nth_of}"
+              slot: "#{snake(short_key(fields[i].type))}__#{nth_of}"
             }
           end,
           range(length(fields))
@@ -2306,201 +2636,120 @@ def slotted(variants)
     variants
   )
   slots = distinct(
-    map(
-      (p) -> {name: p.slot, type: {n: p.type.n, a: p.type[:a] or []}},
-      flat_map(ways, (w) -> w.parts)
-    )
+    map((p) -> {name: p.slot, type: p.type}, flat_map(ways, (w) -> w.parts))
   )
   {fields: cons({name: "tag", type: {n: "i64", a: []}}, slots), ways:}
 end
 
-@doc """
-instances: the types the program makes of a type that takes others, each once, by its key.
-"""
-def instances(its, generic)
-  found = distinct(flat_map(its, (x) -> types_in(x, generic)))
-  instances_from(found, [], generic)
-end
-
-def instances_from(asked, done, generic)
-  fresh = filter((t) -> pair_value(type_key(t), done).nil?, asked)
-  if empty?(fresh)
-    done
-  else
-    made_now = map(
-      (t) -> [type_key(t), filled_in(pair_value(t.n, generic), t.a)],
-      fresh
-    )
-    instances_from(
-      distinct(flat_map(map(second, made_now), (x) -> types_in(x, generic))),
-      append(done, made_now),
-      generic
-    )
-  end
-end
-
-def types_in(x, generic)
-  if list?(x)
-    flat_map(x, (y) -> types_in(y, generic))
-  elsif map?(x)
-    own = if string?(x[:n]) and
-        list?(x[:a]) and
-        x[:a] != [] and
-        pair_value(x.n, generic) != nil
-      [{n: x.n, a: x.a}]
-    else
-      []
-    end
-    append(own, flat_map(map_entries(x), (kv) -> types_in(second(kv), generic)))
-  else
-    []
-  end
-end
-
-@doc """
-filled_in: a type with each type it takes put where its name stood.
-"""
-def filled_in(item, given)
-  names = map(
-    fn(p)
-      if string?(p)
-        p
-      else
-        p.name
-      end
-    end,
-    item.params
-  )
-  put_types(
-    {**item, params: []},
-    map((i) -> [names[i], given[i]], range(length(names)))
-  )
-end
-
-def put_types(x, given)
-  if list?(x)
-    map((y) -> put_types(y, given), x)
-  elsif not map?(x)
-    x
-  elsif string?(x[:n]) and empty?(x[:a] or []) and pair_value(x.n, given) != nil
-    pair_value(x.n, given)
-  else
-    each_field((y) -> put_types(y, given), x)
-  end
-end
-
-def record_form(p, c)
-  name = snake(first(p))
+def record_form(shape, c)
+  name = shape.name
   append(
     [sym("blue-record"), sym("%root/#{name}"), sym("%root/#{name}?")],
     map(
       fn(f)
-        if f.type.n == first(p)
+        if type_key(f.type) == shape.key
           {kw: f.name}
         else
           [{kw: f.name}, blue_type(metal(f.type, c))]
         end
       end,
-      second(p).fields
+      shape.fields
     )
   )
 end
 
 @doc """
-forms_of: a parsed Blood file as a program of forms, its `main` run last and its answer the program's own.
+started: a program with nothing of it cast yet. finder brings the file a name leads to; keys are the places found to hold a u64 of any size.
 """
-def forms_of(its)
-  sized_forms(its, [])
+def started(its, finder, keys)
+  {
+    o: yuketsu::utsusu::program(its, finder, false),
+    its:,
+    own_ns: distinct(map((i) -> i.ns, its)),
+    ns: if empty?(its)
+      ""
+    else
+      first(its).ns
+    end,
+    vars: {},
+    keys:,
+    found: cell([]),
+    shapes: cell([]),
+    records: cell([]),
+    consts: cell([]),
+    asked: cell([]),
+    used: cell([]),
+    globals: map((f) -> f.name, filter((i) -> i.k == :fn, its))
+  }
 end
 
-def sized_forms(its, keys)
-  found = cell([])
-  forms = forms_with(settled_types(its, keys), found, keys)
-  more = distinct(append(keys, cell_get(found)))
+@doc """
+forms_of: a parsed Blood file as a program of forms: what its `main` asks for, `main` run last and its answer the program's own. A file with no `main` is cast whole.
+"""
+def forms_of(its, finder)
+  sized_forms(its, finder, [])
+end
+
+def sized_forms(its, finder, keys)
+  c = started(its, finder, keys)
+  forms = forms_with(c)
+  more = distinct(append(keys, cell_get(c.found)))
   if length(more) == length(keys)
     forms
   else
-    sized_forms(its, more)
+    sized_forms(its, finder, more)
   end
 end
 
-def sized_parts(p, keys)
-  item = second(p)
-  if item.k == :struct
-    {**item, fields: field_sizes(item.fields, first(p), keys)}
+@doc """
+cast_all: each function asked for, cast, until casting one asks for no more.
+"""
+def cast_all(c, done)
+  left = filter((kv) -> pair_value(first(kv), done).nil?, cell_get(c.asked))
+  if empty?(left)
+    done
   else
-    {
-      **item,
-      variants: map(
-        (v) -> {**v, fields: field_sizes(v[:fields] or [], first(p), keys)},
-        item.variants
-      )
-    }
+    cast_all(
+      c,
+      append(done, map((kv) -> [first(kv), procedure(second(kv), c)], left))
+    )
   end
 end
 
-def forms_with(its, found, keys)
-  of = (k) -> filter((i) -> i.k == k, its)
-  own = append(of(:struct), of(:enum))
-  takes = (i) -> not empty?(i[:params] or [])
-  generic = map((i) -> [i.name, i], append(PRELUDE, filter(takes, own)))
-  types = append(
-    map((i) -> [i.name, shaped(i)], filter((i) -> not takes(i), own)),
-    map(
-      (p) -> [first(p), shaped(sized_parts(p, keys))],
-      instances(its, generic)
-    )
-  )
-  fns = of(:fn)
-  ns = map((i) -> i.ns, its)
-  c1 = {
-    types:,
-    fns: append(
-      map((f) -> [f.name, f], fns),
-      map((f) -> ["#{f.ns}.#{f.name}", f], fns)
-    ),
-    consts: [],
-    globals: map((f) -> f.name, fns),
-    used: cell([]),
-    found:,
-    ns:
-  }
-  c2 = {**c1, consts: map((k) -> [k.name, metal(k.type, c1)], of(:const))}
-  records = map(
-    (p) -> record_form(p, c2),
-    filter((p) -> second(p)[:picks].nil?, types)
-  )
-  c = {**c2, records:}
+def forms_with(c)
+  fns = filter((i) -> i.k == :fn and i.body != nil, c.its)
+  mains = filter((f) -> f.name == "main", fns)
+  roots = if empty?(mains)
+    filter((f) -> empty?(f.tparams or []), fns)
+  else
+    mains
+  end
+  map((f) -> cast_once("#{f.ns}.#{f.name}", f, {}, c), roots)
+  done = cast_all(c, [])
+  asked = in_file_order(c, cell_get(c.asked), (kv) -> second(kv))
   given = map(
-    (f) -> tuple_form(fun_name(f.name), outs_named(f, c)),
-    filter((f) -> length(outs_of(f, c)) > 1, fns)
+    (kv) -> tuple_form(fun_name(second(kv).name), outs_named(second(kv), c)),
+    filter((kv) -> length(outs_of(second(kv), c)) > 1, asked)
   )
   consts = map(
-    fn(k)
-      [
-        sym("define"),
-        sym("%root/#{k.name}"),
-        met(
-          low(k.value, [], metal(k.type, c), c),
-          metal(k.type, c),
-          k.name,
-          c
-        ).n
-      ]
-    end,
-    of(:const)
+    (kv) -> second(kv).form,
+    in_file_order(c, cell_get(c.consts), (kv) -> second(kv).of)
   )
-  run = if any?((f) -> f.name == "main", fns)
-    [call("kiban/leave", [[sym(fun_name("main"))]])]
-  else
+  run = if empty?(mains)
     []
+  else
+    [call("kiban/leave", [[sym(fun_name("main"))]])]
   end
+  records = cell_get(c.records)
   append(
     append(records, distinct(given)),
     append(
       append(
         consts,
-        unstepped(map((f) -> procedure(f, c), fns), append(records, given))
+        unstepped(
+          map((kv) -> pair_value(first(kv), done), asked),
+          append(records, given)
+        )
       ),
       run
     )
@@ -2508,10 +2757,34 @@ def forms_with(its, found, keys)
 end
 
 @doc """
+in_file_order: what came from other files as it was asked for, then what this file writes, in its own order.
+"""
+def in_file_order(c, asked, of)
+  here = (kv) -> member?(of(kv).ns, c.own_ns)
+  at = fn(kv)
+    find(
+      range(length(c.its)),
+      fn(i)
+        c.its[i].ns == of(kv).ns and
+          (c.its[i].name == of(kv).name or of(kv)[:was] == c.its[i].name)
+      end
+    ) or length(c.its)
+  end
+  append(filter((kv) -> not here(kv), asked), sort_by(at, filter(here, asked)))
+end
+
+@doc """
 cast: a Blood file's text as blue source.
 """
 def cast(text)
-  written(distinct(forms_of(items(text))))
+  cast_from(items(text), (_k) -> [])
+end
+
+@doc """
+cast_from: a parsed Blood file as blue source, with a finder that brings the other files its names lead to.
+"""
+def cast_from(its, finder)
+  written(distinct(forms_of(its, finder)))
 end
 
 def said_by(body)
@@ -2797,17 +3070,19 @@ test "an enum whose variants carry parts is one record with a tag, its parts sha
   assert contains?(why_of("fn f() -> Shape { Shape.Round }"), "Shape")
 end
 
-test "an enum of one full variant and one empty is a record or nil"
+test "an enum that holds itself is a record or nil, and one that does not is held flat"
   text = said_of(
     join_lines(
       [
-        "fn f(t: Tree) -> i64 { match t { .Leaf => 0, .Node { left, .. } => left } }",
-        "fn g() -> Tree { .Leaf }"
+        "enum Chain { End, Link { next: Chain, at: i64 } }",
+        "fn f(t: Chain) -> i64 { match t { .End => 0, .Link { at, .. } => at } }",
+        "fn g(t: Tree) -> i64 { match t { .Leaf => 0, .Node { left, .. } => left } }"
       ]
     )
   )
   assert contains?(text, "t.nil?")
-  assert not contains?(text, "tree(tag")
+  assert not contains?(text, "chain(tag")
+  assert contains?(text, "record tree(tag: Int, i64__0: Int, i64__1: Int)")
 end
 
 test "a type that takes others is made once for each of them"
