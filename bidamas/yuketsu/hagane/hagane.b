@@ -9,9 +9,71 @@ use("kuzushi/steps", %i[nothing_of tuple_form tuple_name unstepped])
 use("kuzushi/written", [:written])
 use("moji", [:substring])
 use("retsu", %i[first flat_map rest])
+use("tsugiki/haba", [:number_bits])
 use("yuketsu/kumu", [:items])
 
-WHOLES = %w[u64 usize]
+@doc """
+KINDS: Blood's numbers and the kind each is held as.
+"""
+KINDS = [
+  ["bits64", :bits],
+  ["f64", :float],
+  ["i16", :i16],
+  ["i32", :i32],
+  ["i64", :int],
+  ["i8", :i8],
+  ["isize", :int],
+  ["u16", :u16],
+  ["u32", :u32],
+  ["u64", :whole],
+  ["u8", :byte],
+  ["usize", :whole]
+]
+
+@doc """
+ENDS: the least and the most of each kind that is narrower than the word.
+"""
+ENDS = [
+  [:byte, [0, 255]],
+  [:i16, [-32768, 32767]],
+  [:i32, [-2_147_483_648, 2_147_483_647]],
+  [:i8, [-128, 127]],
+  [:u16, [0, 65535]],
+  [:u32, [0, 4_294_967_295]]
+]
+
+INTS = %i[bits byte i16 i32 i8 int u16 u32 whole]
+
+@doc """
+SIZES: how many bits each kind has, and whether it is signed. :bits and :whole are both Blood's u64: :whole is one this program never takes past the largest Int, :bits one that may be, held as the Int with the same bits (tsugiki/haba).
+"""
+SIZES = [
+  [:bits, [64, "#f"]],
+  [:byte, [8, "#f"]],
+  [:i16, [16, "#t"]],
+  [:i32, [32, "#t"]],
+  [:i8, [8, "#t"]],
+  [:int, [64, "#t"]],
+  [:u16, [16, "#f"]],
+  [:u32, [32, "#f"]],
+  [:whole, [64, "#f"]]
+]
+
+UNSIGNED = [
+  %w[+ tsugiki/haba/add_u64],
+  %w[- tsugiki/haba/sub_u64],
+  %w[* tsugiki/haba/mul_u64],
+  %w[/ tsugiki/haba/div_u64],
+  %w[% tsugiki/haba/rem_u64]
+]
+
+WRAPPED = [
+  %w[wrapping_add tsugiki/haba/wrap_add],
+  %w[wrapping_mul tsugiki/haba/wrap_mul],
+  %w[wrapping_sub tsugiki/haba/wrap_sub]
+]
+
+SIGNED = %i[i16 i32 i8 int]
 
 BRANCHES = %i[block if match provide try]
 
@@ -94,27 +156,21 @@ def snake(name)
 end
 
 @doc """
-metal: a Blood type as this level holds it: :whole (never below nothing), :byte (and never past 255), :int, :float, :bool, :str, :bytes, :unit, {list: t}, or {rec: NAME}.
+metal: a Blood type as this level holds it: :whole (never below nothing), :bits (a u64 of any size), :int, a narrower number (ENDS), :float, :bool, :str, :bytes, :unit, {list: t}, or {rec: NAME}.
 
     metal({n: "Vec", a: [{n: "u64"}]}, {types: []}) #=> {list: :whole}
 """
 def metal(t, c)
   n = t.n
-  if member?(n, WHOLES)
-    :whole
-  elsif n == "u8"
-    :byte
-  elsif n == "i64"
-    :int
-  elsif n == "f64"
-    :float
+  if pair_value(n, KINDS) != nil
+    pair_value(n, KINDS)
   elsif n == "bool"
     :bool
   elsif n == "str"
     :str
   elsif n == "()"
     :unit
-  elsif n == "Vec"
+  elsif member?(n, LISTS)
     {list: metal(first(t.a), c)}
   elsif n == "std.bytes.Bytes"
     :bytes
@@ -131,7 +187,7 @@ blue_type: that type as blue's own.
     blue_type({list: :float}) #=> [{sym: "List"}, {sym: "Float"}]
 """
 def blue_type(t)
-  if member?(t, %i[byte int unit whole])
+  if t == :unit or member?(t, INTS)
     sym("Int")
   elsif t == :float
     sym("Float")
@@ -168,15 +224,112 @@ def local(env, n)
   pair_value(n, env)
 end
 
+@doc """
+OURS: the words of blue's own a cast program is written in. A Blood name that is one of them is given another.
+"""
+OURS = %w[
+  add_u64
+  and
+  append
+  assert
+  assert_panics
+  begin
+  below
+  bit_and
+  bit_or
+  bit_xor
+  bits_to_float
+  blue
+  byte
+  case
+  concat
+  converted
+  count
+  def
+  defmacro
+  div_in
+  div_u64
+  do
+  else
+  elsif
+  end
+  ensure
+  equal?
+  false
+  fit
+  fits
+  floor
+  fn
+  if
+  leave
+  length
+  let
+  list
+  map
+  mod
+  mul_u64
+  next
+  nil
+  not
+  nth
+  or
+  put_bytes
+  put_int
+  put_line
+  put_text
+  quote
+  range
+  rem_in
+  rem_u64
+  rescue
+  return
+  room
+  shift_left
+  shift_right
+  shift_right_logical
+  shl
+  show_u64
+  shr
+  sqrt
+  sub_u64
+  sure
+  test
+  text_bytes
+  to_float
+  true
+  turned
+  unless
+  unquote
+  unquote_splice
+  update_at
+  use
+  whole
+  whole_of
+  wrap_add
+  wrap_mul
+  wrap_sub
+]
+
+@doc """
+own_name: a Blood name as the blue source spells it.
+
+    map(own_name, %w[start end _i]) #=> ["start", "n_end", "n_i"]
+"""
+def own_name(n)
+  if starts_with?(n, "_")
+    "n#{n}"
+  elsif member?(n, OURS)
+    "n_#{n}"
+  else
+    n
+  end
+end
+
 def fresh_name(c, n)
   used = cell_get(c.used)
   at = length(filter((x) -> x == n, used))
   cell_put(c.used, cons(n, used))
-  own = if starts_with?(n, "_")
-    "n#{n}"
-  else
-    n
-  end
+  own = own_name(n)
   if at == 0 and not member?(own, c.globals)
     own
   else
@@ -188,18 +341,137 @@ def plain(n, t)
   {pre: [], n:, t:}
 end
 
-def number(s, want)
-  bare = join(split(s, "_"), "")
-  suffix = find(
-    [
-      ["f64", :float],
-      ["u64", :whole],
-      ["u8", :byte],
-      ["i64", :int],
-      ["usize", :whole]
-    ],
-    (p) -> ends_with?(bare, first(p))
+LISTS = %w[Vec buf]
+
+@doc """
+met: a value where its place is of type t. A u64 of any size that lands in one held as never past the largest Int is told by the place's name, so the place is made one that holds it (settled_types) and the program is cast again.
+"""
+def met(v, t, at, c)
+  if v.t == :bits and t == :whole
+    if at.nil?
+      unsteeled("a u64 past the largest Int here")
+    end
+    cell_put(c.found, cons(at, cell_get(c.found)))
+  elsif map?(v.t) and map?(t) and v.t[:list] == :bits and t[:list] == :whole
+    cell_put(c.found, cons("[]", cell_get(c.found)))
+  end
+  v
+end
+
+def as_whole(v)
+  if v.t == :bits
+    {**v, n: call("kiban/whole", [v.n]), t: :whole}
+  else
+    v
+  end
+end
+
+BITS64 = {n: "bits64", a: []}
+
+def each_field(f, x)
+  reduce((m, kv) -> assoc(m, kv[0], f(kv[1])), {}, map_entries(x))
+end
+
+def any_size(t, at, keys)
+  if member?(at, keys) and (t.nil? or member?(t.n, %w[u64 usize]))
+    BITS64
+  else
+    t
+  end
+end
+
+def listed_sizes(x, keys)
+  if list?(x)
+    map((y) -> listed_sizes(y, keys), x)
+  elsif not map?(x)
+    x
+  elsif member?("[]", keys) and
+      member?(x[:n], LISTS) and
+      list?(x[:a]) and
+      length(x.a) == 1 and
+      member?(x.a[0][:n], %w[u64 usize])
+    {**x, a: [BITS64]}
+  else
+    each_field((y) -> listed_sizes(y, keys), x)
+  end
+end
+
+@doc """
+settled_types: a parsed file with the type of each named place that holds a u64 of any size written so.
+"""
+def settled_types(its, keys)
+  map(
+    fn(i)
+      own = listed_sizes(i, keys)
+      if i.k == :fn
+        {
+          **own,
+          params: map(
+            (p) -> {**p, type: any_size(p.type, "#{i.name}/#{p.name}", keys)},
+            own.params
+          ),
+          ret: any_size(own.ret, "#{i.name}#", keys),
+          body: let_sizes(own.body, i.name, keys)
+        }
+      elsif i.k == :const
+        {**own, type: any_size(own.type, i.name, keys)}
+      elsif i.k == :struct
+        {**own, fields: field_sizes(own.fields, i.name, keys)}
+      elsif i.k == :enum
+        {
+          **own,
+          variants: map(
+            fn(v)
+              if v[:fields].nil?
+                v
+              else
+                {**v, fields: field_sizes(v.fields, i.name, keys)}
+              end
+            end,
+            own.variants
+          )
+        }
+      else
+        own
+      end
+    end,
+    its
   )
+end
+
+def field_sizes(fields, name, keys)
+  map((f) -> {**f, type: any_size(f.type, ".#{name}.#{f.name}", keys)}, fields)
+end
+
+def let_sizes(x, me, keys)
+  if list?(x)
+    map((y) -> let_sizes(y, me, keys), x)
+  elsif not map?(x)
+    x
+  else
+    inner = each_field((y) -> let_sizes(y, me, keys), x)
+    if x[:k] == :let and x[:pattern] != nil and string?(x.pattern[:n])
+      {**inner, type: any_size(x[:type], "#{me}/#{x.pattern.n}", keys)}
+    else
+      inner
+    end
+  end
+end
+
+def suffix_of(s)
+  find(
+    KINDS,
+    fn(p)
+      ends_with?(s, first(p)) and
+        not (starts_with?(s, "0x") and first(p) == "f64")
+    end
+  )
+end
+
+def number(s, want)
+  bare = downcase(join(split(s, "_"), ""))
+  hex = starts_with?(bare, "0x")
+  suffix = suffix_of(bare)
   digits = if suffix.nil?
     bare
   else
@@ -207,11 +479,9 @@ def number(s, want)
   end
   kind = if suffix != nil
     second(suffix)
-  elsif contains?(bare, ".") or contains?(bare, "e")
+  elsif not hex and (contains?(bare, ".") or contains?(bare, "e"))
     :float
-  elsif want == :float
-    :float
-  elsif want == :int or want == :byte
+  elsif want == :float or member?(want, INTS)
     want
   else
     :whole
@@ -219,7 +489,34 @@ def number(s, want)
   if kind == :float
     plain({flt: to_float(digits)}, :float)
   else
-    plain(to_int(digits), kind)
+    n = number_bits(digits)
+    plain(
+      n,
+      if n < 0 and kind == :whole
+        :bits
+      else
+        kind
+      end
+    )
+  end
+end
+
+@doc """
+within: a number as its kind holds it, refused outside its ends; where it is known to lie from least upward, only what it can miss is asked.
+
+    within({sym: "n"}, :u32, nil) #=> [{sym: "kiban/fits"}, {sym: "n"}, 0, 4_294_967_295]
+    within({sym: "n"}, :int, nil) #=> {sym: "n"}
+"""
+def within(n, kind, from)
+  ends = pair_value(kind, ENDS)
+  if kind == :byte
+    call("kiban/byte", [n])
+  elsif ends != nil
+    call("kiban/fits", cons(n, ends))
+  elsif kind == :whole and from != :whole
+    call("kiban/whole", [n])
+  else
+    n
   end
 end
 
@@ -228,7 +525,7 @@ kind_of: the type an expression answers, asked before it is lowered; nil where o
 """
 def kind_of(e, env, c)
   if e.k == :num
-    if contains?(e.s, ".") or length(e.s) > 2 and ends_with?(e.s, "64")
+    if contains?(e.s, ".") or suffix_of(e.s) != nil
       number(e.s, nil).t
     end
   elsif e.k == :paren
@@ -253,24 +550,30 @@ def both(a, b)
 end
 
 def arith(op, l, r, t)
-  word = if op == "%"
-    "mod"
-  else
-    op
-  end
   if t == :float
     if op == "%"
       unsteeled("`%` on floats")
     end
-    call(word, [l, r])
+    call(op, [l, r])
+  elsif member?(t, SIGNED) and member?(op, %w[/ %])
+    word = if op == "/"
+      "kiban/quotient"
+    else
+      "kiban/left_over"
+    end
+    within(call(word, [l, r]), t, t)
   elsif op == "/"
     call("floor", [call("/", [l, r])])
-  elsif t == :byte
-    call("kiban/byte", [call(word, [l, r])])
-  elsif op == "-" and t == :whole
-    call("kiban/whole", [call("-", [l, r])])
+  elsif op == "%"
+    call("mod", [l, r])
   else
-    call(word, [l, r])
+    within(
+      call(op, [l, r]),
+      t,
+      if op != "-"
+        :whole
+      end
+    )
   end
 end
 
@@ -293,39 +596,133 @@ def low_bin(e, env, want, c)
     r = low(e.r, env, t, c)
     pre = both(l.pre, r.pre)
     if compared != nil
-      {pre:, n: call(compared, [l.n, r.n]), t: :bool}
+      {pre:, n: weighed(compared, l, r), t: :bool}
     else
-      {pre:, n: worked(e.op, l, r), t: l.t}
+      {**worked(e.op, l, r), pre:}
     end
   end
 end
 
+@doc """
+weighed: a comparison, by size where either side is a u64 of any size.
+
+    weighed("<=", {n: {sym: "a"}, t: :bits}, {n: 1, t: :whole}) #=> [{sym: "not"}, [{sym: "tsugiki/haba/below"}, 1, {sym: "a"}]]
+"""
+def weighed(word, l, r)
+  below = (a, b) -> call("tsugiki/haba/below", [a.n, b.n])
+  if l.t != :bits and r.t != :bits or member?(word, %w[equal? not=])
+    call(word, [l.n, r.n])
+  elsif word == "<"
+    below(l, r)
+  elsif word == ">"
+    below(r, l)
+  elsif word == "<="
+    call("not", [below(r, l)])
+  else
+    call("not", [below(l, r)])
+  end
+end
+
+def sized_call(word, kind, args)
+  size = pair_value(kind, SIZES)
+  call("tsugiki/haba/#{word}", append([size[0], sym(size[1])], args))
+end
+
+@doc """
+moved: a number moved up or down by r places. What leaves at the top of a u64 is dropped, so what is left may be of any size.
+"""
+def moved(op, l, r)
+  size = pair_value(l.t, SIZES)
+  by = as_whole(r).n
+  written = integer?(by) and by >= 0 and by < size[0]
+  if op == "<<" and
+      written and
+      integer?(l.n) and
+      l.n >= 0 and
+      by < 31 and
+      l.n < 2_147_483_648
+    plain(shift_left(l.n, by), l.t)
+  elsif op == "<<"
+    plain(
+      sized_call("shl", l.t, [l.n, by]),
+      if l.t == :whole
+        :bits
+      else
+        l.t
+      end
+    )
+  elsif written and l.t == :bits
+    plain(
+      call("shift_right_logical", [l.n, by]),
+      if by > 0
+        :whole
+      else
+        :bits
+      end
+    )
+  elsif written
+    plain(call("shift_right", [l.n, by]), l.t)
+  else
+    plain(sized_call("shr", l.t, [l.n, by]), l.t)
+  end
+end
+
+@doc """
+unsigned: arithmetic where either side is a u64 of any size. What is divided by two or more, or left over from one that is never past the largest Int, is not past it either.
+"""
+def unsigned(op, l, r)
+  plain(
+    call(pair_value(op, UNSIGNED), [l.n, r.n]),
+    if op == "%" and r.t == :whole or op == "/" and integer?(r.n) and r.n > 1
+      :whole
+    else
+      :bits
+    end
+  )
+end
+
 def worked(op, l, r)
   bits = pair_value(op, BITS)
+  any = l.t == :bits or r.t == :bits
   if bits != nil
-    call(bits, [l.n, r.n])
-  elsif op == "<<"
-    shifted = call("shift_left", [l.n, r.n])
-    if l.t == :whole
-      call("kiban/whole", [shifted])
-    else
-      shifted
-    end
-  elsif op == ">>"
-    call("shift_right", [l.n, r.n])
-  elsif member?(op, %w[+ - * / %])
-    arith(
-      op,
-      if r[:as].nil?
-        l[:as] or l.n
+    plain(
+      call(bits, [l.n, r.n]),
+      if op == "&" and any and (l.t == :whole or r.t == :whole)
+        :whole
+      elsif any
+        :bits
       else
-        l.n
-      end,
-      r[:as] or r.n,
+        l.t
+      end
+    )
+  elsif member?(op, %w[<< >>])
+    moved(op, l, r)
+  elsif any
+    unsigned(op, l, r)
+  elsif member?(op, %w[+ - * / %])
+    plain(
+      arith(
+        op,
+        if r[:as].nil?
+          l[:as] or l.n
+        else
+          l.n
+        end,
+        r[:as] or r.n,
+        l.t
+      ),
       l.t
     )
   else
     unsteeled("the operator #{op}")
+  end
+end
+
+def as_text(v)
+  if v.t == :bits
+    call("tsugiki/haba/show_u64", [v.n])
+  else
+    v.n
   end
 end
 
@@ -340,7 +737,7 @@ def texted(parts, env, c)
     end,
     parts
   )
-  nodes = map((p) -> p.n, low_parts)
+  nodes = map(as_text, low_parts)
   {
     pre: flat_map(low_parts, (p) -> p.pre),
     n: if empty?(nodes)
@@ -374,7 +771,7 @@ def made(e, env, c)
       else
         f.e
       end
-      [f.name, low(value, env, t, c)]
+      [f.name, met(low(value, env, t, c), t, ".#{name}.#{f.name}", c)]
     end,
     e.fields
   )
@@ -436,18 +833,26 @@ def low(e, env, want, c)
     v = low(e.e, env, want, c)
     if e.op == "!"
       {**v, n: call("not", [v.n])}
-    elsif e.op == "-" and v.t != :whole or e.op == "-" and number?(v.n)
+    elsif e.op == "-" and (v.t == :float or member?(v.t, SIGNED)) or
+        e.op == "-" and number?(v.n)
       negated(v)
     else
       unsteeled("`#{e.op}` here")
     end
   elsif k == :index
     xs = low(e.o, env, nil, c)
-    i = low(e.i, env, :whole, c)
-    if not map?(xs.t)
+    if not map?(xs.t) or xs.t[:list].nil?
       unsteeled("an index of something that is no list")
     end
-    {pre: both(xs.pre, i.pre), n: call("nth", [i.n, xs.n]), t: xs.t.list}
+    if e.i.k == :range
+      if not all_of?(e.i, e.o)
+        unsteeled("a part of a list")
+      end
+      xs
+    else
+      i = as_whole(low(e.i, env, :whole, c))
+      {pre: both(xs.pre, i.pre), n: call("nth", [i.n, xs.n]), t: xs.t.list}
+    end
   elsif k == :field
     fielded(e, env, c)
   elsif k == :list
@@ -458,6 +863,8 @@ def low(e, env, want, c)
       t: {
         list: if empty?(xs)
           item_of(want)
+        elsif any?((x) -> x.t == :bits, xs)
+          :bits
         else
           xs[0].t
         end
@@ -502,6 +909,25 @@ def negated(v)
       v.t
     end
   }
+end
+
+@doc """
+all_of?: whether a range takes the whole of the list it is a range of, so the list itself stands for it.
+
+    all_of?({k: :range, l: {k: :num, s: "0"}, r: nil}, {k: :id, n: "xs"}) #=> true
+"""
+def all_of?(span, xs)
+  from = span.l.nil? or span.l.k == :num and number(span.l.s, nil).n == 0
+  to = span.r
+  from and
+    (
+      to.nil? or
+      to.k == :call and
+        to.f.k == :field and
+        to.f.n == "len" and
+        path_name(to.f.o) != nil and
+        path_name(to.f.o) == path_name(xs)
+    )
 end
 
 def named(n, env, c)
@@ -555,8 +981,9 @@ def held(e, env, want, c)
   }
 end
 
-def given_to(sink, v)
+def given_to(sink, v, c)
   give = sink.give
+  met(v, sink.want, sink[:at], c)
   both(v.pre, give(v.n))
 end
 
@@ -594,7 +1021,7 @@ def chosen(e, env, sink, c)
   elsif member?(k, %i[break continue return])
     statement(e, env, c).steps
   else
-    given_to(sink, low(e, env, sink.want, c))
+    given_to(sink, low(e, env, sink.want, c), c)
   end
 end
 
@@ -792,15 +1219,49 @@ def called(e, env, want, c)
       n: 0,
       t: steel.t
     }
-  elsif path == "std.slice.new"
-    n = low(first(e.args), env, :whole, c)
-    t = metal(first(e.targs), c)
-    v = low(second(e.args), env, t, c)
+  elsif member?(path, %w[std.buf.filled std.slice.new])
+    n = as_whole(low(first(e.args), env, :whole, c))
+    asked = if empty?(e[:targs] or [])
+      item_of(want)
+    else
+      metal(first(e.targs), c)
+    end
+    v = low(second(e.args), env, asked, c)
+    t = if v.t == :bits
+      :bits
+    else
+      asked or v.t
+    end
     {
       pre: both(n.pre, v.pre),
       n: call("map", [[sym("lambda"), [sym("_i")], v.n], call("range", [n.n])]),
       t: {list: t}
     }
+  elsif member?(path, %w[Vec.new Vec.with_capacity])
+    args = map((a) -> as_whole(low(a, env, :whole, c)), e.args or [])
+    t = if empty?(e[:targs] or [])
+      item_of(want)
+    else
+      metal(first(e.targs), c)
+    end
+    if t.nil?
+      unsteeled("a list whose item nothing says")
+    end
+    if empty?(args)
+      {pre: [], n: call("list", []), t: {list: t}}
+    elsif list?(args[0].n)
+      most = fresh_name(c, "room")
+      {
+        pre: append(
+          args[0].pre,
+          [[sym("let"), sym(most), sym("Int"), args[0].n]]
+        ),
+        n: call("kiban/room", [sym(most)]),
+        t: {list: t}
+      }
+    else
+      {**args[0], n: call("kiban/room", [args[0].n]), t: {list: t}}
+    end
   elsif path == "std.bytes.Bytes.with_capacity"
     plain([sym("list")], :bytes)
   elsif path == "std.sys.Stdio.write_out"
@@ -813,6 +1274,13 @@ def called(e, env, want, c)
     {pre: append(v.pre, [[sym("act"), call(word, [v.n])]]), n: 0, t: :unit}
   elsif member?(path, %w[std.text.push_u64 std.text.push_i64])
     grown(first(e.args).e, second(e.args), env, c)
+  elsif path != nil and starts_with?(path, "std.f64.")
+    method(
+      {**e, f: {k: :field, o: first(e.args), n: e.f.n}, args: rest(e.args)},
+      env,
+      want,
+      c
+    )
   elsif e.f.k == :field
     method(e, env, want, c)
   else
@@ -831,7 +1299,7 @@ def changed(place, value, env, c)
     end
     [[sym("set"), sym(own.name), value]]
   elsif place.k == :index
-    i = low(place.i, env, :whole, c)
+    i = as_whole(low(place.i, env, :whole, c))
     if place.o.k == :id
       both(i.pre, [[sym("put"), low(place.o, env, nil, c).n, i.n, value]])
     else
@@ -869,14 +1337,46 @@ def grown(place, e, env, c)
   {
     pre: both(
       both(at.pre, v.pre),
-      changed(place, call("concat", [at.n, v.n]), env, c)
+      changed(place, call("concat", [at.n, as_text(v)]), env, c)
     ),
     n: 0,
     t: :unit
   }
 end
 
-def method(e, env, want, c)
+def turned_to(m)
+  if starts_with?(m, "to_")
+    kind = pair_value(substring(m, 3, length(m)), KINDS)
+    if kind != :float
+      kind
+    end
+  end
+end
+
+@doc """
+turned: a number of one kind as another. What the first can already hold of the second is not asked.
+
+    turned({sym: "n"}, :byte, :u32) #=> {sym: "n"}
+    turned({sym: "n"}, :int, :whole) #=> [{sym: "kiban/whole"}, {sym: "n"}]
+"""
+def turned(n, from, to)
+  a = pair_value(from, ENDS)
+  b = pair_value(to, ENDS)
+  held = if a != nil and b != nil
+    a[0] >= b[0] and a[1] <= b[1]
+  elsif a != nil
+    to == :int or a[0] >= 0
+  else
+    from == to or from == :whole and to == :int
+  end
+  if held
+    n
+  else
+    within(n, to, nil)
+  end
+end
+
+def method(e, env, _want, c)
   m = e.f.n
   o = low(e.f.o, env, nil, c)
   args = e.args or []
@@ -886,12 +1386,69 @@ def method(e, env, want, c)
     {**o, n: call("length", [o.n]), t: :whole}
   elsif m == "sqrt" and o.t == :float
     {**o, n: call("sqrt", [o.n])}
-  elsif m == "to_f64" and member?(o.t, %i[byte int whole])
+  elsif pair_value(m, WRAPPED) != nil and member?(o.t, INTS)
+    v = low(first(args), env, o.t, c)
+    whole = call(pair_value(m, WRAPPED), [o.n, v.n])
+    {
+      pre: both(o.pre, v.pre),
+      n: if pair_value(o.t, SIZES)[0] == 64
+        whole
+      else
+        sized_call("fit", o.t, [whole])
+      end,
+      t: if o.t == :whole
+        :bits
+      else
+        o.t
+      end
+    }
+  elsif member?(m, %w[rotate_left rotate_right]) and
+      member?(o.t, %i[bits byte u16 u32 whole])
+    v = as_whole(low(first(args), env, :whole, c))
+    left = if m == "rotate_left"
+      "#t"
+    else
+      "#f"
+    end
+    {
+      pre: both(o.pre, v.pre),
+      n: call(
+        "tsugiki/haba/turned",
+        [pair_value(o.t, SIZES)[0], sym(left), o.n, v.n]
+      ),
+      t: if o.t == :whole
+        :bits
+      else
+        o.t
+      end
+    }
+  elsif m == "to_i64" and o.t == :float
+    {
+      **o,
+      n: call("tsugiki/haba/converted", [{str: "f64"}, {str: "i64"}, o.n]),
+      t: :int
+    }
+  elsif m == "to_f64" and o.t != :bits and member?(o.t, INTS)
     {**o, n: call("*", [{flt: 1.0}, o.n]), t: :float, as: o.n}
-  elsif m == "to_u8" and member?(o.t, %i[byte int whole])
-    {**o, n: call("kiban/byte", [o.n]), t: :byte}
+  elsif turned_to(m) != nil and member?(o.t, INTS)
+    to = turned_to(m)
+    if o.t == :bits and to == :whole
+      o
+    else
+      {**o, n: turned(o.n, o.t, to), t: to}
+    end
   elsif m == "view_of"
     o
+  elsif m == "push" and map?(o.t) and o.t[:list] != nil
+    v = met(low(first(args), env, o.t.list, c), o.t.list, "[]", c)
+    {
+      pre: both(
+        both(o.pre, v.pre),
+        changed(e.f.o, call("append", [o.n, call("list", [v.n])]), env, c)
+      ),
+      n: 0,
+      t: :unit
+    }
   elsif m == "push" and o.t == :str
     grown(e.f.o, first(args), env, c)
   elsif m == "push_f64" and o.t == :str
@@ -941,7 +1498,7 @@ def outs_of(f, c)
 end
 
 def outs_named(f, c)
-  lent = map((p) -> p.name, filter(lent?, f.params))
+  lent = map((p) -> own_name(p.name), filter(lent?, f.params))
   outs = outs_of(f, c)
   names = append(take(length(outs) - length(lent), ["answer__0"]), lent)
   map((i) -> [names[i], blue_type(outs[i])], range(length(outs)))
@@ -966,9 +1523,11 @@ def called_own(f, e, env, c)
     fn(i)
       a = e.args[i]
       if a.k == :mut
-        low(a.e, env, nil, c)
+        t = metal(f.params[i].type, c)
+        met(low(a.e, env, nil, c), t, "#{f.name}/#{f.params[i].name}", c)
       else
-        low(a, env, metal(f.params[i].type, c), c)
+        t = metal(f.params[i].type, c)
+        met(low(a, env, t, c), t, "#{f.name}/#{f.params[i].name}", c)
       end
     end,
     range(length(f.params))
@@ -1071,14 +1630,18 @@ def statement(s, env, c)
           chosen(
             s.value,
             env,
-            {want: t, give: (n) -> [[sym("set"), sym(own), n]]},
+            {
+              want: t,
+              give: (n) -> [[sym("set"), sym(own), n]],
+              at: "#{c.me.name}/#{s.pattern.n}"
+            },
             c
           )
         ),
         env: cons([s.pattern.n, {name: own, t:}], env)
       }
     else
-      v = low(s.value, env, t, c)
+      v = met(low(s.value, env, t, c), t, "#{c.me.name}/#{s.pattern.n}", c)
       held_as = t or v.t
       {
         steps: append(v.pre, [[sym("let"), sym(own), blue_type(held_as), v.n]]),
@@ -1089,6 +1652,9 @@ def statement(s, env, c)
     {steps: assigned(s, env, c), env:}
   elsif k == :return
     {steps: returned(s[:e], env, c), env:}
+  elsif k == :assert
+    so = low(s.e, env, :bool, c)
+    {steps: append(so.pre, [[sym("act"), call("kiban/sure", [so.n])]]), env:}
   elsif member?(k, %i[break continue])
     {steps: [[sym(to_s(k))]], env:}
   elsif k == :while
@@ -1120,16 +1686,31 @@ def statement(s, env, c)
   end
 end
 
+@doc """
+place_key: what met calls a place.
+"""
+def place_key(place, env, c)
+  if place.k == :id
+    "#{c.me.name}/#{place.n}"
+  elsif place.k == :field
+    ".#{low(place.o, env, nil, c).t[:rec]}.#{place.n}"
+  else
+    "[]"
+  end
+end
+
 def assigned(s, env, c)
+  at = place_key(s.l, env, c)
   if s.op == "="
     t = kind_of(s.l, env, c)
-    v = low(s.r, env, t, c)
+    v = met(low(s.r, env, t, c), t, at, c)
     both(v.pre, changed(s.l, v.n, env, c))
   else
     old = low(s.l, env, nil, c)
     v = low(s.r, env, old.t, c)
     op = substring(s.op, 0, length(s.op) - 1)
-    both(both(old.pre, v.pre), changed(s.l, worked(op, old, v), env, c))
+    new = met(worked(op, old, v), old.t, at, c)
+    both(both(old.pre, v.pre), changed(s.l, new.n, env, c))
   end
 end
 
@@ -1137,8 +1718,8 @@ def counted(s, env, c)
   if s.source.k != :range
     unsteeled("a `for` over a #{s.source.k}")
   end
-  from = low(s.source.l, env, :whole, c)
-  to = low(s.source.r, env, :whole, c)
+  from = as_whole(low(s.source.l, env, :whole, c))
+  to = as_whole(low(s.source.r, env, :whole, c))
   i = fresh_name(c, s.pattern.n)
   steady = s.source.r.k == :num or
     s.source.r.k == :id and not member?(s.source.r.n, c.touched)
@@ -1148,7 +1729,14 @@ def counted(s, env, c)
     x = fresh_name(c, "stop")
     {lets: [[sym("let"), sym(x), sym("Int"), to.n]], n: sym(x)}
   end
-  inner = cons([s.pattern.n, {name: i, t: :whole}], env)
+  kind = if s[:type] != nil
+    metal(s.type, c)
+  elsif member?(kind_of(s.source.r, env, c), [:bits, nil])
+    :whole
+  else
+    kind_of(s.source.r, env, c)
+  end
+  inner = cons([s.pattern.n, {name: i, t: kind}], env)
   append(
     append(append(from.pre, to.pre), stop.lets),
     [
@@ -1170,7 +1758,7 @@ def returned(e, env, c)
   if e.nil?
     give(0)
   else
-    chosen(e, env, {want: metal(c.me.ret, c), give:}, c)
+    chosen(e, env, {want: metal(c.me.ret, c), give:, at: "#{c.me.name}#"}, c)
   end
 end
 
@@ -1199,14 +1787,17 @@ procedure: a Blood function as one `(steps …)` form.
 def procedure(f, c0)
   ret = metal(f.ret, c0)
   muts = filter(lent?, f.params)
-  env = map((p) -> [p.name, {name: p.name, t: metal(p.type, c0)}], f.params)
+  env = map(
+    (p) -> [p.name, {name: own_name(p.name), t: metal(p.type, c0)}],
+    f.params
+  )
   give = fn(n)
     own = if ret == :unit
       []
     else
       [n]
     end
-    outs = append(own, map((p) -> sym(p.name), muts))
+    outs = append(own, map((p) -> sym(own_name(p.name)), muts))
     answer = if empty?(outs)
       0
     elsif length(outs) == 1
@@ -1227,10 +1818,13 @@ def procedure(f, c0)
     [
       sym("steps"),
       sym(fun_name(f.name)),
-      map((p) -> [sym(p.name), blue_type(metal(p.type, c))], f.params),
+      map(
+        (p) -> [sym(own_name(p.name)), blue_type(metal(p.type, c))],
+        f.params
+      ),
       answer_type(f, c)
     ],
-    block(f.body.body, env, {want: ret, give:}, c)
+    block(f.body.body, env, {want: ret, give:, at: "#{f.name}#"}, c)
   )
 end
 
@@ -1279,6 +1873,21 @@ end
 forms_of: a parsed Blood file as a program of forms, its `main` run last and its answer the program's own.
 """
 def forms_of(its)
+  sized_forms(its, [])
+end
+
+def sized_forms(its, keys)
+  found = cell([])
+  forms = forms_with(settled_types(its, keys), found)
+  more = distinct(append(keys, cell_get(found)))
+  if length(more) == length(keys)
+    forms
+  else
+    sized_forms(its, more)
+  end
+end
+
+def forms_with(its, found)
   of = (k) -> filter((i) -> i.k == k, its)
   types = map((i) -> [i.name, shaped(i)], append(of(:struct), of(:enum)))
   fns = of(:fn)
@@ -1292,6 +1901,7 @@ def forms_of(its)
     consts: [],
     globals: map((f) -> f.name, fns),
     used: cell([]),
+    found:,
     ns:
   }
   c2 = {**c1, consts: map((k) -> [k.name, metal(k.type, c1)], of(:const))}
@@ -1306,7 +1916,12 @@ def forms_of(its)
       [
         sym("define"),
         sym("%root/#{k.name}"),
-        low(k.value, [], metal(k.type, c), c).n
+        met(
+          low(k.value, [], metal(k.type, c), c),
+          metal(k.type, c),
+          k.name,
+          c
+        ).n
       ]
     end,
     of(:const)
@@ -1406,6 +2021,165 @@ test "a main is run once, for its status"
 end
 
 test "what has no meaning here is refused by its name"
-  assert contains?(told_why("fn f(n: u32) -> u32 { n }"), "the type u32")
+  assert contains?(told_why("fn f(n: u128) -> u128 { n }"), "the type u128")
   assert contains?(told_why("fn f(n: u64) -> u64 { nowhere(n) }"), "nowhere")
+end
+
+test "a narrow number is asked for its ends wherever it is made, and not where it cannot miss them"
+  out = said_by("fn f(a: u32, b: u32) -> u32 { a + b }")
+  assert contains?(out, "fits((a + b), 0, 4294967295)")
+  assert contains?(
+    said_by("fn f(a: u32) -> u64 { a.to_u64() }"),
+    unlines(["", "a"])
+  )
+  assert contains?(said_by("fn f(a: u64) -> u32 { a.to_u32() }"), "fits(a, 0,")
+  assert contains?(
+    said_by("fn f(a: u64) -> i64 { a.to_i64() }"),
+    unlines(["", "a"])
+  )
+  assert contains?(
+    said_by("fn f(a: i32) -> i64 { a.to_i64() }"),
+    unlines(["", "a"])
+  )
+  assert contains?(said_by("fn f(a: i32) -> u64 { a.to_u64() }"), "whole(a)")
+end
+
+test "a number that may lie below nothing is cut toward nothing when it is divided"
+  assert contains?(
+    said_by("fn f(a: i64, b: i64) -> i64 { a / b }"),
+    "quotient(a, b)"
+  )
+  assert contains?(
+    said_by("fn f(a: i32, b: i32) -> i32 { a % b }"),
+    "fits(left_over(a, b), -2147483648, 2147483647)"
+  )
+  assert contains?(said_by("fn f(a: u64, b: u64) -> u64 { a % b }"), "a % b")
+end
+
+test "a number written in sixteens, and one with its kind behind it"
+  assert number("0xFFFF_FFFFu32", nil) == plain(4_294_967_295, :u32)
+  assert number("0xf64", nil) == plain(3940, :whole)
+  assert number("12i32", :float) == plain(12, :i32)
+  assert number("3", :u16) == plain(3, :u16)
+  assert number("2", :float) == plain({flt: 2.0}, :float)
+end
+
+test "a list is made empty and grown, and the whole of it is itself"
+  out = said_by(
+    join_lines(
+      [
+        "fn f(n: u64) -> u64 {",
+        "  let xs: Vec<u64> = Vec.with_capacity(n * 2)",
+        "  xs.push(n)",
+        "  g(xs[0..xs.len()])",
+        "}",
+        "fn g(xs: [u64]) -> u64 { xs[0] }"
+      ]
+    )
+  )
+  assert contains?(out, "room(n_room")
+  assert contains?(out, "append(xs")
+  assert contains?(out, "n * 2")
+  assert contains?(told_why("fn f(xs: [u64]) -> [u64] { xs[1..2] }"), "a part")
+  assert contains?(
+    told_why(join_lines(["fn f() {", "  let xs = Vec.new()", "}"])),
+    "item"
+  )
+end
+
+test "what a program says must be so is asked"
+  out = said_by(
+    join_lines(["fn f(n: u64) -> u64 {", "  assert n < 9", "  n", "}"])
+  )
+  assert contains?(out, "sure((n < 9))")
+end
+
+test "a u64 of any size is held as its bits, in every place it may land and nowhere else"
+  out = said_by(
+    join_lines(
+      [
+        "fn f(n: u64) -> u64 {",
+        "  let s: u64 = n",
+        "  s = s ^ (s << 13u64)",
+        "  s = s ^ (s >> 7u64)",
+        "  s",
+        "}",
+        "fn g(n: u64) -> u64 { f(n) + 1 }",
+        "fn h(n: u64) -> u64 { n + 1 }"
+      ]
+    )
+  )
+  assert contains?(out, "shl(64, false,")
+  assert contains?(out, "shift_right_logical(")
+  assert contains?(out, "add_u64(f(n), 1)")
+  assert contains?(out, "(n + 1)")
+end
+
+test "a full u64 is compared, divided and written by its size"
+  out = said_by(
+    join_lines(
+      [
+        "fn f(a: u64) -> str {",
+        "  let b: u64 = a.wrapping_mul(0x9e3779b97f4a7c15u64)",
+        "  if b < a { return \"less\" }",
+        "  if b >= a { return \"$b\" }",
+        "  let c: u64 = b % a + b / 2",
+        "  \"$c\"",
+        "}"
+      ]
+    )
+  )
+  assert contains?(out, "below(b__s1, a)")
+  assert contains?(out, "(not below(b__s1, a))")
+  assert contains?(out, "show_u64(b__s1)")
+  assert contains?(out, "(rem_u64(b__s1, a) + div_u64(b__s1, 2))")
+end
+
+test "a full u64 in one list makes every list of them one"
+  out = said_by(
+    join_lines(
+      [
+        "fn f(mut xs: buf<u64>, n: u64) {",
+        "  xs[n] = n.rotate_left(3)",
+        "}",
+        "fn g(xs: buf<u64>) -> bool { xs[0] < xs[1] }"
+      ]
+    )
+  )
+  assert contains?(out, "turned(64, true, n, 3)")
+  assert contains?(out, "below(")
+end
+
+test "a narrow number wraps at its own width and moves within it"
+  out = said_by("fn f(a: u32, b: i32) -> u32 { a.wrapping_mul(7u32) ^ (a << 3u32) }")
+  assert contains?(out, "fit(32, false, wrap_mul(a, 7))")
+  assert contains?(out, "shl(32, false, a, 3)")
+  assert contains?(
+    said_by("fn f(a: i32, n: u32) -> i32 { a >> n }"),
+    "shr(32, true, a, n)"
+  )
+  assert contains?(said_by("fn f() -> u64 { 1u64 << 20 }"), "1048576")
+end
+
+test "a word of a type is the same word asked of its first argument"
+  cut = said_by("fn f(x: f64) -> i64 { (x + 0.5).to_i64() }")
+  assert contains?(cut, "converted(\"f64\", \"i64\", (x + 0.5))")
+  out = said_by("fn f(x: f64) -> f64 { std.f64.sqrt(x * x) }")
+  assert contains?(out, "sqrt((x * x))")
+end
+
+test "a Blood name that is a word of blue's own is given another"
+  out = said_by(
+    join_lines(
+      [
+        "fn f(end: u64, mut list: [u64]) -> u64 {",
+        "  let count: u64 = list.len()",
+        "  list[0] = end",
+        "  count + end",
+        "}"
+      ]
+    )
+  )
+  assert contains?(out, "def f(n_end: Int, n_list: List(Int))")
+  assert contains?(out, "n_count__s1 = count(n_list)")
 end
