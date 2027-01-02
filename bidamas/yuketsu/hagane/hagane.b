@@ -5,7 +5,7 @@ hagane (鋼, steel): a Blood program as blue source that compiles to machine cod
 """
 
 use("kuzushi/front", [:pair_value])
-use("kuzushi/steps", %i[nothing_of place_name tuple_form tuple_name unstepped])
+use("kuzushi/steps", %i[nothing_of tuple_form tuple_name unstepped])
 use("kuzushi/written", [:written])
 use("moji", [:substring])
 use("retsu", %i[first flat_map rest])
@@ -943,14 +943,21 @@ def outs_of(f, c)
   )
 end
 
+def outs_named(f, c)
+  lent = map((p) -> p.name, filter(lent?, f.params))
+  outs = outs_of(f, c)
+  names = append(take(length(outs) - length(lent), ["answer__0"]), lent)
+  map((i) -> [names[i], blue_type(outs[i])], range(length(outs)))
+end
+
 def answer_type(f, c)
-  outs = map(blue_type, outs_of(f, c))
+  outs = outs_named(f, c)
   if empty?(outs)
     sym("Int")
   elsif length(outs) == 1
-    outs[0]
+    outs[0][1]
   else
-    sym(tuple_name(outs))
+    sym(tuple_name(fun_name(f.name)))
   end
 end
 
@@ -984,8 +991,8 @@ def called_own(f, e, env, c)
     {pre: both(pre, changed(places[0], node, env, c)), n: 0, t: :unit}
   else
     x = fresh_name(c, "back")
-    types = map(blue_type, outs)
-    part = (i) -> [sym("blue-field"), sym(x), {kw: place_name(types, i)}]
+    named = outs_named(f, c)
+    part = (i) -> [sym("blue-field"), sym(x), {kw: named[i][0]}]
     from = length(outs) - length(places)
     {
       pre: append(
@@ -1210,7 +1217,7 @@ def procedure(f, c0)
     elsif length(outs) == 1
       outs[0]
     else
-      call(tuple_name(map(blue_type, outs_of(f, c0))), outs)
+      call(tuple_name(fun_name(f.name)), outs)
     end
     [[sym("return"), answer]]
   end
@@ -1296,7 +1303,7 @@ def forms_of(its)
   records = map((p) -> record_form(p, c2), types)
   c = {**c2, records:}
   given = map(
-    (f) -> tuple_form(map(blue_type, outs_of(f, c))),
+    (f) -> tuple_form(fun_name(f.name), outs_named(f, c)),
     filter((f) -> length(outs_of(f, c)) > 1, fns)
   )
   consts = map(
