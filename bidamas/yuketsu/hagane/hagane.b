@@ -260,23 +260,117 @@ def shape_of(t, c)
         range(length(names))
       )
     }
-    shape = {
-      **shaped(told_parts(d, inside), key),
-      key:,
-      type: t,
-      name: free_name(
-        snake(short_key(t)),
-        snake(key),
-        map(second, cell_get(c.shapes))
+    kept_shape(key, short_key(t), told_parts(d, inside), t, c)
+  end
+end
+
+def kept_shape(key, short, item, t, c)
+  shape = {
+    **shaped(item, key),
+    key:,
+    type: t,
+    name: free_name(snake(short), snake(key), map(second, cell_get(c.shapes)))
+  }
+  cell_put(c.shapes, cons([key, shape], cell_get(c.shapes)))
+  if shape[:picks].nil?
+    form = record_form(shape, c)
+    cell_put(c.records, append(cell_get(c.records), [form]))
+  end
+  shape
+end
+
+@doc """
+fail_shape: how the answer of a function that can fail is held: what it answers, or one of its failures whole.
+"""
+def fail_shape(f, c)
+  me = seen_from(f, c)
+  told = (t) -> yuketsu::utsusu::settle(c.o, me.ns, t, me.vars)
+  ret = if f.ret != nil
+    told(f.ret)
+  end
+  key = "fails<#{join(map(type_key, cons(ret or {n: "()", a: []}, failures_of(f, c))), "|")}>"
+  held = pair_value(key, cell_get(c.shapes))
+  if held != nil
+    held
+  else
+    whole = (t) -> [{name: "it", type: t}]
+    item = {
+      k: :enum,
+      variants: cons(
+        {
+          name: "ok",
+          fields: if ret.nil? or ret.n == "()"
+            []
+          else
+            whole(ret)
+          end
+        },
+        map(
+          fn(t)
+            {
+              name: type_key(t),
+              fields: if empty_kind?(metal(t, c), c)
+                []
+              else
+                whole(t)
+              end
+            }
+          end,
+          failures_of(f, c)
+        )
       )
     }
-    cell_put(c.shapes, cons([key, shape], cell_get(c.shapes)))
-    if shape[:picks].nil?
-      form = record_form(shape, c)
-      cell_put(c.records, append(cell_get(c.records), [form]))
-    end
-    shape
+    kept_shape(
+      key,
+      join(
+        map(
+          (t) -> snake(short_key(t)),
+          cons(ret or {n: "done", a: []}, failures_of(f, c))
+        ),
+        "_or_"
+      ),
+      item,
+      {n: key, a: []},
+      c
+    )
   end
+end
+
+def empty_kind?(kind, c)
+  map?(kind) and
+    kind[:rec] != nil and
+    empty?(pair_value(kind.rec, cell_get(c.shapes))[:fields] or [])
+end
+
+@doc """
+failures_of: the types a function says it can fail with.
+"""
+def failures_of(f, c)
+  me = seen_from(f, c)
+  map(
+    (t) -> yuketsu::utsusu::settle(c.o, me.ns, t, me.vars),
+    flat_map(
+      filter((k) -> k.kind == "fails", f[:checks] or []),
+      (k) -> k[:types] or []
+    )
+  )
+end
+
+@doc """
+may_fail?: whether a failure was found to leave this function. One that only says so, and never does, answers as any other.
+"""
+def may_fail?(f, c)
+  member?("#{f.key}!", c.keys)
+end
+
+def fail_way(f, name, c)
+  shape = fail_shape(f, c)
+  ways = ways_of(shape)
+  at = find(range(length(ways)), (i) -> ways[i].name == name)
+  if at.nil?
+    unsteeled("a failure #{name} that #{f.name} does not name")
+  end
+  {key: shape.key, shape:, at:, kind: kind_named(shape), parts: ways[at].parts}
 end
 
 def told_parts(d, c)
@@ -1140,11 +1234,13 @@ def low(e, env, want, c)
       ),
       :bool
     )
+  elsif k == :str and want == {list: :byte} and every?(string?, e.parts)
+    plain(call("list", text_bytes(join(e.parts, ""))), want)
   elsif k == :str
     texted(e.parts, env, c)
   elsif k == :id
     named(e.n, env, c)
-  elsif k == :bin
+  elsif k == :bin and e.op != "??"
     low_bin(e, env, want, c)
   elsif k == :un
     v = low(e.e, env, want, c)
@@ -1203,14 +1299,39 @@ def low(e, env, want, c)
     so = asked_of(e, env, c)
     {pre: so.pre, n: so.n, t: :bool}
   elsif k == :ask
-    if falling(e.e) != nil
-      unsteeled("`?` on a word whose failure leaves the function")
-    end
     passed_on(low(e.e, env, nil, c), env, c)
   elsif member?(k, BRANCHES)
     held(e, env, want, c)
+  elsif defaulting?(e)
+    held(defaulted(e, env, c), env, want, c)
   else
     unsteeled("`#{k}` as a value")
+  end
+end
+
+def defaulting?(e)
+  e.k == :bin and e.op == "??"
+end
+
+@doc """
+defaulted: `a ?? b` as the choice it is: what an Option holds, or the answer of a call that did not fail, or b.
+"""
+def defaulted(e, env, c)
+  rest_of = {pattern: {k: :id, n: "_"}, guard: nil, body: e.r}
+  kind = choice_type(e.l, env, {**c, catcher: (_) -> [], edges: cell([])})
+  if starts_with?(key_of(kind) or "", "std.Option<")
+    some = {
+      pattern: {
+        k: :call,
+        f: {k: :variant, n: "Some"},
+        args: [{k: :id, n: "its value"}]
+      },
+      guard: nil,
+      body: {k: :id, n: "its value"}
+    }
+    {k: :match, e: e.l, arms: [some, rest_of]}
+  else
+    {k: :try, body: e.l, arms: [rest_of]}
   end
 end
 
@@ -1499,6 +1620,15 @@ def chosen(e, env, sink, c)
     matched(e, env, sink, c)
   elsif member?(k, %i[break continue return])
     statement(e, env, c).steps
+  elsif k == :fail
+    failing(e.e, env, c)
+  elsif k == :again
+    if c[:again].nil?
+      unsteeled("`?` outside a `catch`")
+    end
+    failed(c.again, c)
+  elsif defaulting?(e)
+    chosen(defaulted(e, env, c), env, sink, c)
   elsif sink[:heard] != nil
     listened(e, env, sink, c)
   else
@@ -1601,13 +1731,23 @@ def falling(e)
   end
 end
 
+def all_rest?(fields)
+  every?((f) -> f.k == :rest, fields)
+end
+
 @doc """
 caught: a `try`. A word that can fail answers a number below nothing for each failure, and each arm is asked for by its own; a body with no such word cannot fail, so its arms are never reached.
 """
 def caught(e, env, sink, c)
   word = falling(e.body)
-  if word.nil?
-    chosen(e.body, env, sink, c)
+  plain_arms = every?(
+    fn(a)
+      a.pattern.k == :make and a[:guard].nil? and all_rest?(a.pattern.fields)
+    end,
+    e.arms
+  )
+  if word.nil? or not plain_arms
+    heard(e, env, sink, c)
   else
     args = map((a) -> low(a, env, nil, c), e.body.args)
     x = fresh_name(c, "tried")
@@ -1811,6 +1951,8 @@ def called(e, env, want, c)
       env,
       c
     )
+  elsif pair_value(path, FALLING) != nil
+    fallen(pair_value(path, FALLING), e, env, c)
   elsif steel != nil
     args = in_turn(map((a) -> low(a, env, nil, c), e.args), c)
     {
@@ -2050,6 +2192,7 @@ def cast_once(full, d, vars, c)
     f = {
       **d,
       was: d.name,
+      key:,
       name: free_name(short, long, map(second, cell_get(c.asked))),
       vars:
     }
@@ -2075,10 +2218,39 @@ def param_kind(f, p, c)
 end
 
 def answer_kind(f, c)
-  if f.ret.nil?
+  if may_fail?(f, c)
+    kind_named(fail_shape(f, c))
+  else
+    value_kind(f, c)
+  end
+end
+
+@doc """
+value_kind: what a function answers where it does not fail.
+"""
+def value_kind(f, c)
+  if may_fail?(f, c)
+    way = fail_way(f, "ok", c)
+    if empty?(way.parts)
+      :unit
+    else
+      part_kind(way.key, way.parts[0], c)
+    end
+  elsif f.ret.nil?
     :unit
   else
     metal_at(f.ret, "#{f.name}#", seen_from(f, c))
+  end
+end
+
+@doc """
+value_place: what met calls the answer of a function.
+"""
+def value_place(f, c)
+  if may_fail?(f, c)
+    ".#{fail_shape(f, c).key}.it"
+  else
+    "#{f.name}#"
   end
 end
 
@@ -2405,6 +2577,10 @@ end
 called_own: a call of the program's own function. What it changed comes back beside its answer, and each is put where it came from.
 """
 def called_own(asked, env, c)
+  unfailed(asked.f, called_plain(asked, env, c), c)
+end
+
+def called_plain(asked, env, c)
   f = asked.f
   given = map(
     fn(i)
@@ -2456,6 +2632,281 @@ def called_own(asked, env, c)
       t: ret
     }
   end
+end
+
+def answered(f, name, v, c)
+  way = fail_way(f, name, c)
+  given = if empty?(way.parts)
+    []
+  else
+    [["it", {k: :known, v:}]]
+  end
+  built(way, given, [], c).n
+end
+
+@doc """
+failed: a failure, from where it happens to what hears it: the nearest `catch` around it, or the function's own answer. fault is the value that failed.
+"""
+def failed(fault, c)
+  if c[:catcher] != nil
+    catcher = c.catcher
+    catcher(fault)
+  elsif c[:me].nil?
+    unsteeled("a failure outside a function")
+  else
+    cell_put(c.found, cons("#{c.me.key}!", cell_get(c.found)))
+    if may_fail?(c.me, c)
+      up = c.give_up
+      up(answered(c.me, key_of(fault.t), fault, c))
+    else
+      []
+    end
+  end
+end
+
+@doc """
+unfailed: the answer of a call, its failures sent on their way first.
+"""
+def unfailed(f, v, c)
+  if not may_fail?(f, c)
+    if c[:me] != nil and c[:catcher].nil? and not empty?(failures_of(f, c))
+      cell_put(c.edges, cons([f.key, c.me.key], cell_get(c.edges)))
+    end
+    v
+  else
+    so = held_still(v, c)
+    shape = fail_shape(f, c)
+    names = map((w) -> w.name, ways_of(shape))
+    fault = fn(name)
+      way = fail_way(f, name, c)
+      kind = metal(find(failures_of(f, c), (t) -> type_key(t) == name), c)
+      failed(
+        {
+          pre: [],
+          n: if empty?(way.parts)
+            built({**way_whole(kind, c)}, [], [], c).n
+          else
+            [sym("blue-field"), so.n, {kw: slot_of(way.parts[0])}]
+          end,
+          t: kind
+        },
+        c
+      )
+    end
+    bad = rest(names)
+    sent = reduce(
+      fn(left, name)
+        [choice(all_so(is_way(fail_way(f, name, c), so.n)), fault(name), left)]
+      end,
+      fault(last(bad)),
+      drop(1, reverse(bad))
+    )
+    ok = fail_way(f, "ok", c)
+    {
+      pre: append(so.pre, [choice(all_so(is_way(ok, so.n)), [], sent)]),
+      n: if empty?(ok.parts)
+        0
+      else
+        [sym("blue-field"), so.n, {kw: slot_of(ok.parts[0])}]
+      end,
+      t: value_kind(f, c)
+    }
+  end
+end
+
+def way_whole(kind, c)
+  shape = pair_value(key_of(kind), cell_get(c.shapes))
+  {key: shape.key, shape:, at: nil, kind:, parts: shape[:fields] or []}
+end
+
+@doc """
+failing: `fail`: a value of one of the types the function can fail with. A variant written with no type is of the one that has it.
+"""
+def failing(e, env, c)
+  want = if e.k == :variant or
+      e.k == :call and e.f.k == :variant or
+      e.k == :make and e.of.k == :variant
+    name = if e.k == :variant
+      e.n
+    elsif e.k == :call
+      e.f.n
+    else
+      e.of.n
+    end
+    find(
+      map((t) -> metal(t, c), failures_of(c.me, c)),
+      fn(kind)
+        any?(
+          (w) -> w.name == name,
+          ways_of(pair_value(key_of(kind), cell_get(c.shapes)))
+        )
+      end
+    )
+  end
+  v = held_still(low(e, env, want, c), c)
+  both(v.pre, failed({**v, pre: []}, c))
+end
+
+@doc """
+fitting: the part of a pattern a failure of this kind can fit, or nil.
+"""
+def fitting(p, kind, c)
+  if p.k == :paren
+    fitting(p.e, kind, c)
+  elsif p.k == :bin and p.op == "|"
+    l = fitting(p.l, kind, c)
+    r = fitting(p.r, kind, c)
+    if l != nil and r != nil
+      {**p, l:, r:}
+    else
+      l or r
+    end
+  elsif member?(p.k, %i[call field make variant])
+    way = way_at(
+      if p.k == :call
+        p.f
+      elsif p.k == :make
+        p.of
+      else
+        p
+      end,
+      kind,
+      c
+    )
+    if way != nil and way.key == key_of(kind)
+      p
+    end
+  else
+    p
+  end
+end
+
+@doc """
+heard: a `try` any of whose calls can fail. The body leaves its block at the first failure, with that failure in a name of its own kind, and the arms come after; where nothing fails the arms are passed by.
+"""
+def heard(e, env, sink, c)
+  inside = fresh_name(c, "try")
+  past = fresh_name(c, "past")
+  which = fresh_name(c, "which")
+  kinds = cell([])
+  catcher = fn(fault)
+    key = key_of(fault.t)
+    if pair_value(key, cell_get(kinds)).nil?
+      cell_put(
+        kinds,
+        append(
+          cell_get(kinds),
+          [[key, {name: fresh_name(c, "fault"), t: fault.t}]]
+        )
+      )
+    end
+    all = cell_get(kinds)
+    at = find(range(length(all)), (i) -> first(all[i]) == key)
+    [
+      [sym("set"), sym(which), at],
+      [sym("set"), sym(second(all[at]).name), fault.n],
+      [sym("leave"), sym(inside)]
+    ]
+  end
+  body = chosen(e.body, env, sink, {**c, catcher:})
+  all = map(second, cell_get(kinds))
+  if empty?(all)
+    body
+  else
+    way = fn(k)
+      arms = filter(
+        (a) -> a.pattern != nil,
+        map((a) -> {**a, pattern: fitting(a.pattern, k.t, c)}, e.arms)
+      )
+      fault = {pre: [], n: sym(k.name), t: k.t}
+      if empty?(arms)
+        failed(fault, c)
+      else
+        armed(arms, fault, env, sink, {**c, again: fault})
+      end
+    end
+    arms = reduce(
+      (left, i) -> [choice(call("equal?", [sym(which), i]), way(all[i]), left)],
+      way(last(all)),
+      reverse(range(length(all) - 1))
+    )
+    lets = map(
+      fn(k)
+        [
+          sym("let"),
+          sym(k.name),
+          blue_type(k.t),
+          nothing_of(blue_type(k.t), cell_get(c.records))
+        ]
+      end,
+      all
+    )
+    append(
+      cons([sym("let"), sym(which), sym("Int"), 0], lets),
+      [
+        append(
+          [sym("block"), sym(past)],
+          cons(
+            append(
+              [sym("block"), sym(inside)],
+              append(body, [[sym("leave"), sym(past)]])
+            ),
+            arms
+          )
+        )
+      ]
+    )
+  end
+end
+
+@doc """
+fallen: a library word that answers a number below nothing for each failure, each sent on its way.
+"""
+def fallen(word, e, env, c)
+  args = in_turn(map((a) -> low(a, env, nil, c), e.args), c)
+  x = fresh_name(c, "tried")
+  sent = flat_map(
+    word.faults,
+    fn(p)
+      kind = metal({n: first(p), a: []}, c)
+      way = way_whole(kind, c)
+      given = map(
+        fn(q)
+          [
+            q.name,
+            {k: :known, v: {pre: [], n: -1, t: part_kind(way.key, q, c)}}
+          ]
+        end,
+        way.parts
+      )
+      [
+        choice(
+          call("equal?", [sym(x), second(p)]),
+          failed(
+            {pre: [], n: built(way, given, [], c).n, t: kind, vague: true},
+            c
+          ),
+          []
+        )
+      ]
+    end
+  )
+  {
+    pre: append(
+      flat_map(args, (a) -> a.pre),
+      cons(
+        [
+          sym("let"),
+          sym(x),
+          blue_type(word.t),
+          call(word.word, map((a) -> a.n, args))
+        ],
+        sent
+      )
+    ),
+    n: sym(x),
+    t: word.t
+  }
 end
 
 @doc """
@@ -2529,7 +2980,7 @@ def statement(s, env, c)
   elsif k == :let
     t = metal_at(s[:type], "#{c.me.name}/#{s.pattern.n}", c)
     own = fresh_name(c, s.pattern.n)
-    if member?(s.value.k, BRANCHES)
+    if member?(s.value.k, BRANCHES) or defaulting?(s.value)
       t = t or choice_type(s.value, env, c)
       ty = blue_type(t)
       {
@@ -2709,7 +3160,12 @@ def returned(e, env, c)
   if e.nil?
     give(0)
   else
-    chosen(e, env, {want: answer_kind(c.me, c), give:, at: "#{c.me.name}#"}, c)
+    chosen(
+      e,
+      env,
+      {want: value_kind(c.me, c), give:, at: value_place(c.me, c)},
+      c
+    )
   end
 end
 
@@ -2758,12 +3214,22 @@ def procedure(f, c0)
     end
     [[sym("return"), answer]]
   end
+  well = fn(n)
+    if may_fail?(f, c0)
+      give(answered(f, "ok", {pre: [], n:, t: value_kind(f, c0)}, c0))
+    else
+      give(n)
+    end
+  end
   c = {
     **c0,
     ns: f.ns,
     vars: f.vars,
     me: f,
-    give:,
+    give: well,
+    give_up: give,
+    catcher: nil,
+    again: nil,
     used: cell(map((p) -> p.name, f.params)),
     touched: distinct(touched(f.body))
   }
@@ -2777,7 +3243,12 @@ def procedure(f, c0)
       ),
       answer_type(f, c)
     ],
-    block(f.body.body, env, {want: ret, give:, at: "#{f.name}#"}, c)
+    block(
+      f.body.body,
+      env,
+      {want: value_kind(f, c), give: well, at: value_place(f, c)},
+      c
+    )
   )
 end
 
@@ -2878,6 +3349,7 @@ def started(its, finder, keys)
     records: cell([]),
     consts: cell([]),
     asked: cell([]),
+    edges: cell([]),
     used: cell([]),
     globals: map((f) -> f.name, filter((i) -> i.k == :fn, its))
   }
@@ -2892,13 +3364,51 @@ end
 
 def sized_forms(its, finder, keys)
   c = started(its, finder, keys)
-  forms = forms_with(c)
-  more = distinct(append(keys, cell_get(c.found)))
+  begun = roots_of(c)
+  done = cast_all(c, [])
+  more = spread_to(distinct(append(keys, cell_get(c.found))), cell_get(c.edges))
   if length(more) == length(keys)
-    forms
+    forms_with(c, begun, done)
   else
     sized_forms(its, finder, more)
   end
+end
+
+@doc """
+spread_to: the places found, with each function that passes on the failure of one that fails.
+
+    spread_to(["a!"], [["a", "b"], ["b", "c"], ["d", "e"]]) #=> ["a!", "b!", "c!"]
+"""
+def spread_to(found, edges)
+  more = distinct(
+    append(
+      found,
+      map(
+        (e) -> "#{second(e)}!",
+        filter((e) -> member?("#{first(e)}!", found), edges)
+      )
+    )
+  )
+  if length(more) == length(found)
+    found
+  else
+    spread_to(more, edges)
+  end
+end
+
+@doc """
+roots_of: what the program starts from, asked for first: its `main`, or, where it has none, each function of the file that takes no types.
+"""
+def roots_of(c)
+  fns = filter((i) -> i.k == :fn and i.body != nil, c.its)
+  mains = filter((f) -> f.name == "main", fns)
+  roots = if empty?(mains)
+    filter((f) -> empty?(f.tparams or []), fns)
+  else
+    mains
+  end
+  map((f) -> cast_once("#{f.ns}.#{f.name}", f, {}, c), roots)
+  not empty?(mains)
 end
 
 @doc """
@@ -2916,16 +3426,10 @@ def cast_all(c, done)
   end
 end
 
-def forms_with(c)
-  fns = filter((i) -> i.k == :fn and i.body != nil, c.its)
-  mains = filter((f) -> f.name == "main", fns)
-  roots = if empty?(mains)
-    filter((f) -> empty?(f.tparams or []), fns)
-  else
-    mains
+def forms_with(c, runs, done)
+  if runs and may_fail?(second(first(cell_get(c.asked))), c)
+    unsteeled("a `main` a failure leaves")
   end
-  map((f) -> cast_once("#{f.ns}.#{f.name}", f, {}, c), roots)
-  done = cast_all(c, [])
   asked = in_file_order(c, cell_get(c.asked), (kv) -> second(kv))
   given = map(
     (kv) -> tuple_form(fun_name(second(kv).name), outs_named(second(kv), c)),
@@ -2935,10 +3439,10 @@ def forms_with(c)
     (kv) -> second(kv).form,
     in_file_order(c, cell_get(c.consts), (kv) -> second(kv).of)
   )
-  run = if empty?(mains)
-    []
-  else
+  run = if runs
     [call("kiban/leave", [[sym(fun_name("main"))]])]
+  else
+    []
   end
   records = cell_get(c.records)
   append(
@@ -3500,4 +4004,89 @@ test "a list of bytes goes out as bytes"
   text = said_by("fn f() -> u8 { provide { std.sys.Host } { let b: Vec<u8> = [65u8] try { std.sys.Stdio.write_out(b.view_of())? 0u8 } catch { _ => 1u8 } } }")
   assert contains?(text, "put_bytes(")
   assert not contains?(text, "put_text(")
+end
+
+TEST_FAILS = unlines(
+  [
+    "namespace a",
+    "enum Bad { Empty, At(u64) }",
+    "struct Closed { code: u64 }",
+    "fn one(n: u64) -> u64 fails { Bad } { if n == 0u64 { fail .Empty }; if n > 9u64 { fail .At(n) }; n }",
+    "fn two(n: u64) -> u64 fails { Closed } { if n == 3u64 { fail Closed { code: n } }; n }"
+  ]
+)
+
+test "a failure is an answer of its own kind, and ? hands it on"
+  out = cast(
+    "#{TEST_FAILS}fn both(n: u64) -> u64 fails { Bad, Closed } { one(n)? + two(n)? }"
+  )
+  assert contains?(out, "record u64_or_bad(tag: Int, u64__0: Int, bad__0: bad)")
+  assert contains?(out, "def one(n: Int) -> u64_or_bad")
+  assert contains?(out, "def both(n: Int) -> u64_or_bad_or_closed")
+  assert contains?(out, "u64_or_bad_or_closed(1, 0, ")
+  assert contains?(out, "u64_or_bad_or_closed(2, 0, ")
+end
+
+test "a function that says it may fail, and never does, answers as any other"
+  out = cast(
+    join_lines(
+      [
+        "namespace a",
+        "struct E { }",
+        "fn calm(n: u64) -> u64 fails { E } { n }",
+        "fn over(n: u64) -> u64 fails { E } { calm(n)? + 1u64 }"
+      ]
+    )
+  )
+  assert contains?(out, "def calm(n: Int) -> Int")
+  assert contains?(out, "def over(n: Int) -> Int")
+end
+
+test "a catch hears each failure by its type, and an arm that leaves a loop leaves it"
+  out = cast(
+    "#{TEST_FAILS}fn sum(most: u64) -> u64 { let i: u64 = 0; let s: u64 = 0; while i < most { i += 1; let v = try { one(i)? + two(i)? } catch { Bad.Empty => 0u64, Bad.At(n) if n > 20u64 => break, Closed { .. } => continue, _ => 1u64 }; s += v }; s }"
+  )
+  assert contains?(out, "def sum(most: Int) -> Int")
+  assert not contains?(out, "sum_or")
+end
+
+test "an arm that is ? hands its failure on, and ?? gives a value in place of any"
+  out = cast(
+    join_lines(
+      [
+        "#{TEST_FAILS}fn again(n: u64) -> u64 fails { Bad } { one(n) catch { Bad.Empty => 0u64, _ => ? } }",
+        "fn or_five(n: u64) -> u64 { two(n) ?? 5u64 }"
+      ]
+    )
+  )
+  assert contains?(out, "def again(n: Int) -> u64_or_bad")
+  assert contains?(out, "def or_five(n: Int) -> Int")
+end
+
+test "a failure no function names, and a main one leaves, are refused"
+  assert (cast(
+    join_lines(
+      ["namespace a", "enum Bad { Empty }", "fn f() -> u64 { fail Bad.Empty }"]
+    )
+  ) rescue
+    :refused) == :refused
+  assert (cast(
+    "#{TEST_FAILS}fn main() -> u64 fails { Bad } { one(1u64)? }"
+  ) rescue
+    :refused) == :refused
+end
+
+test "text written where bytes are wanted is its bytes"
+  assert contains?(
+    cast(join_lines(["namespace a", "fn f() -> [u8] { \"ab\" }"])),
+    "[97, 98]"
+  )
+end
+
+test "an arm is asked only of the failures it names"
+  out = cast(
+    "#{TEST_FAILS}fn code(n: u64) -> u64 { try { one(n)? + two(n)? } catch { Bad.Empty => 7001u64, Bad.At(k) => 7002u64, Closed { .. } => 7003u64 } }"
+  )
+  times = (s) -> length(split(out, s)) - 1
+  assert map(times, %w[7001 7002 7003]) == [1, 1, 1]
 end

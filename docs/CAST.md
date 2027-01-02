@@ -35,7 +35,7 @@ One part decides what Blood means, and two parts write it down.
 | ✅ 2 | `hagane` starts at `main` and casts what it asks for, once for each choice of types | the eleven programs cast to the same source as before |
 | ✅ 3 | functions that take types, methods, and files beside the one named | a program of two files with a generic function |
 | ✅ 4 | the system layers a program is given, and the list words `clear`, `clone`, `is_empty` and `push_*` | a program that uses each prints what Blood's build prints |
-| ⏳ 5 | failures as values: `fail`, `try`, `catch`, `fails` | 64 benchmark files name a failure |
+| ✅ 5 | failures as values: `fail`, `try`, `catch`, `fails`, `??` | a program of every kind of failure prints what Blood's build prints, on the VM and compiled |
 | ⏳ 6 | a part of a list, `xs[a..b]`, with no copy | 48 benchmark files take one; then `smhasher3-hash` |
 | ⏳ 7 | the machine's words of Blood's library, files and arguments | `lz4` |
 | ⏳ 8 | `f32`, tuples, maps | `ray-tracer`, `order-book` |
