@@ -79,6 +79,15 @@ SIGNED = %i[i16 i32 i8 int]
 LOST = "a name whose value was refused"
 BRANCHES = %i[block if match provide try]
 
+@doc """
+chooses?: whether an expression's answer comes from one of several places inside it.
+
+    chooses?({k: :loop, body: {k: :block, body: []}}) #=> true
+"""
+def chooses?(e)
+  member?(e.k, BRANCHES) or e.k == :loop or e.k == :for and e[:other] != nil
+end
+
 QUIET_LAYERS = %w[
   Arena
   std.mem.Arena
@@ -173,6 +182,21 @@ RESAID: library functions written for Blood's own memory (a buffer grown, then f
 """
 RESAID = [
   %w[yuketsu.put_back yuketsu.put_back],
+  %w[yuketsu.spare_copy_within yuketsu.spare_copy_within],
+  %w[yuketsu.spare_fill yuketsu.spare_fill],
+  %w[std.bytes.SpareWriter.byte_at yuketsu.writer_byte_at],
+  %w[std.bytes.SpareWriter.capacity yuketsu.writer_capacity],
+  %w[std.bytes.SpareWriter.copy_within yuketsu.writer_copy_within],
+  %w[std.bytes.SpareWriter.fill yuketsu.writer_fill],
+  %w[std.bytes.SpareWriter.history yuketsu.writer_history],
+  %w[std.bytes.SpareWriter.last_byte yuketsu.writer_last_byte],
+  %w[std.bytes.SpareWriter.push yuketsu.writer_push],
+  %w[std.bytes.SpareWriter.push_bytes yuketsu.writer_push_bytes],
+  %w[std.bytes.SpareWriter.push_xor yuketsu.writer_push_xor],
+  %w[std.bytes.SpareWriter.remaining yuketsu.writer_remaining],
+  %w[std.bytes.SpareWriter.total_len yuketsu.writer_total_len],
+  %w[std.bytes.SpareWriter.written yuketsu.writer_written],
+  %w[std.bytes.SpareWriter.written_len yuketsu.writer_written_len],
   %w[std.raw_str_view yuketsu.text_of],
   %w[std.bytes.to_str yuketsu.to_str],
   %w[std.bytes.validate_utf8 yuketsu.validated],
@@ -237,6 +261,49 @@ RESAID = [
 SAID = unlines(
   [
     "namespace yuketsu",
+    "pub fn writer_written_len(w: std.bytes.SpareWriter) -> u64 { w.pos - w.start }",
+    "pub fn writer_total_len(w: std.bytes.SpareWriter) -> u64 { w.pos }",
+    "pub fn writer_remaining(w: std.bytes.SpareWriter) -> u64 { w.cap - w.pos }",
+    "pub fn writer_capacity(w: std.bytes.SpareWriter) -> u64 { w.cap - w.start }",
+    "pub fn writer_push(mut w: std.bytes.SpareWriter, b: u8) {",
+    "  assert w.pos < w.cap",
+    "  w.data.push(b)",
+    "  w.pos += 1u64",
+    "}",
+    "pub fn writer_push_bytes(mut w: std.bytes.SpareWriter, b: [u8]) {",
+    "  assert b.len() <= w.cap - w.pos",
+    "  yuketsu.list_push_bytes(mut w.data, b)",
+    "  w.pos += b.len()",
+    "}",
+    "pub fn writer_fill(mut w: std.bytes.SpareWriter, b: u8, n: u64) {",
+    "  assert n <= w.cap - w.pos",
+    "  yuketsu.spare_fill(mut w.data, b.to_u64(), n)",
+    "  w.pos += n",
+    "}",
+    "pub fn writer_push_xor(mut w: std.bytes.SpareWriter, a: [u8], b: [u8]) {",
+    "  assert a.len() == b.len() && a.len() <= w.cap - w.pos",
+    "  for i in 0u64..a.len() { w.data.push(a[i] ^ b[i]) }",
+    "  w.pos += a.len()",
+    "}",
+    "pub fn writer_copy_within(mut w: std.bytes.SpareWriter, dist: u64, n: u64) {",
+    "  assert n <= w.cap - w.pos",
+    "  assert n == 0u64 || dist > 0u64 && dist <= w.pos",
+    "  if n > 0u64 { yuketsu.spare_copy_within(mut w.data, dist, n) }",
+    "  w.pos += n",
+    "}",
+    "pub fn writer_byte_at(w: std.bytes.SpareWriter, i: u64) -> u8 { w.data[i] }",
+    "pub fn writer_last_byte(w: std.bytes.SpareWriter) -> u8 { w.data[w.pos - 1u64] }",
+    "pub fn writer_written(w: std.bytes.SpareWriter) -> [u8] { w.data[w.start..w.pos] }",
+    "pub fn writer_history(w: std.bytes.SpareWriter) -> [u8] { w.data[0u64..w.pos] }",
+    "pub fn list_push_bytes(mut v: Vec<u8>, b: [u8]) { v.push_bytes(b) }",
+    "pub fn spare_fill(mut v: Vec<u8>, b: u64, n: u64) {",
+    "  let x: u8 = b.to_u8()",
+    "  for _i in 0u64..n { v.push(x) }",
+    "}",
+    "pub fn spare_copy_within(mut v: Vec<u8>, dist: u64, n: u64) {",
+    "  let from: u64 = v.len() - dist",
+    "  for i in 0u64..n { v.push(v[from + i]) }",
+    "}",
     "pub fn validated(b: [u8]) fails { std.Malformed } {",
     "  let at: u64 = yuketsu.text_reach(b)",
     "  if at < b.len() { let _ = std.bytes.utf8_step(b, at)? }",
@@ -643,7 +710,7 @@ def fail_shape(f, c)
       variants: cons(
         {
           name: "ok",
-          fields: if ret.nil? or ret.n == "()"
+          fields: if ret.nil? or ret.n == "()" and empty?(ret[:a] or [])
             []
           else
             whole(ret)
@@ -798,9 +865,22 @@ def type_key(t)
 end
 
 @doc """
+WRITTEN: how blue spells each whole number a list may be told to hold.
+"""
+WRITTEN = [
+  [:byte, "u8"],
+  [:i16, "i16"],
+  [:i32, "i32"],
+  [:i8, "i8"],
+  [:u16, "u16"],
+  [:u32, "u32"]
+]
+
+@doc """
 blue_type: that type as blue's own.
 
     blue_type({list: :float}) #=> [{sym: "List"}, {sym: "Float"}]
+    blue_type({list: :u32}) #=> [{sym: "List"}, {sym: "u32"}]
 """
 def blue_type(t)
   if t == :unit or member?(t, INTS) or map?(t) and t[:pick] != nil
@@ -812,7 +892,9 @@ def blue_type(t)
   elsif t == :str
     sym("Str")
   elsif t == :bytes
-    [sym("List"), sym("Int")]
+    [sym("List"), sym("u8")]
+  elsif t[:list] != nil and pair_value(t.list, WRITTEN) != nil
+    [sym("List"), sym(pair_value(t.list, WRITTEN))]
   elsif t[:list] != nil
     [sym("List"), blue_type(t.list)]
   elsif lanes?(t)
@@ -883,6 +965,8 @@ OURS = %w[
   floor
   fn
   if
+  inf
+  infinity
   leave
   length
   let
@@ -890,6 +974,7 @@ OURS = %w[
   map
   mod
   mul_u64
+  nan
   next
   nil
   not
@@ -935,7 +1020,7 @@ OURS = %w[
 @doc """
 own_name: a Blood name, or one of the cast's own, as the blue source spells it.
 
-    map(own_name, ["start", "end", "_i", "its value"]) #=> ["start", "n_end", "n_i", "its_value"]
+    map(own_name, ["start", "end", "_i", "its value", "inf"]) #=> ["start", "n_end", "n_i", "its_value", "n_inf"]
 """
 def own_name(n)
   if starts_with?(n, "_")
@@ -989,7 +1074,11 @@ def met(v, t, at, c)
   elsif map?(v.t) and map?(t) and v.t[:list] == :bits and t[:list] == :whole
     cell_put(c.found, cons("[]", cell_get(c.found)))
   end
-  v
+  if v.t == :str and t == {list: :byte}
+    {**v, n: call("text_bytes", [v.n]), t:}
+  else
+    v
+  end
 end
 
 def as_whole(v)
@@ -1089,9 +1178,7 @@ def kind_of(e, env, c)
     else
       kind_of(e.l, env, c) or kind_of(e.r, env, c)
     end
-  elsif member?(e.k, BRANCHES) or
-      e.k == :variant or
-      e.k == :call and e.f.k == :variant
+  elsif chooses?(e) or e.k == :variant or e.k == :call and e.f.k == :variant
     nil
   else
     low(e, env, nil, c).t
@@ -1943,11 +2030,20 @@ def low(e, env, want, c)
     end
   elsif k == :index
     xs = low(e.o, env, nil, c)
-    if not listed?(xs.t)
+    if not listed?(xs.t) and (xs.t != :str or e.i.k != :range)
       unsteeled("an index of something that is no list")
     end
     if e.i.k == :range and all_of?(e.i, e.o)
       xs
+    elsif xs.t == :str
+      part = part_of(
+        {**xs, n: call("text_bytes", [xs.n]), t: {list: :byte}},
+        e.i,
+        e.o,
+        env,
+        c
+      )
+      {**part, n: call("kiban/text_of", [part.n]), t: :str}
     elsif e.i.k == :range
       part_of(xs, e.i, e.o, env, c)
     else
@@ -2001,8 +2097,13 @@ def low(e, env, want, c)
     so = asked_of(e, env, c)
     {pre: so.pre, n: so.n, t: :bool}
   elsif k == :ask
-    passed_on(low(e.e, env, nil, c), env, c)
-  elsif member?(k, BRANCHES)
+    v = low(e.e, env, nil, c)
+    if v[:sent] == true
+      dissoc(v, :sent)
+    else
+      passed_on(v, env, c)
+    end
+  elsif chooses?(e)
     held(e, env, want, c)
   elsif defaulting?(e)
     held(defaulted(e, env, c), env, want, c)
@@ -2236,6 +2337,8 @@ def const_of(path, c)
     v = met(low(d.value, [], kind, inside), kind, name, inside)
     it = if v.pre != [] or worked_out?(v.n)
       made_when_asked("the_#{downcase(name)}", kind, d, v)
+    elsif kind == :str
+      {name:, kind:, of: d, node: v.n}
     else
       {
         name:,
@@ -2259,10 +2362,17 @@ worked_out?: whether a constant's value is made by a function or a record of the
 def worked_out?(n)
   list?(n) and
     not empty?(n) and
-    (
-      map?(n[0]) and starts_with?(to_s(n[0][:sym]), "%root/") or
-      any?(worked_out?, n)
-    )
+    (map?(n[0]) and made_by_word?(to_s(n[0][:sym])) or any?(worked_out?, n))
+end
+
+@doc """
+made_by_word?: whether a name is a word of the program or of a shared package, rather than one of the language.
+
+    made_by_word?("tsugiki/haba/of_bits") #=> true
+    made_by_word?("list") #=> false
+"""
+def made_by_word?(name)
+  starts_with?(name, "%root/") or starts_with?(name, "tsugiki/")
 end
 
 @doc """
@@ -2427,8 +2537,11 @@ end
 held: a choice as a value: a name the choice gives its answer to.
 """
 def held(e, env, asked, c)
-  want = asked or choice_type(e, env, c)
   x = fresh_name(c, "held")
+  at = if c[:me] != nil
+    "#{c.me.name}/#{x}"
+  end
+  want = widened(asked or choice_type(e, env, c), at, c)
   {
     pre: cons(
       [
@@ -2437,7 +2550,7 @@ def held(e, env, asked, c)
         blue_type(want),
         nothing_of(blue_type(want), cell_get(c.records))
       ],
-      chosen(e, env, {want:, give: (n) -> [[sym("set"), sym(x), n]]}, c)
+      chosen(e, env, {want:, give: (n) -> [[sym("set"), sym(x), n]], at:}, c)
     ),
     n: sym(x),
     t: want
@@ -2868,6 +2981,8 @@ def called(e, env, want, c)
     }
   elsif member?(path, SPARED)
     spared(first(e.args), rest(e.args), env, c)
+  elsif path == ZEROED
+    zeroed(first(e.args), rest(e.args), env, c)
   elsif member?(path, %w[std.buf.filled std.slice.new])
     asked = if empty?(e[:targs] or [])
       item_of(want)
@@ -2938,8 +3053,8 @@ def called(e, env, want, c)
   elsif path == "std.f64.from_bits"
     v = low(first(e.args), env, :bits, c)
     {**v, n: call("tsugiki/haba/of_bits", [v.n]), t: :float}
-  elsif path != nil and
-      starts_with?(path, "std.f64.") and
+  elsif e.f.k == :field and
+      path == "std.f64.#{e.f.n}" and
       (turned_to(e.f.n) != nil or member?(e.f.n, %w[abs sqrt to_bits]))
     method(
       {**e, f: {k: :field, o: first(e.args), n: e.f.n}, args: rest(e.args)},
@@ -3007,7 +3122,9 @@ def worded(word, args, types, env, want, c)
     yuketsu::utsusu::tables(c.o, :fns),
     yuketsu::utsusu::meant(c.o, full, length(args))
   )
-  if d != nil and d.body != nil and d.body.k == :intrinsic
+  if pair_value(full, OPENED) != nil
+    of_file(pair_value(full, OPENED), args, env, c)
+  elsif d != nil and d.body != nil and d.body.k == :intrinsic
     machine(d, args, env, c)
   else
     called_own(asked_for(full, args, types, env, want, c), env, c)
@@ -3024,7 +3141,14 @@ machine: a word Blood leaves to the machine, as the word that answers the same h
 """
 def machine(d, args, env, c)
   word = d.body.name
-  if word == "target_os_enum"
+  if word == "now_ns"
+    at = fresh_name(c, "now")
+    {
+      pre: [[sym("let"), sym(at), sym("Int"), call("kiban/clock", [])]],
+      n: sym(at),
+      t: :whole
+    }
+  elsif word == "target_os_enum"
     low({k: :variant, n: BUILT_FOR[0]}, env, metal(d.ret, c), c)
   elsif word == "target_os"
     plain(BUILT_FOR[1], :byte)
@@ -3242,7 +3366,7 @@ end
 laid: a bundle written into a list where it stands. A part lent out is its own list, moved along, so the write is held to the part and lands in the list.
 """
 def laid(word, kind, place, at, v, env, c)
-  loan = lending(place)
+  loan = lent_out(place)
   window = window_at(place, env)
   if loan != nil
     own = fresh_name(c, "lent")
@@ -3297,6 +3421,61 @@ WIDTHS = append([[:float, 64]], map((x) -> [x[0], x[1][0]], SIZES))
 
 SPARED = %w[std.Vec.write_spare_u8 std.bytes.Bytes.write_spare]
 
+ZEROED = "std.Vec.write_zeroed_u8"
+
+@doc """
+SPARE_TURN: a writer over spare room as Blood's own record, whose list ends where the writing does.
+"""
+SPARE_TURN = unlines(
+  [
+    "namespace yuketsu",
+    "fn turn() -> u64 {",
+    "  let yk_most: u64 = yk_size",
+    "  let yk_was: u64 = yk_list.len()",
+    "  let yk_own = std.bytes.SpareWriter { data: yk_list, start: yk_was, pos: yk_was, cap: yk_was + yk_most }",
+    "  errdefer { yk_list = yk_own.data; yk_list.truncate(yk_was) }",
+    "  yk_body",
+    "  yk_list = yk_own.data",
+    "  yk_own.pos - yk_was",
+    "}"
+  ]
+)
+
+@doc """
+ZERO_TURN: a closure over a list of zeros that answers how many of them it filled.
+"""
+ZERO_TURN = unlines(
+  [
+    "namespace yuketsu",
+    "fn turn() -> u64 {",
+    "  let yk_most: u64 = yk_size",
+    "  let yk_own: Vec<u8> = [0u8; yk_most]",
+    "  let yk_count: u64 = yk_body",
+    "  assert yk_count <= yk_most",
+    "  yk_list.push_bytes(yk_own[0u64..yk_count])",
+    "  yk_count",
+    "}"
+  ]
+)
+
+@doc """
+zeroed: bytes a closure fills in a list of zeros, as many as it says added to the list, and none where it fails.
+"""
+def zeroed(place, rest_of, env, c)
+  target = if place.k == :mut
+    place.e
+  else
+    place
+  end
+  f = rest_of[1]
+  if f.k != :closure or
+      length(f.params) != 1 or
+      holds?(f.body, %i[again return])
+    unsteeled("a writer that is no closure written here, or that leaves early")
+  end
+  written_by(ZERO_TURN, target, first(rest_of), f, env, c)
+end
+
 @doc """
 spared: bytes written by a closure at the end of a list, no more than it is given room for, answered by how many it wrote. The closure's own name is the list while it runs.
 """
@@ -3307,11 +3486,62 @@ def spared(place, rest_of, env, c)
     place
   end
   f = rest_of[1]
-  if f.k != :closure or length(f.params) != 1 or leaves?(f.body)
+  if f.k != :closure or
+      length(f.params) != 1 or
+      holds?(f.body, %i[again return])
     unsteeled("a writer that is no closure written here, or that leaves early")
   end
+  if leaves?(f.body) or handed_on?(f.body, f.params[0].name)
+    written_by(SPARE_TURN, target, first(rest_of), f, env, c)
+  else
+    spared_here(target, first(rest_of), f, env, c)
+  end
+end
+
+@doc """
+handed_on?: whether a name is used for more than to call its words.
+
+    handed_on?({k: :call, f: {k: :id, n: "g"}, args: [{k: :mut, e: {k: :id, n: "w"}}]}, "w") #=> true
+    handed_on?({k: :call, f: {k: :field, o: {k: :id, n: "w"}, n: "push"}, args: []}, "w") #=> false
+"""
+def handed_on?(e, name)
+  if list?(e)
+    any?((x) -> handed_on?(x, name), e)
+  elsif not map?(e)
+    false
+  elsif e[:k] == :id
+    e.n == name
+  elsif e[:k] == :call and e.f.k == :field and e.f.o.k == :id
+    handed_on?(e.args, name)
+  else
+    any?((kv) -> handed_on?(second(kv), name), map_entries(e))
+  end
+end
+
+@doc """
+written_by: bytes a closure writes at the end of a list, said in Blood: the turn names the list, the room, what the closure calls its argument, and its body. A failure gives the list its old length back.
+"""
+def written_by(turn, target, room, f, env, c)
+  body = first(filter((it) -> it[:k] == :fn, items(turn))).body
+  low(
+    filled_in(
+      body,
+      [
+        ["yk_list", target],
+        ["yk_size", room],
+        ["yk_own", {k: :id, n: f.params[0].name}],
+        ["yk_body", f.body]
+      ]
+    ),
+    env,
+    :whole,
+    c
+  )
+end
+
+def spared_here(target, room, f, env, c)
   at = in_turn(
-    [low(target, env, nil, c), as_whole(low(first(rest_of), env, :whole, c))],
+    [low(target, env, nil, c), as_whole(low(room, env, :whole, c))],
     c
   )
   w = fresh_name(c, f.params[0].name)
@@ -3346,11 +3576,20 @@ leaves?: whether an expression can leave the function it stands in.
     leaves?({k: :block, body: [{k: :num, s: "1"}]}) #=> false
 """
 def leaves?(e)
+  holds?(e, %i[again ask fail return])
+end
+
+@doc """
+holds?: whether a form of one of these kinds stands anywhere in an expression.
+
+    holds?([{k: :return, e: nil}], [:fail]) #=> false
+"""
+def holds?(e, kinds)
   if list?(e)
-    any?(leaves?, e)
+    any?((x) -> holds?(x, kinds), e)
   elsif map?(e)
-    member?(e[:k], %i[again ask fail return]) or
-      any?((kv) -> leaves?(second(kv)), map_entries(e))
+    member?(e[:k], kinds) or
+      any?((kv) -> holds?(second(kv), kinds), map_entries(e))
   else
     false
   end
@@ -3385,6 +3624,45 @@ def spare_word(own, m, args, env, c)
         [
           [sym("act"), call("kiban/sure", [call("<=", [after, most])])],
           [sym("set"), w, call("append", [w, v.n])]
+        ]
+      ),
+      n: 0,
+      t: :unit
+    }
+  elsif member?(m, %w[copy_within fill])
+    [
+      one,
+      size_of
+    ] = map((a) -> kept_once(as_whole(low(a, env, :whole, c)), c), args)
+    asked = asked_for(
+      resaid("yuketsu.spare_#{m}", c),
+      [
+        {k: :mut, e: {k: :id, n: "the writer"}},
+        typed_as({**one, pre: []}, c),
+        typed_as({**size_of, pre: []}, c)
+      ],
+      [],
+      cons(["the writer", own], env),
+      :unit,
+      c
+    )
+    {
+      pre: reduce(
+        append,
+        [],
+        [
+          one.pre,
+          size_of.pre,
+          [
+            [
+              sym("act"),
+              call(
+                "kiban/sure",
+                [call("<=", [call("+", [size, size_of.n]), most])]
+              )
+            ]
+          ],
+          called_own(asked, cons(["the writer", own], env), c).pre
         ]
       ),
       n: 0,
@@ -3770,6 +4048,30 @@ def lending(e)
 end
 
 @doc """
+lent_out: what a form handed over with `mut` lends: a loan of its own, or the part a range names.
+
+    lent_out({k: :index, o: {k: :id, n: "v"}, i: {k: :range, l: {k: :num, s: "1"}, r: {k: :num, s: "3"}}}) #=> {place: {k: :id, n: "v"}, ends: [{k: :num, s: "1"}, {k: :num, s: "3"}]}
+"""
+def lent_out(e)
+  if e.k != :index or e.i.k != :range
+    lending(e)
+  elsif all_of?(e.i, e.o)
+    {place: e.o, ends: []}
+  else
+    if e.i[:closed] == true
+      unsteeled("a part lent to its last item")
+    end
+    {
+      place: e.o,
+      ends: [
+        e.i.l or {k: :num, s: "0"},
+        e.i.r or {k: :call, f: {k: :field, o: e.o, n: "len"}, args: []}
+      ]
+    }
+  end
+end
+
+@doc """
 lent_as: a name for what a form lends: the steps that hold its two ends to the list, and the name's own line in the env.
 """
 def lent_as(name, loan, env, c)
@@ -3951,19 +4253,47 @@ turned: a number of one kind as another. What the first can already hold of the 
     turned({sym: "n"}, :int, :whole) #=> [{sym: "kiban/whole"}, {sym: "n"}]
 """
 def turned(n, from, to)
+  if holds_all?(from, to)
+    n
+  elsif from == :bits and to == :int
+    within(n, :whole, nil)
+  else
+    within(n, to, nil)
+  end
+end
+
+@doc """
+holds_all?: whether every number of one kind is a number of the other as it stands.
+
+    map((k) -> holds_all?(k, :int), %i[byte whole bits]) #=> [true, true, false]
+"""
+def holds_all?(from, to)
   a = pair_value(from, ENDS)
   b = pair_value(to, ENDS)
-  held = if a != nil and b != nil
+  if a != nil and b != nil
     a[0] >= b[0] and a[1] <= b[1]
   elsif a != nil
     to == :int or a[0] >= 0
   else
     from == to or from == :whole and to == :int
   end
-  if held
-    n
+end
+
+@doc """
+turned_round: a number of one kind as another where what does not fit comes round again, so nothing is ever refused: its low places are kept.
+
+    turned_round({sym: "n"}, :whole, :byte).n #=> [{sym: "tsugiki/haba/fit"}, 8, {sym: "#f"}, {sym: "n"}]
+    turned_round({sym: "n"}, :int, :whole) #=> {n: {sym: "n"}, t: :bits}
+"""
+def turned_round(n, from, to)
+  if holds_all?(from, to)
+    {n:, t: to}
+  elsif to == :int
+    {n:, t: :int}
+  elsif to == :whole
+    {n:, t: :bits}
   else
-    within(n, to, nil)
+    {n: sized_call("fit", to, [n]), t: to}
   end
 end
 
@@ -3988,6 +4318,8 @@ def method(e, env, want, c)
     spare_word(own, e.f.n, e.args or [], env, c)
   elsif member?(e.f.n, %w[write_spare write_spare_u8])
     spared(e.f.o, e.args, env, c)
+  elsif e.f.n == "write_zeroed_u8"
+    zeroed(e.f.o, e.args, env, c)
   else
     method_of(e, env, want, c)
   end
@@ -4078,6 +4410,8 @@ def method_of(e, env, want, c)
     to = turned_to(m)
     if o.t == :bits and to == :whole
       o
+    elsif c[:wraps] == true
+      {**o, **turned_round(o.n, o.t, to)}
     else
       {**o, n: turned(o.n, o.t, to), t: to}
     end
@@ -4325,10 +4659,10 @@ end
 def called_plain(asked, env, c)
   loans = map(
     fn(a)
-      if a.k == :mut and lending(a.e) != nil
+      if a.k == :mut and lent_out(a.e) != nil
         name = fresh_name(c, "lent")
         {
-          **lent_as(name, lending(a.e), env, c),
+          **lent_as(name, lent_out(a.e), env, c),
           a: {k: :mut, e: {k: :id, n: name}}
         }
       else
@@ -4490,11 +4824,13 @@ end
 unfailed: the answer of a call, its failures sent on their way first.
 """
 def unfailed(f, v, c)
-  if not may_fail?(f, c)
-    if c[:me] != nil and c[:catcher].nil? and not empty?(failures_of(f, c))
+  if not may_fail?(f, c) and empty?(failures_of(f, c))
+    v
+  elsif not may_fail?(f, c)
+    if c[:me] != nil and c[:catcher].nil?
       cell_put(c.edges, cons([f.key, c.me.key], cell_get(c.edges)))
     end
-    v
+    {**v, sent: true}
   else
     so = held_still(v, c)
     shape = fail_shape(f, c)
@@ -4531,7 +4867,8 @@ def unfailed(f, v, c)
       else
         [sym("blue-field"), so.n, {kw: slot_of(ok.parts[0])}]
       end,
-      t: value_kind(f, c)
+      t: value_kind(f, c),
+      sent: true
     }
   end
 end
@@ -4812,7 +5149,7 @@ def statement(s, env, c)
   elsif k == :let
     t = metal_at(s[:type], "#{c.me.name}/#{s.pattern.n}", c)
     own = fresh_name(c, s.pattern.n)
-    if member?(s.value.k, BRANCHES) or defaulting?(s.value)
+    if chooses?(s.value) or defaulting?(s.value)
       t = t or choice_type(s.value, env, c)
       ty = blue_type(t)
       {
@@ -4858,7 +5195,13 @@ def statement(s, env, c)
       env:
     }
   elsif member?(k, %i[break continue])
-    {steps: append(unwound(c, :loop, false), [[sym(to_s(k))]]), env:}
+    {
+      steps: append(
+        turned_on(s[:args] or [], env, c),
+        append(unwound(c, :loop, false), [[sym(to_s(k))]])
+      ),
+      env:
+    }
   elsif k == :while
     asked = asked_of(s.c, env, c)
     so = bound(asked.binds, env, c)
@@ -4963,19 +5306,89 @@ def placed_at(place, spots)
 end
 
 def endless(s, env, c)
-  [looped(sym("#t"), [], block(s.body.body, env, NOWHERE, waiting(c, :loop)))]
+  first_at = (q) -> "#{c.me.name}/#{q.name}"
+  kept = map(
+    fn(q)
+      t = metal_at(q[:type], first_at(q), c)
+      v = met(low(q.e, env, t, c), t, first_at(q), c)
+      {
+        name: q.name,
+        own: fresh_name(c, q.name),
+        t: t or v.t,
+        v:,
+        at: first_at(q)
+      }
+    end,
+    s[:states] or []
+  )
+  given = in_turn(map((q) -> q.v, kept), c)
+  append(
+    append(
+      flat_map(given, (v) -> v.pre),
+      map(
+        (i) -> [sym("let"), sym(kept[i].own), blue_type(kept[i].t), given[i].n],
+        range(length(kept))
+      )
+    ),
+    [
+      looped(
+        sym("#t"),
+        [],
+        block(
+          s.body.body,
+          append(map((q) -> [q.name, {name: q.own, t: q.t}], kept), env),
+          NOWHERE,
+          waiting({**c, turning: kept}, :loop)
+        )
+      )
+    ]
+  )
+end
+
+@doc """
+turned_on: the next turn of a loop that carries values of its own: each worked out from what this turn had, then all of them given at once.
+"""
+def turned_on(args, env, c)
+  kept = c[:turning] or []
+  if length(args) > length(kept)
+    unsteeled("a `continue` with more than its loop carries")
+  end
+  news = map(
+    fn(i)
+      held_still(
+        met(low(args[i], env, kept[i].t, c), kept[i].t, kept[i].at, c),
+        c
+      )
+    end,
+    range(length(args))
+  )
+  append(
+    flat_map(news, (v) -> v.pre),
+    map((i) -> [sym("set"), sym(kept[i].own), news[i].n], range(length(args)))
+  )
 end
 
 @doc """
 loop_valued: a loop whose place takes its answer: what a `break` gives, or its `else`, waits under a name until the loop is over.
 """
 def loop_valued(s, env, sink, c)
-  if sink.want.nil?
+  if sink.want.nil? and s.k == :loop and sink[:heard] != nil
+    endless(s, env, {**c, leaving: sink})
+  elsif sink.want.nil?
     unsteeled("the value of a loop where nothing says its type")
+  else
+    loop_left(s, env, sink, c)
   end
+end
+
+def loop_left(s, env, sink, c)
   give = sink.give
   own = fresh_name(c, "left")
-  kept = {want: sink.want, give: (x) -> [[sym("set"), sym(own), x]]}
+  kept = {
+    want: sink.want,
+    give: (x) -> [[sym("set"), sym(own), x]],
+    at: sink[:at]
+  }
   ty = blue_type(sink.want)
   turns = if s.k == :loop
     endless(s, env, {**c, leaving: kept})
@@ -5021,14 +5434,93 @@ end
 counted: a `for` as a counter that goes up: over numbers, or over where the items of a list stand. A turn that leaves early keeps the counter below its end, so an `else` is taken where the end was reached.
 """
 def counted(s, env, sink, c)
-  if s[:edits] == true
-    unsteeled("a `for` that changes its items")
+  loan = if s[:edits] == true
+    lent_out(s.source)
   end
-  walk = if s.source.k == :range
-    numbered(s, env, c)
+  if loan != nil
+    name = fresh_name(c, "lent")
+    so = lent_as(name, loan, env, c)
+    both(
+      so.steps,
+      counted({**s, source: {k: :id, n: name}}, cons(so.line, env), sink, c)
+    )
+  elsif s[:edits] == true
+    edited(s, env, sink, c)
+  elsif s.source.k == :range
+    gone_over(s, numbered(s, env, c), env, sink, c)
   else
-    walked(s, env, c)
+    gone_over(s, walked(s, env, c), env, sink, c)
   end
+end
+
+@doc """
+edited: a `for` whose body may give its items new values. The name stands for the place of the item, so a write to it is a write to the list.
+"""
+def edited(s, env, sink, c)
+  if s.pattern.k != :id or named_again?(s.body, s.pattern.n)
+    unsteeled("a `for` that changes its items under a name used twice")
+  end
+  xs = low(s.source, env, nil, c)
+  if not listed?(xs.t)
+    unsteeled("a `for` over a #{s.source.k}")
+  end
+  at = fresh_name(c, "at")
+  spot = "its place"
+  one = {k: :index, o: s.source, i: {k: :id, n: spot}}
+  walk = {
+    pre: xs.pre,
+    at:,
+    from: 0,
+    asked: call("<", [sym(at), call("count", [xs.n])]),
+    env: cons([spot, {name: at, t: :whole}], env),
+    lets: []
+  }
+  gone_over(
+    {**s, body: filled_in(s.body, [[s.pattern.n, one]])},
+    walk,
+    env,
+    sink,
+    c
+  )
+end
+
+@doc """
+named_again?: whether a form gives this name to something of its own.
+
+    named_again?([{k: :let, pattern: {k: :id, n: "x"}, value: {k: :num, s: "1"}}], "x") #=> true
+    named_again?([{k: :id, n: "x"}], "x") #=> false
+"""
+def named_again?(x, name)
+  if list?(x)
+    any?((y) -> named_again?(y, name), x)
+  elsif map?(x)
+    member?(name, named_in(x[:pattern])) or
+      x[:k] == :closure and any?((p) -> p.name == name, x.params) or
+      any?((kv) -> named_again?(second(kv), name), map_entries(x))
+  else
+    false
+  end
+end
+
+def named_in(pattern)
+  if list?(pattern)
+    flat_map(pattern, named_in)
+  elsif map?(pattern)
+    own = if pattern[:k] == :id
+      [pattern.n]
+    else
+      []
+    end
+    append(own, flat_map(map_entries(pattern), (kv) -> named_in(second(kv))))
+  else
+    []
+  end
+end
+
+@doc """
+gone_over: the turns of a `for`, once it is known what it walks.
+"""
+def gone_over(s, walk, env, sink, c)
   at = sym(walk.at)
   turns = looped(
     walk.asked,
@@ -6391,10 +6883,6 @@ test "a `for` over a list names each item, and its parts where the pattern does"
   )
   assert contains?(text, "count(xs)")
   assert contains?(text, "xs[at")
-  assert contains?(
-    told_why("fn f(xs: Vec<u64>) { for x in mut xs { x = 1 } }"),
-    "a `for` that changes its items"
-  )
   assert contains?(told_why("fn f(n: u64) { for x in n { } }"), "a `for` over")
 end
 
@@ -6643,7 +7131,7 @@ test "a part of a list is held to the list it is a part of, and moves along it i
   assert contains?(first, "= (n * 2)")
   assert contains?(first, "slice(xs, 0, fits(")
   walked = said_by("fn f(key: [u8]) -> u64 { let tail: [u8] = key while tail.len() > 9 { tail = tail[9..tail.len()] } tail.len() }")
-  assert contains?(walked, "def f__loop_0(tail: List(Int))")
+  assert contains?(walked, "def f__loop_0(tail: List(u8))")
 end
 
 test "the words on a number's bits, and the numbers in a list's bytes"
@@ -6726,10 +7214,6 @@ test "a closure that fills spare room grows the list, a byte at a time or many, 
   assert contains?(
     told_why("fn f(mut out: Vec<u8>) -> u64 { out.write_spare_u8(9, |mut w| { return 3u64 }) }"),
     "leaves early"
-  )
-  assert contains?(
-    told_why("fn f(mut out: Vec<u8>) -> u64 { out.write_spare_u8(9, |mut w| { w.fill(0, 3) }) }"),
-    "the word fill"
   )
   assert contains?(told_why("fn f() -> u8 { '€' }"), "a u8 cannot hold")
   assert contains?(said_by("fn f() -> u32 { 'é' }"), "233")
@@ -6933,7 +7417,7 @@ test "what a list holds is the list, and the words on it are said in Blood"
       ]
     )
   )
-  assert contains?(text, "def of(b: List(Int)) -> List(Int)")
+  assert contains?(text, "def of(b: List(u8)) -> List(u8)")
   assert contains?(text, "yuketsu_buf_set_u64(v, 1, 5)")
   assert contains?(text, "b__s1 = update_at(b, i, x)")
   assert contains?(text, "(m_from__s2 + 1), 3)")
@@ -6993,6 +7477,164 @@ test "a u64 is turned byte for byte, and a full one is a float of its size"
     text,
     "bit_or(shift_right_logical(x, 1), bit_and(x, 1)) * 2.0"
   )
+end
+
+test "a part lent by its range is changed where it stands, held to the list, and the whole of it needs no holding"
+  g = "fn g(mut d: [u8]) -> u64 { d[0] = 7u8; 1 }"
+  lent = fn(arg)
+    said_by("#{g} fn f(mut d: [u8], a: u64) -> u64 { g(mut #{arg}) }")
+  end
+  part = lent("d[a..9]")
+  assert contains?(part, "sure(")
+  assert contains?(part, "g(slice(d, lent_from__s1, lent_size__s3))")
+  assert contains?(lent("d[a..]"), "lent_to__s2 = count(d)")
+  assert not contains?(lent("d[..]"), "sure(")
+  assert contains?(
+    told_why("#{g} fn f(mut d: [u8]) -> u64 { g(mut d[1..=2]) }"),
+    "its last item"
+  )
+end
+
+test "a for that may change its items writes each where it stands, under a name used once"
+  out = said_by("fn f(mut xs: [u32]) -> () { for x in mut xs { x = x * 2u32 } }")
+  assert contains?(out, "update_at(xs, at, fits((xs[at] * 2), 0, 4294967295))")
+  assert contains?(
+    told_why("fn f(mut xs: [u32]) -> () { for x in mut xs { let x = 1u32; x = 2u32 } }"),
+    "used twice"
+  )
+end
+
+test "a loop that names what it carries goes on with new ones, all worked out before any is changed"
+  carries = fn(more)
+    join_lines(
+      [
+        "fn f(n: u64) -> u64 {",
+        "  loop (k: u64 = n, c: u64 = 0) {",
+        "    if k == 0 { break c }",
+        "    continue(#{more})",
+        "  }",
+        "}"
+      ]
+    )
+  end
+  out = said_by(carries("k - 1, c + k"))
+  assert before?(out, "asked_v1__s2 = (c + k)", "k__s3 = asked__s1")
+  assert contains?(out, "f__loop_0(k__s3, c__s4)")
+  assert contains?(told_why(carries("1, 2, 3")), "more than its loop carries")
+end
+
+test "what ? has asked is not asked again, and a failing function may answer a tuple"
+  out = said_by(
+    join_lines(
+      [
+        "struct Bad { at: u64 }",
+        "fn g(a: u64) -> (u64, bool) fails { Bad } {",
+        "  if a == 0 { fail Bad { at: a } }",
+        "  (a, true)",
+        "}",
+        "fn f(a: u64) -> u64 fails { Bad } {",
+        "  let (x, _) = g(a)?",
+        "  x",
+        "}"
+      ]
+    )
+  )
+  assert length(split(out, "g(a)")) == 2
+  assert contains?(out, "u64_bool")
+end
+
+test "a part of a text is its bytes read as text, so a cut inside a letter is refused"
+  out = said_by("fn f(s: str) -> str { s[1..3] }")
+  assert contains?(out, "text_of(slice(")
+  assert contains?(out, "text_bytes(s)")
+end
+
+test "a constant text is written where it is read, and a name that reads as a float is called something else"
+  assert contains?(
+    said_by(join_lines(["const NAME: str = \"ab\"", "fn f() -> str { NAME }"])),
+    "\"ab\""
+  )
+  assert contains?(
+    said_by("fn f(inf: u64, nan: u64) -> u64 { inf + nan }"),
+    "(n_inf + n_nan)"
+  )
+end
+
+def beside_writer(body)
+  seen = cell(false)
+  cast_from(
+    items(join_lines(["namespace a", body])),
+    fn(k)
+      if contains?(k, ":std.") and not cell_get(seen)
+        cell_put(seen, true)
+        append(
+          items(
+            join_lines(["namespace std", "pub struct Vec<T> { items: buf<T> }"])
+          ),
+          items(
+            join_lines(
+              [
+                "namespace std.bytes",
+                "pub struct SpareWriter { data: Vec<u8>, start: u64, pos: u64, cap: u64 }",
+                "pub fn SpareWriter.push(mut w: SpareWriter, b: u8) {}"
+              ]
+            )
+          )
+        )
+      else
+        []
+      end
+    end
+  )
+end
+
+test "a writer that is handed on is a value of its own, and the list takes back what it wrote"
+  out = beside_writer(
+    join_lines(
+      [
+        "fn g(mut w: std.bytes.SpareWriter) { w.push('a') }",
+        "fn f(mut out: std.Vec<u8>) -> u64 { out.write_spare_u8(9, |mut w| { g(mut w) }) }"
+      ]
+    )
+  )
+  assert contains?(out, "record spare_writer")
+  assert contains?(out, "spare_writer(out, yk_was")
+  assert contains?(out, "yuketsu_writer_push")
+end
+
+test "room asked to be zeroed is zeroes before the closure sees it"
+  zero = fn(body)
+    "fn f(mut out: std.Vec<u8>) -> u64 { out.write_zeroed_u8(9, |mut w| { #{body} }) }"
+  end
+  out = beside_writer(zero("w[0u64] = 3u8; 1u64"))
+  assert before?(
+    out,
+    "map(((_i) -> 0), range(yk_most__s2))",
+    "update_at(w__s3, 0, 3)"
+  )
+  assert contains?(out, "sure((yk_count__s6 <= yk_most__s2))")
+  assert contains?(
+    told_why("fn f(mut out: Vec<u8>) -> u64 { out.write_zeroed_u8(9, |mut w| { return 3u64 }) }"),
+    "leaves early"
+  )
+end
+
+test "where overflow comes round, a conversion and a negation keep the low places and refuse nothing"
+  low = said_by("@overflow(wrap) fn f(a: u64) -> u32 { a.to_u32() }")
+  assert contains?(low, "fit(32, false, a)")
+  assert not contains?(low, "fits(")
+  signed = said_by("@overflow(wrap) fn f(a: u32) -> i8 { a.to_i8() }")
+  assert contains?(signed, "fit(8, true, a)")
+  wide = said_by("@overflow(wrap) fn f(a: i64) -> u64 { a.to_u64() }")
+  assert not contains?(wide, "whole(a)")
+  less = said_by("@overflow(wrap) fn f(a: i32) -> i32 { -a }")
+  assert contains?(less, "fit(32, true, wrap_sub(0, a))")
+end
+
+test "elsewhere a conversion that does not fit is refused, and a u64 past the largest i64 is no i64"
+  assert contains?(said_by("fn f(a: u64) -> u32 { a.to_u32() }"), "fits(a, 0,")
+  past = said_by("fn f(a: u64) -> i64 { (a << 1u64).to_i64() }")
+  assert contains?(past, "whole(")
 end
 
 test "a word of a type that wraps is the same word asked of its first argument"

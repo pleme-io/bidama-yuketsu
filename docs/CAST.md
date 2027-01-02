@@ -2,8 +2,8 @@
 
 Status: a program over several files, with enums, options, results, tuples,
 methods, failures, parts of lists and types that take others, casts today.
-53 of the 140 files of Blood's benchmarks do. What keeps the rest out is mostly
-Blood's own library: the steps below are the plan for it.
+62 of the 140 files of Blood's benchmarks do (2027-01-02). What keeps the rest out
+is mostly Blood's own library: the steps below are the plan for it.
 
 ```mermaid
 flowchart LR
@@ -41,7 +41,9 @@ One part decides what Blood means, and two parts write it down.
 | ✅ 7 | files, `defer` and `errdefer`, and a loop that is a value | a program of each prints what Blood's build prints, compiled |
 | ✅ 7a | a part lent to be changed (`slice_mut`), the raw words on a buffer, numbers packed into bytes, text made of bytes, `sort` of whole numbers | a program of each prints what Blood's build prints, on the VM and compiled |
 | ✅ 7b | `@overflow(wrap)`, and the parts of a list handed one by one to a closure (`par_for_chunks_mut`) | a program of each prints what Blood's build prints, on the VM and compiled |
-| ⏳ 8 | many numbers in one register (`simd`): the type, its operators and its words cast | `lz4` |
+| ✅ 8 | many numbers in one register (`simd`): the type, its operators and its words cast | `lz4` packs and unpacks five files to the bytes of Blood's build, compiled |
+| ⏳ 8a | a list is told the size Blood gives its elements: `[u8]` is `List(u8)` | a compiled `lz4` holds a byte in a byte. ✅ the cast says so; ❌ the compiler does not act on it everywhere yet |
+| ⏳ 8b | a closure given as a parameter | `markdown` |
 | ⏳ 9 | `f32`, maps | `ray-tracer`, `order-book` |
 
 ## Failures (step 5)
@@ -65,6 +67,8 @@ needed after `hagane`.
 | what it costs | nothing where the part is only read: `kuzushi` looks at the list where it stands |
 | who owns that | `kuzushi`, so every language that casts to blue has it, and Go's slices are next |
 | a write through a part | Blood refuses it in the source, so no program that casts asks for one |
+| a part lent where it is named, `f(mut xs[a..b])` | the same as `slice_mut` below |
+| `for x in mut xs { x = … }` | a walk over the places of `xs`, each written back |
 | a part that is kept | becomes a list of its own, where it is kept |
 | a part lent to be changed, `xs.slice_mut(a, b)` | a name for the place: a write through it is a write to `xs` at `a + i`, held to `b - a`. Handed to a function, the part goes in and what comes back is put where it was |
 | why that is sound | Blood lets no one else touch `xs` while the loan lasts |
@@ -80,6 +84,8 @@ one are written again in plain Blood (`SAID`) and cast like any other function.
 | `std.buf.get`, `set`, `push`, `copy_from_slice`, … | the same on the list |
 | `push_u32_le`, `store_u64_le`, … | a byte at a time |
 | `std.bytes.to_str` | `text_reach`, which reads the bytes where they stand, then `text_of` |
+| a writer over spare room (`SpareWriter`) | a value that holds the list and how far it is filled; what was written comes back to the list it was made from |
+| `copy_within`, `fill` | the same on the list |
 | `cap()` | ⚠️ the list's length, as Blood's own VM has it |
 | `sort` of structs or floats | ❌ refused: Blood's own algorithm reads addresses |
 
@@ -103,9 +109,14 @@ it with one instruction.
 |---|---|
 | `a + b` | held to its size; past it is a fault |
 | the same in a function marked `@overflow(wrap)` | `haba::wrap_add`: it comes round again |
+| `x.to_u8()`, past what fits | a fault |
+| the same in a function marked `@overflow(wrap)` | the low places are kept, and a negation comes round too |
+| a loop that carries values, `loop (k: u64 = n) { … continue(k2) … break v }` | a function that calls itself with them, and answers `v` |
+| a name that blue reads as a number (`inf`, `nan`, `infinity`) | another name |
 
 Until 2027-01-02 the cast did not read `@overflow(wrap)`, and such a function
-stopped with a fault where Blood's goes on.
+stopped with a fault where Blood's goes on. Blood's own build was asked about
+each row (0.0.26).
 
 ## Floats
 
