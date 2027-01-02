@@ -1,7 +1,7 @@
 @moduledoc """
 hagane (鋼, steel): a Blood program as blue source that compiles to machine code. Blood's names change, its loops leave early and its `mut` arguments come back changed; `kuzushi/steps` turns each into a definition that changes nothing, and blue checks, runs and compiles the source like any other. A form with no meaning here is refused by name, never guessed.
 
-    cast("namespace a\nfn a.twice(n: i64) -> i64 { n * 2 }") #=> "def twice(n: Int) -> Int\n(n * 2)\nend\n"
+    cast("namespace a\nfn twice(n: i64) -> i64 { n * 2 }") #=> "def twice(n: Int) -> Int\n(n * 2)\nend\n"
 """
 
 use("kuzushi/front", [:pair_value])
@@ -937,10 +937,7 @@ def outs_of(f, c)
   else
     [ret]
   end
-  append(
-    own,
-    map((p) -> metal(p.type, c), filter(lent?, f.params))
-  )
+  append(own, map((p) -> metal(p.type, c), filter(lent?, f.params)))
 end
 
 def outs_named(f, c)
@@ -1023,9 +1020,7 @@ def touched(x)
       [root_of(x.l)]
     elsif x[:k] == :mut
       [root_of(x.e)]
-    elsif x[:k] == :call and
-        x.f.k == :field and
-        starts_with?(x.f.n, "push")
+    elsif x[:k] == :call and x.f.k == :field and starts_with?(x.f.n, "push")
       [root_of(x.f)]
     else
       []
@@ -1338,4 +1333,79 @@ cast: a Blood file's text as blue source.
 """
 def cast(text)
   written(distinct(forms_of(items(text))))
+end
+
+def said_by(body)
+  cast(join_lines(["namespace a", "", body]))
+end
+
+def told_why(body)
+  said_by(body)
+  "nothing was refused"
+rescue e
+  e.message
+end
+
+test "a loop that changes its names is a definition that calls itself with the new ones"
+  out = said_by(
+    join_lines(
+      [
+        "fn sum(n: u64) -> u64 {",
+        "  let mut s: u64 = 0",
+        "  let mut i: u64 = 0",
+        "  while i < n {",
+        "    s += i",
+        "    i += 1",
+        "  }",
+        "  s",
+        "}"
+      ]
+    )
+  )
+  assert contains?(out, "def sum(n: Int) -> Int")
+  assert contains?(out, "def sum__loop_0(")
+  assert contains?(out, "i < n")
+end
+
+test "a list a function may change comes back, and the caller holds the new one"
+  out = said_by(
+    join_lines(
+      [
+        "fn fill(mut xs: Vec<f64>, v: f64) {",
+        "  xs[0] = v",
+        "}",
+        "fn twice(mut xs: Vec<f64>) {",
+        "  fill(mut xs, 1.0)",
+        "  fill(mut xs, 2.0)",
+        "}"
+      ]
+    )
+  )
+  assert contains?(out, "def fill(xs: List(Float), v: Float) -> List(Float)")
+  assert contains?(out, "update_at(xs, 0, v)")
+end
+
+test "two things handed back are a record named for the function"
+  out = said_by(
+    join_lines(
+      [
+        "fn step(mut xs: Vec<u64>, mut ys: Vec<u64>) {",
+        "  xs[0] = 1",
+        "  ys[0] = 2",
+        "}"
+      ]
+    )
+  )
+  assert contains?(out, "record step__left(xs: List(Int), ys: List(Int))")
+end
+
+test "a main is run once, for its status"
+  out = said_by(join_lines(["fn main() -> i64 {", "  3", "}"]))
+  assert contains?(out, "def main_status() -> Int")
+  assert contains?(out, "leave") and not contains?(out, "def main()")
+end
+
+test "what has no meaning here is refused by its name"
+  assert contains?(told_why("fn f(n: u32) -> u32 { n }"), "the type u32")
+  assert contains?(told_why("fn f(n: u64) -> u64 { nowhere(n) }"), "nowhere")
 end
