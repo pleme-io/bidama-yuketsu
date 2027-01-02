@@ -314,7 +314,16 @@ def worked(op, l, r)
   elsif op == ">>"
     call("shift_right", [l.n, r.n])
   elsif member?(op, %w[+ - * / %])
-    arith(op, l.n, r.n, l.t)
+    arith(
+      op,
+      if r[:as].nil?
+        l[:as] or l.n
+      else
+        l.n
+      end,
+      r[:as] or r.n,
+      l.t
+    )
   else
     unsteeled("the operator #{op}")
   end
@@ -878,7 +887,7 @@ def method(e, env, want, c)
   elsif m == "sqrt" and o.t == :float
     {**o, n: call("sqrt", [o.n])}
   elsif m == "to_f64" and member?(o.t, %i[byte int whole])
-    {**o, n: call("*", [{flt: 1.0}, o.n]), t: :float}
+    {**o, n: call("*", [{flt: 1.0}, o.n]), t: :float, as: o.n}
   elsif m == "to_u8" and member?(o.t, %i[byte int whole])
     {**o, n: call("kiban/byte", [o.n]), t: :byte}
   elsif m == "view_of"
