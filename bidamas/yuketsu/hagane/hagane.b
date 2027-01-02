@@ -4186,17 +4186,20 @@ def typed_as(v, c)
 end
 
 @doc """
-reached: a place in a list that is written to, refused past either end as Blood refuses it: the shared word for a write passes over a place the list has not.
+given_at: a list with one element changed: the board's word, which stops the program past either end as Blood does, or the shared one, which passes over such a place, where the place is known to be there.
 
-    reached({sym: "xs"}, 2) #=> [{sym: "kiban/fits"}, 2, 0, [{sym: "-"}, [{sym: "count"}, {sym: "xs"}], 1]]
+    given_at({sym: "xs"}, 2, 7, false) #=> [{sym: "kiban/put_at"}, {sym: "xs"}, 2, 7]
+    given_at({sym: "xs"}, [{sym: "kiban/whole"}, {sym: "i"}], 7, false) #=> [{sym: "kiban/put_at"}, {sym: "xs"}, {sym: "i"}, 7]
+    given_at({sym: "xs"}, 2, 7, true) #=> [{sym: "retsu/update_at"}, {sym: "xs"}, 2, 7]
 """
-def reached(xs, i)
-  at = if list?(i) and first(i) == {sym: "kiban/whole"}
-    i[1]
+def given_at(xs, i, v, there)
+  if there
+    call("retsu/update_at", [xs, i, v])
+  elsif list?(i) and first(i) == {sym: "kiban/whole"}
+    call("kiban/put_at", [xs, i[1], v])
   else
-    i
+    call("kiban/put_at", [xs, i, v])
   end
-  call("kiban/fits", [at, 0, call("-", [call("count", [xs]), 1])])
 end
 
 @doc """
@@ -4237,18 +4240,12 @@ def changed(place, value, env, c)
   elsif place.k == :index
     i = as_whole(low(place.i, env, :whole, c))
     o = low(place.o, env, nil, c)
-    at = if place.i[:held] == true
-      i.n
-    else
-      reached(o.n, i.n)
-    end
+    there = place.i[:held] == true
+    now = given_at(o.n, i.n, value, there)
     if place.o.k == :id
-      both(i.pre, [[sym("put"), o.n, at, value]])
+      both(i.pre, [[sym("set"), o.n, now]])
     else
-      both(
-        both(o.pre, i.pre),
-        changed(place.o, call("retsu/update_at", [o.n, at, value]), env, c)
-      )
+      both(both(o.pre, i.pre), changed(place.o, now, env, c))
     end
   elsif place.k == :field
     o = low(place.o, env, nil, c)
@@ -6629,7 +6626,7 @@ test "a list a function may change comes back, and the caller holds the new one"
     )
   )
   assert contains?(out, "def fill(xs: List(Float), v: Float) -> List(Float)")
-  assert contains?(out, "update_at(xs, fits(0, 0, (count(xs) - 1)), v)")
+  assert contains?(out, "put_at(xs, 0, v)")
 end
 
 test "two things handed back are a record named for the function"
@@ -7541,7 +7538,7 @@ test "what a list holds is the list, and the words on it are said in Blood"
   )
   assert contains?(text, "def of(b: List(u8)) -> List(u8)")
   assert contains?(text, "yuketsu_buf_set_u64(v, 1, 5)")
-  assert contains?(text, "b__s1 = update_at(b, fits(i, 0, (count(b) - 1)), x)")
+  assert contains?(text, "b__s1 = put_at(b, i, x)")
   assert contains?(text, "(m_from__s2 + 1), 3)")
   assert contains?(text, "def yuketsu_buf_get_u64(b: List(Int), i: Int) -> Int")
 end
@@ -7732,7 +7729,7 @@ test "room asked to be zeroed is zeroes before the closure sees it"
   assert before?(
     out,
     "map(((_i) -> 0), range(yk_most__s2))",
-    "update_at(w__s3, fits(0, 0, (count(w__s3) - 1)), 3)"
+    "put_at(w__s3, 0, 3)"
   )
   assert contains?(out, "sure((yk_count__s6 <= yk_most__s2))")
   assert contains?(
