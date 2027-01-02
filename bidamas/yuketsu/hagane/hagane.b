@@ -76,6 +76,7 @@ WRAPPED = [
 
 SIGNED = %i[i16 i32 i8 int]
 
+LOST = "a name whose value was refused"
 BRANCHES = %i[block if match provide try]
 
 QUIET_LAYERS = %w[
@@ -485,7 +486,11 @@ def path_name(e)
 end
 
 def local(env, n)
-  pair_value(n, env)
+  held = pair_value(n, env)
+  if held != nil and held[:name] == LOST
+    unsteeled(LOST)
+  end
+  held
 end
 
 @doc """
@@ -3175,9 +3180,13 @@ def block(stmts, env, sink, c)
   else
     s = first(stmts)
     if empty?(rest(stmts)) and not member?(s.k, %i[for let loop set while])
-      chosen(s, env, sink, c)
+      noted(c, () -> chosen(s, env, sink, c), [])
     else
-      now = statement(s, env, c)
+      now = noted(
+        c,
+        () -> statement(s, env, c),
+        {steps: [], env: append(lost_by(s), env)}
+      )
       left = if empty?(rest(stmts)) and s.k == :loop
         []
       else
@@ -3185,6 +3194,48 @@ def block(stmts, env, sink, c)
       end
       both(now.steps, left)
     end
+  end
+end
+
+@doc """
+noted: what f answers; or, where the program is only being asked what it lacks, a refusal written down and other in its place.
+"""
+def noted(c, f, other)
+  if c[:faults].nil?
+    f()
+  else
+    noting(c, f, other)
+  end
+end
+
+def noting(c, f, other)
+  out = answer_or_why(f)
+  if out[:why].nil?
+    out.answer
+  else
+    if not contains?(out.why, LOST)
+      at = if c[:me].nil?
+        ""
+      else
+        c.me.key
+      end
+      cell_put(c.faults, append(cell_get(c.faults), [{at:, why: out.why}]))
+    end
+    other
+  end
+end
+
+def answer_or_why(f)
+  {answer: f()}
+rescue e
+  {why: e.message}
+end
+
+def lost_by(s)
+  if s.k == :let and s.pattern.k == :id
+    [[s.pattern.n, {name: LOST, t: :unit}]]
+  else
+    []
   end
 end
 
@@ -3375,6 +3426,16 @@ def sized_forms(its, finder, keys)
 end
 
 @doc """
+lacks: each thing a program asks for that has no meaning here yet, and the function that asks: {at, why}, every function its `main` reaches looked at, where casting stops at the first.
+"""
+def lacks(its, finder)
+  c = {**started(its, finder, []), faults: cell([])}
+  noted(c, () -> roots_of(c), false)
+  cast_all(c, [])
+  cell_get(c.faults)
+end
+
+@doc """
 spread_to: the places found, with each function that passes on the failure of one that fails.
 
     spread_to(["a!"], [["a", "b"], ["b", "c"], ["d", "e"]]) #=> ["a!", "b!", "c!"]
@@ -3421,7 +3482,18 @@ def cast_all(c, done)
   else
     cast_all(
       c,
-      append(done, map((kv) -> [first(kv), procedure(second(kv), c)], left))
+      append(
+        done,
+        map(
+          fn(kv)
+            [
+              first(kv),
+              noted({**c, me: second(kv)}, () -> procedure(second(kv), c), [])
+            ]
+          end,
+          left
+        )
+      )
     )
   end
 end
@@ -4089,4 +4161,20 @@ test "an arm is asked only of the failures it names"
   )
   times = (s) -> length(split(out, s)) - 1
   assert map(times, %w[7001 7002 7003]) == [1, 1, 1]
+end
+
+test "what a program lacks is listed whole, each with the function that asks"
+  its = items(
+    join_lines(
+      [
+        "namespace a",
+        "fn f(n: u64) -> u64 { let x = std.no.such(n); let y = x + 1u64; std.no.other(y) }",
+        "fn g(t: std.Nowhere) -> u64 { 1u64 }"
+      ]
+    )
+  )
+  found = lacks(its, (_k) -> [])
+  assert map((x) -> x.at, found) == %w[a.f a.f a.g]
+  assert contains?(found[0].why, "std.no.such")
+  assert contains?(found[1].why, "std.no.other")
 end
